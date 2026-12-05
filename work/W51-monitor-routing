@@ -1,0 +1,33 @@
+W51 MONITOR PANEL ROUTING
+
+Date: 2026-12-05
+AI harness: Codex 0.174.0
+AI model: gpt-6.1-terra
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Review the ROADMAP, plans, and milestones in the tamlinux and
+  [redacted: private repository] repos. Our goal is to release Northern Torch
+  Tamlinux, concluding our work on the 0.7.x series. Do everything left
+  to be done before we can release Northern Torch Tamlinux."
+  Fred selected both panels and approved the resulting plan.
+  Fred: "File a work session in tam-twig then commit your changes."
+
+DONE
+
+  - Routed fred.monitor commands to the native Monitors panel and kept
+    tamlinux.display independently addressable.
+  - Built tam-dock and passed the headless control-routing test with
+    local socket access.
+
+FAILED
+
+  - The sandboxed headless test could not bind a Wayland socket. The
+    outside-sandbox retry passed.
+
+HANDOFF
+
+  Monitor layout preview and rollback need a working tam-pane backend.
+  The installed desktop and remaining dock parity have not been tested.

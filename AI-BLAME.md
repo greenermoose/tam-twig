@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| Monitor panel routing | Codex 0.174.0 | gpt-6.1-terra | [W51](work/W51-monitor-routing) |
 | Native prototype | Codex 0.172.0 | gpt-6.2-sol | [W1](work/W1-native-dock) |
 | Dock research and parity roadmap | Codex 0.172.0 | gpt-6.2-sol | [W2](work/W2-dock-research) |
 | macOS and Windows UI research | Codex 0.172.0 | gpt-6.2-sol | [W3](work/W3-macos-windows) |

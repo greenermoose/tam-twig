@@ -3185,8 +3185,6 @@ static const char *canonical_panel_id(const char *id)
 {
 	if (!id || !*id)
 		return NULL;
-	if (strcmp(id, "fred.monitor") == 0)
-		return DISPLAY_ID;
 	if (strcmp(id, "fred.clock") == 0 ||
 	    strcmp(id, WEATHER_ID) == 0 ||
 	    strcmp(id, TIDES_ID) == 0 ||
@@ -3197,6 +3195,7 @@ static const char *canonical_panel_id(const char *id)
 	    strcmp(id, BLUETOOTH_ID) == 0 ||
 	    strcmp(id, AUDIO_ID) == 0 ||
 	    strcmp(id, DISPLAY_ID) == 0 ||
+	    strcmp(id, MONITOR_ID) == 0 ||
 	    strcmp(id, TRAY_ID) == 0 ||
 	    strcmp(id, POWER_ID) == 0 ||
 	    strcmp(id, DISK_SPEEDTEST_ID) == 0 ||
@@ -3209,8 +3208,6 @@ static bool is_bar_panel_id(const char *id)
 {
 	if (!id)
 		return false;
-	if (strcmp(id, "fred.monitor") == 0)
-		id = DISPLAY_ID;
 	if (strcmp(id, POWER_ID) == 0)
 		return power_visible();
 	if (strcmp(id, DISPLAY_ID) == 0)
@@ -3223,7 +3220,8 @@ static bool is_bar_panel_id(const char *id)
 		strcmp(id, "fred.tamversion") == 0 ||
 		strcmp(id, NETWORK_ID) == 0 ||
 		strcmp(id, BLUETOOTH_ID) == 0 ||
-		strcmp(id, AUDIO_ID) == 0;
+		strcmp(id, AUDIO_ID) == 0 ||
+		strcmp(id, MONITOR_ID) == 0;
 }
 
 static void show_version_notes_panel(struct dock *dock)
@@ -3323,6 +3321,8 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		show_audio(dock);
 	else if (strcmp(id, DISPLAY_ID) == 0)
 		show_display(dock);
+	else if (strcmp(id, MONITOR_ID) == 0)
+		show_monitor(dock);
 	else if (strcmp(id, TRAY_ID) == 0)
 		show_tray(dock);
 	else if (strcmp(id, POWER_ID) == 0)

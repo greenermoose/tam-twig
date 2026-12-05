@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-04, with W49
+Updated: 2026-12-05, with W51
 
 STATE
+
+  W51 routes fred.monitor to Monitors and keeps tamlinux.display as a
+  separate panel. The build and headless control-routing test passed.
+  This change has not been tested on the installed desktop.
 
   W50 Let scroll events pass through the tides chart.
   0.4.10 on dev: removes the retired TAMLINUX_HYPRLAND_VERSION env lookup
@@ -29,6 +33,10 @@ STATE
   Tamlinux 0.7.13 pins the earlier 0.4.5 dock from the same history.
 
 NEXT
+
+  0. Complete native dock parity for Northern Torch. The monitor layout
+     helper's tam-pane live operation is a no-op; implement and verify
+     preview, keep and rollback before a physical desktop trial (W51).
 
   1. Teach the source installer to use tam-twig with new pins and old
      tam-dock pins for historical versions. Wire native clipboard into
