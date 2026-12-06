@@ -148,10 +148,23 @@ static void test_lifecycle_and_panel(void)
 	assert(open_panel->tab_buttons != NULL && open_panel->tab_buttons->len == 2);
 	assert(atom_win_render(win) != NULL);
 
-	/* Tab strip is positioned at the top above the details pane. */
+	/* Tab strip is positioned at the top above the details pane, and footer below it. */
 	struct atom_rect tab_geom = atom_geometry(open_panel->tab_bar);
 	struct atom_rect det_geom = atom_geometry(open_panel->details_host);
+	struct atom_rect ftr_geom = atom_geometry(open_panel->footer_slot);
 	assert(tab_geom.h > 0 && det_geom.y >= tab_geom.y + tab_geom.h);
+	assert(ftr_geom.h > 0 && ftr_geom.y >= det_geom.y + det_geom.h);
+
+	/* Version message is right-aligned in the pinned footer. */
+	assert(open_panel->footer_version != NULL);
+	assert(!strcmp(atom_label_text_get(open_panel->footer_version),
+		"fred.agents v" AGENTS_VERSION));
+	struct atom_rect ver_geom = atom_geometry(open_panel->footer_version);
+	assert(ver_geom.w > 0 && ver_geom.x > ftr_geom.x + ftr_geom.w / 2);
+
+	/* Panel anticipates the tallest provider so switching tabs does not grow height. */
+	assert(open_panel->anticipated_h > 0);
+	int height_claude = atom_widget_content_height(open_panel->root, 400);
 
 	/* Hovering a tab switches immediately without destroying tab widgets. */
 	atom_widget *tab0 = g_ptr_array_index(open_panel->tab_buttons, 0);
@@ -162,6 +175,8 @@ static void test_lifecycle_and_panel(void)
 	assert(g_ptr_array_index(open_panel->tab_buttons, 0) == tab0);
 	assert(g_ptr_array_index(open_panel->tab_buttons, 1) == tab1);
 	assert(atom_win_render(win) != NULL);
+	int height_cursor = atom_widget_content_height(open_panel->root, 400);
+	assert(height_cursor == height_claude);
 
 	/* Leaving the tab strip keeps the hovered provider active. */
 	panel_widget_hover(win, NULL, open_panel);

@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 #include <tam.h>
 
-#define AGENTS_VERSION "2.0.8"
+#define AGENTS_VERSION "2.0.9"
 
 enum {
 	JSON_LIMIT = 262144,
@@ -98,6 +98,10 @@ struct panel_view {
 	atom_widget *tab_sep;
 	atom_widget *details_host;
 	atom_widget *details;
+	atom_widget *footer_slot;
+	atom_widget *footer;
+	atom_widget *footer_version;
+	int anticipated_h;
 	GPtrArray *tab_buttons;
 	GPtrArray *tab_keys;
 	void (*close_cb)(void);
@@ -1014,6 +1018,8 @@ static void rebuild_providers(void)
 
 	g_free(tooltip);
 	tooltip = format_bar_hover();
+	if (open_panel)
+		open_panel->anticipated_h = 0;
 	render_panel();
 	if (changed_cb)
 		changed_cb();
@@ -1368,45 +1374,9 @@ static char *hero_meta(const struct provider *p)
 	return g_steal_pointer(&s);
 }
 
-static void render_panel(void)
+static void populate_provider_details(atom_widget *col, const struct provider *p,
+	gint64 current_ms)
 {
-	if (!open_panel)
-		return;
-	size_t active_idx = 0;
-	const struct provider *p = selected_provider(&active_idx);
-	sync_tab_bar(open_panel, active_idx);
-
-	if (open_panel->details) {
-		atom_del(open_panel->details);
-		open_panel->details = NULL;
-	}
-	open_panel->details = atom_box_add(open_panel->details_host, ATOM_VERTICAL);
-	if (!open_panel->details)
-		return;
-	atom_expand(open_panel->details, 1, 1);
-	atom_box_padding_set(open_panel->details, 0);
-	atom_box_spacing_set(open_panel->details, 8);
-
-	atom_widget *scroller = atom_scroller_add(open_panel->details);
-	if (!scroller)
-		return;
-	atom_expand(scroller, 1, 1);
-	atom_scroller_keyboard_set(scroller, true);
-	atom_widget *col = atom_box_add(scroller, ATOM_VERTICAL);
-	if (!col)
-		return;
-	atom_box_padding_set(col, 4);
-	atom_box_spacing_set(col, 8);
-
-	if (!p) {
-		atom_widget *empty = atom_label_add(col,
-			"No AI coding subscriptions found.\nAgents show up here once you've used them.");
-		atom_style(empty, "muted");
-		atom_label_wrap_set(empty, true);
-		return;
-	}
-
-	gint64 current_ms = now_ms();
 	/* Compact sub-header: tier/status + quick actions */
 	atom_widget *header = atom_box_add(col, ATOM_HORIZONTAL);
 	atom_box_padding_set(header, 0);
@@ -1553,19 +1523,145 @@ static void render_panel(void)
 				atom_tooltip_set(bar, tip);
 		}
 	}
+}
 
-	/* Sync & version footer */
+static void sync_footer(struct panel_view *view, const struct provider *p)
+{
+	if (!view || !view->footer_slot)
+		return;
+	if (view->footer) {
+		atom_del(view->footer);
+		view->footer = NULL;
+		view->footer_version = NULL;
+	}
+	view->footer = atom_box_add(view->footer_slot, ATOM_VERTICAL);
+	if (!view->footer)
+		return;
+	atom_expand(view->footer, 1, 0);
+	atom_box_padding_set(view->footer, 0);
+	atom_box_spacing_set(view->footer, 4);
+	atom_separator_add(view->footer);
+
+	atom_widget *row = atom_box_add(view->footer, ATOM_HORIZONTAL);
+	if (!row)
+		return;
+	atom_expand(row, 1, 0);
+	atom_box_padding_set(row, 2);
+	atom_box_spacing_set(row, 8);
+
 	if (sync_status && *sync_status) {
-		atom_widget *sf = atom_label_add(col, sync_status);
-		atom_style(sf, "muted");
-	} else if (p->sync_enabled && p->sync_device_count > 0) {
+		atom_widget *sf = atom_label_add(row, sync_status);
+		atom_style(sf, "small");
+		atom_expand(sf, 1, 0);
+		atom_align(sf, ATOM_START, ATOM_CENTER);
+	} else if (p && p->sync_enabled && p->sync_device_count > 0) {
 		g_autofree char *merged = g_strdup_printf("Merged from %d device%s",
 			p->sync_device_count, p->sync_device_count == 1 ? "" : "s");
-		atom_widget *sf = atom_label_add(col, merged);
-		atom_style(sf, "muted");
+		atom_widget *sf = atom_label_add(row, merged);
+		atom_style(sf, "small");
+		atom_expand(sf, 1, 0);
+		atom_align(sf, ATOM_START, ATOM_CENTER);
+	} else {
+		atom_widget *spacer = atom_box_add(row, ATOM_HORIZONTAL);
+		if (spacer) {
+			atom_box_padding_set(spacer, 0);
+			atom_expand(spacer, 1, 0);
+		}
 	}
-	atom_widget *vf = atom_label_add(col, "fred.agents v" AGENTS_VERSION);
-	atom_style(vf, "muted");
+
+	view->footer_version = atom_label_add(row, "fred.agents v" AGENTS_VERSION);
+	if (view->footer_version) {
+		atom_style(view->footer_version, "small");
+		atom_align(view->footer_version, ATOM_END, ATOM_CENTER);
+	}
+}
+
+static void update_anticipated_size(struct panel_view *view, gint64 current_ms)
+{
+	if (!view || !view->details_host || !providers || !providers->len) {
+		if (view)
+			view->anticipated_h = 0;
+		return;
+	}
+	int scale120 = 120;
+	atom_widget *cal = atom_box_add(view->details_host, ATOM_VERTICAL);
+	if (cal) {
+		atom_min_size(cal, 0, 120);
+		int measured = atom_widget_content_height(cal, 120);
+		if (measured > 0)
+			scale120 = measured;
+		atom_del(cal);
+	}
+	int probe_w = atom_geometry(view->details_host).w;
+	if (probe_w <= 0)
+		probe_w = atom_geometry(view->root).w;
+	if (probe_w <= 0)
+		probe_w = (380 * scale120 + 60) / 120;
+
+	int max_dev_h = 0;
+	for (guint i = 0; i < providers->len; i++) {
+		const struct provider *cand = g_ptr_array_index(providers, i);
+		atom_widget *probe = atom_box_add(view->details_host, ATOM_VERTICAL);
+		if (!probe)
+			continue;
+		atom_box_padding_set(probe, 4);
+		atom_box_spacing_set(probe, 8);
+		populate_provider_details(probe, cand, current_ms);
+		int h = atom_widget_content_height(probe, probe_w);
+		if (h > max_dev_h)
+			max_dev_h = h;
+		atom_del(probe);
+	}
+	view->anticipated_h = max_dev_h > 0 ?
+		(max_dev_h * 120 + scale120 - 1) / scale120 : 0;
+}
+
+static void render_panel(void)
+{
+	if (!open_panel)
+		return;
+	size_t active_idx = 0;
+	const struct provider *p = selected_provider(&active_idx);
+	gint64 current_ms = now_ms();
+	sync_tab_bar(open_panel, active_idx);
+	sync_footer(open_panel, p);
+
+	if (open_panel->details) {
+		atom_del(open_panel->details);
+		open_panel->details = NULL;
+	}
+	if (p && open_panel->anticipated_h <= 0)
+		update_anticipated_size(open_panel, current_ms);
+
+	open_panel->details = atom_box_add(open_panel->details_host, ATOM_VERTICAL);
+	if (!open_panel->details)
+		return;
+	atom_expand(open_panel->details, 1, 1);
+	atom_box_padding_set(open_panel->details, 0);
+	atom_box_spacing_set(open_panel->details, 8);
+
+	atom_widget *scroller = atom_scroller_add(open_panel->details);
+	if (!scroller)
+		return;
+	atom_expand(scroller, 1, 1);
+	atom_scroller_keyboard_set(scroller, true);
+	atom_widget *col = atom_box_add(scroller, ATOM_VERTICAL);
+	if (!col)
+		return;
+	atom_box_padding_set(col, 4);
+	atom_box_spacing_set(col, 8);
+
+	if (!p) {
+		atom_widget *empty = atom_label_add(col,
+			"No AI coding subscriptions found.\nAgents show up here once you've used them.");
+		atom_style(empty, "muted");
+		atom_label_wrap_set(empty, true);
+		return;
+	}
+
+	populate_provider_details(col, p, current_ms);
+	if (open_panel->anticipated_h > 0)
+		atom_min_size(col, 0, open_panel->anticipated_h);
 }
 
 static bool panel_tick(void *unused)
@@ -1612,7 +1708,8 @@ bool agents_panel(atom_widget *parent, void (*close_cb)(void))
 	view->tab_keys = g_ptr_array_new_with_free_func(g_free);
 	view->tab_slot = atom_box_add(root, ATOM_VERTICAL);
 	view->details_host = atom_box_add(root, ATOM_VERTICAL);
-	if (!view->tab_slot || !view->details_host ||
+	view->footer_slot = atom_box_add(root, ATOM_VERTICAL);
+	if (!view->tab_slot || !view->details_host || !view->footer_slot ||
 	    atom_on(root, ATOM_DESTROY, panel_destroyed, view) != 0) {
 		atom_del(root);
 		g_ptr_array_unref(view->tab_buttons);
@@ -1626,6 +1723,9 @@ bool agents_panel(atom_widget *parent, void (*close_cb)(void))
 	atom_expand(view->details_host, 1, 1);
 	atom_box_padding_set(view->details_host, 0);
 	atom_box_spacing_set(view->details_host, 0);
+	atom_expand(view->footer_slot, 1, 0);
+	atom_box_padding_set(view->footer_slot, 0);
+	atom_box_spacing_set(view->footer_slot, 0);
 	if (view->win)
 		atom_win_widget_hover_set(view->win, panel_widget_hover, view);
 	atom_scope_key(root, 0, ATOM_KEY_H, key_prev, NULL);
