@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "version-widget.h"
+#include "dock-util.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <tam.h>
@@ -123,10 +125,12 @@ char *version_notes(const char *installed_version, const char *display_version, 
 	return format_note_blocks(blocks);
 }
 
-static const char *notes_path(void)
+static char *resolve_notes_path(void)
 {
-	return env_or("TAMLINUX_VERSION_NOTES",
-		"/usr/lib/tamlinux/current/share/tamlinux/version-notes.txt");
+	const char *override = env_or("TAMLINUX_VERSION_NOTES", NULL);
+	if (override)
+		return strdup(override);
+	return dock_share_file("version-notes.txt");
 }
 
 static bool is_bullet_line(const char *s, const char **rest)
@@ -173,7 +177,7 @@ static GArray *parse_note_blocks(const char *installed_version,
 		if (lines[0])
 			g_strchomp(lines[0]);
 		if (lines[0] && (notes_header(lines[0], installed_version) ||
-		    notes_header(lines[0], display_version))) {
+		    (display_version && notes_header(lines[0], display_version)))) {
 			struct note_block heading = {
 				.kind = NOTE_HEADING,
 				.text = g_strdup(lines[0]),
@@ -306,13 +310,17 @@ bool version_notes_panel_for(atom_widget *parent, const char *installed_version,
 
 bool version_notes_panel(atom_widget *parent)
 {
-	g_autofree char *text = read_text(notes_path(), NOTES_LIMIT);
+	char *path = resolve_notes_path();
+	g_autofree char *text = read_text(path, NOTES_LIMIT);
+	free(path);
 	return version_notes_panel_for(parent, installed, display, text);
 }
 
 int version_notes_preferred_width(int avail_width, int avail_height)
 {
-	g_autofree char *text = read_text(notes_path(), NOTES_LIMIT);
+	char *path = resolve_notes_path();
+	g_autofree char *text = read_text(path, NOTES_LIMIT);
+	free(path);
 	g_autoptr(GArray) blocks = parse_note_blocks(installed, display, text);
 	size_t chars = 0;
 	guint body_blocks = 0;
@@ -351,7 +359,9 @@ int version_notes_preferred_width(int avail_width, int avail_height)
 
 char *version_widget_notes(void)
 {
-	g_autofree char *text = read_text(notes_path(), NOTES_LIMIT);
+	char *path = resolve_notes_path();
+	g_autofree char *text = read_text(path, NOTES_LIMIT);
+	free(path);
 	return version_notes(installed, display, text);
 }
 

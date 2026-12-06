@@ -147,7 +147,7 @@ static bool is_reg_path(const char *path)
 	return path && stat(path, &info) == 0 && S_ISREG(info.st_mode);
 }
 
-char *dock_share_dir(const char *rel_path)
+static char *dock_share_path(const char *rel_path, bool (*match)(const char *))
 {
 	if (!rel_path || !*rel_path || *rel_path == '/')
 		return NULL;
@@ -155,7 +155,7 @@ char *dock_share_dir(const char *rel_path)
 	if (prefix) {
 		char *cand = dock_path(prefix, "share", "tamlinux", rel_path, NULL);
 		free(prefix);
-		if (is_dir_path(cand))
+		if (match(cand))
 			return cand;
 		free(cand);
 	}
@@ -166,11 +166,21 @@ char *dock_share_dir(const char *rel_path)
 	};
 	for (size_t i = 0; roots[i]; i++) {
 		char *cand = dock_path(roots[i], rel_path, NULL);
-		if (is_dir_path(cand))
+		if (match(cand))
 			return cand;
 		free(cand);
 	}
 	return NULL;
+}
+
+char *dock_share_dir(const char *rel_path)
+{
+	return dock_share_path(rel_path, is_dir_path);
+}
+
+char *dock_share_file(const char *rel_path)
+{
+	return dock_share_path(rel_path, is_reg_path);
 }
 
 char *dock_plugin_helper(const char *plugin_id, const char *rel_path)

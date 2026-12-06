@@ -3,6 +3,8 @@
 
 #include <atom/atom.h>
 #include <glib.h>
+#include <glib/gstdio.h>
+#include <string.h>
 
 static void check(char *actual, const char *expected)
 {
@@ -16,12 +18,20 @@ static void noop_cb(atom_widget *w, void *data)
 	(void)data;
 }
 
+static void write_file(const char *path, const char *body)
+{
+	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+}
+
 int main(void)
 {
 	check(version_display(NULL, "0.7.8"), "unknown");
 	check(version_display("", NULL), "unknown");
+	check(version_display("unknown", "0.7.22"), "unknown");
 	check(version_display("0.7.8-a", NULL), "0.7.8a");
 	check(version_display("0.7.8-ab", "0.7.8"), "0.7.8");
+	check(version_display("0.7.22", "0.7.22"), "0.7.22");
+	check(version_display("0.7.22", "0.7.21"), "0.7.22");
 	check(version_display("0.7.8-a", "0.7.9"), "0.7.8a");
 	check(version_display("0.7.8-a", "0.7.8\n"), "0.7.8a");
 	check(version_display("0.7.8-rc.1", "0.7.8"), "0.7.8-rc.1");
@@ -44,22 +54,104 @@ int main(void)
 		"Tamlinux 0.7.8 version notes\n\nNo version notes recorded for this version.");
 	check(version_notes("unknown", "unknown", "Tamlinux unknown version notes\nStale."),
 		"Tamlinux unknown version notes\n\nNo version notes recorded for this version.");
+	check(version_notes("0.7.8", NULL, "Tamlinux 0.7.8 version notes\n- Body.\n"),
+		"Tamlinux 0.7.8 version notes\n\n\xe2\x80\xa2 Body.");
 
 	g_assert_cmpint(atom_init(), ==, 0);
-	g_setenv("TAMLINUX_VERSION", "0.7.15", TRUE);
-	g_setenv("TAMLINUX_VERSION_NOTES", "/nonexistent-version-notes.txt", TRUE);
+
+	g_autofree char *tmp = g_dir_make_tmp("tam-version-test-XXXXXX", NULL);
+	g_assert_nonnull(tmp);
+	g_autofree char *cfg = g_build_filename(tmp, "config", NULL);
+	g_autofree char *tam_cfg = g_build_filename(cfg, "tamlinux", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(tam_cfg, 0700), ==, 0);
+	g_autofree char *cultivar = g_build_filename(tam_cfg, "cultivar", NULL);
+	g_autofree char *notes_file = g_build_filename(tmp, "version-notes.txt", NULL);
+	write_file(cultivar, "Northern Torch\n");
+
+	g_setenv("XDG_CONFIG_HOME", cfg, TRUE);
+	g_unsetenv("TAMLINUX_CULTIVAR");
+	g_setenv("TAMLINUX_OS_NAME", "Arch Linux", TRUE);
+	g_setenv("TAMLINUX_KERNEL_RELEASE", "6.14.2-arch1-1", TRUE);
+	g_setenv("TAMLINUX_COMPOSITOR", "tam-pane", TRUE);
+	g_setenv("TAMLINUX_COMPOSITOR_VERSION", "0.4.14", TRUE);
+
+	/* Matching milestoneVersion enables milestone-headed notes; non-matching or
+	 * malformed settings revert to full display version and fallback notes. */
+	g_setenv("TAMLINUX_VERSION", "0.7.22-a", TRUE);
+	write_file(notes_file, "Tamlinux 0.7.22 version notes\n\n- Milestone note.\n");
+	g_setenv("TAMLINUX_VERSION_NOTES", notes_file, TRUE);
 	version_widget_start();
 
+	check(version_widget_notes(),
+		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
+
+	dock_json *s_match = dock_json_parse("{\"milestoneVersion\":\"0.7.22\"}");
+	g_assert_nonnull(s_match);
+	version_widget_settings(s_match);
+	dock_json_put(s_match);
+	check(version_widget_notes(),
+		"Tamlinux 0.7.22 version notes\n\n\xe2\x80\xa2 Milestone note.");
+
+	dock_json *s_other = dock_json_parse("{\"milestoneVersion\":\"0.7.21\"}");
+	g_assert_nonnull(s_other);
+	version_widget_settings(s_other);
+	dock_json_put(s_other);
+	check(version_widget_notes(),
+		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
+
+	dock_json *s_bad = dock_json_parse("{\"milestoneVersion\":722}");
+	g_assert_nonnull(s_bad);
+	version_widget_settings(s_bad);
+	dock_json_put(s_bad);
+	check(version_widget_notes(),
+		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
+
+	version_widget_settings(NULL);
+
+	/* Preferred width scaling across compact, base, wide, and height-constrained notes. */
+	g_setenv("TAMLINUX_VERSION_NOTES", "/nonexistent-version-notes.txt", TRUE);
 	g_assert_cmpint(version_notes_preferred_width(1920, 1020), ==, 400);
 	g_assert_cmpint(version_notes_preferred_width(360, 400), ==, 328);
 
+	GString *medium = g_string_new("Tamlinux 0.7.22-a version notes\n\n");
+	for (int i = 0; i < 6; i++)
+		g_string_append(medium, "- Medium release note entry with enough words to exceed compact.\n");
+	write_file(notes_file, medium->str);
+	g_string_free(medium, TRUE);
+	g_setenv("TAMLINUX_VERSION_NOTES", notes_file, TRUE);
+	g_assert_cmpint(version_notes_preferred_width(1920, 1020), ==, 680);
+
+	GString *long_notes = g_string_new("Tamlinux 0.7.22-a version notes\n\n");
+	for (int i = 0; i < 20; i++)
+		g_string_append(long_notes,
+			"- Long release note entry describing multiple verified changes across components.\n");
+	write_file(notes_file, long_notes->str);
+	g_string_free(long_notes, TRUE);
+	g_assert_cmpint(version_notes_preferred_width(1920, 1020), >, 680);
+	g_assert_cmpint(version_notes_preferred_width(1920, 220), ==, 960);
+
+	/* Hover tooltip creation and cultivar file refresh. */
 	atom_widget *bar = atom_win_offscreen(300, 34, 120);
 	g_assert_nonnull(bar);
 	atom_widget *row = atom_box_add(bar, ATOM_HORIZONTAL);
-	atom_widget *btn = version_widget_add(row, noop_cb, NULL, false);
+	atom_widget *btn = version_widget_add(row, noop_cb, NULL, true);
 	g_assert_nonnull(btn);
 	g_assert_nonnull(atom_win_render(bar));
+	write_file(cultivar, "Northern Torch Updated\n");
+	version_widget_refresh();
+	g_assert_nonnull(atom_win_render(bar));
 	atom_del(bar);
+
+	/* Unknown identity ignores matching-looking notes and milestoneVersion. */
+	version_widget_stop();
+	g_unsetenv("TAMLINUX_VERSION");
+	write_file(notes_file, "Tamlinux unknown version notes\n\n- Should not show.\n");
+	version_widget_start();
+	dock_json *s_unknown = dock_json_parse("{\"milestoneVersion\":\"0.7.22\"}");
+	version_widget_settings(s_unknown);
+	dock_json_put(s_unknown);
+	check(version_widget_notes(),
+		"Tamlinux unknown version notes\n\nNo version notes recorded for this version.");
 
 	const char *sample =
 		"Tamlinux 0.7.15 version notes\n\n"
@@ -83,5 +175,11 @@ int main(void)
 
 	version_widget_stop();
 	atom_shutdown();
+
+	g_unlink(notes_file);
+	g_unlink(cultivar);
+	g_rmdir(tam_cfg);
+	g_rmdir(cfg);
+	g_rmdir(tmp);
 	return 0;
 }

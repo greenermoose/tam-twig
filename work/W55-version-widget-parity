@@ -1,0 +1,42 @@
+W55 VERSION WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Added GLib-free `dock_share_file()` in src/dock-util.c and src/dock-util.h
+    (mirroring `dock_share_dir()`) to resolve installed share files from
+    `<exe_prefix>/share/tamlinux`, `/usr/share/tamlinux`, and
+    `/usr/lib/tamlinux/current/share/tamlinux`.
+  - Updated src/version-widget.c to resolve `version-notes.txt` via
+    `TAMLINUX_VERSION_NOTES` or `dock_share_file("version-notes.txt")` and
+    guarded NULL `display_version` in `parse_note_blocks()`.
+  - Expanded tests/version-widget.c to cover exact/letter/unknown
+    `version_display()`, `version_widget_settings()` with matching,
+    non-matching, malformed, and cleared `milestoneVersion`, file-backed
+    `version_widget_notes()`, `version_notes_preferred_width()` across
+    compact/base/wide/height-constrained notes, and cultivar file refresh.
+  - Added `fred.tamversion` panel routing to tests/control-routing.lua and
+    added tests/version-widget-headless.lua (wired into Makefile `make test`)
+    proving staged-prefix notes resolution without `TAMLINUX_VERSION_NOTES`,
+    stock and custom user layouts, live `milestoneVersion` updates, unknown
+    identity fallback, narrow-output Overflow, and both top/bottom bar edges.
+  - Verified check-native, test-version, test-overflow,
+    version-widget-headless.lua, control-routing.lua, prog-rows.lua, and
+    smoke.lua (including `headless: dock version hover, notes and Overflow on
+    both edges`).
+
+HANDOFF
+
+  Native `fred.tamversion` parity checks pass in Develop. Continue closing the
+  remaining widget rows (clock next) and observe physical bar/notes/Overflow
+  interactions on real hosts during fleet testing.

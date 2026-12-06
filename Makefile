@@ -74,7 +74,7 @@ build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/menu
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
@@ -175,6 +175,7 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/clipboard-panel.lua
 	$(LUAJIT) tests/prog-rows.lua build/tam-dock
 	$(LUAJIT) tests/bar-widgets-headless.lua build/tam-dock
+	$(LUAJIT) tests/version-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock

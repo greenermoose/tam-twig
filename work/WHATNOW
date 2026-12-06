@@ -1,8 +1,19 @@
 WHATNOW
 
-Updated: 2026-12-06, with W54
+Updated: 2026-12-06, with W55
 
 STATE
+
+  W55 adds `dock_share_file()` in dock-util.c so version-widget.c resolves
+  installed `version-notes.txt` from `<exe_prefix>/share/tamlinux` and
+  `/usr/share/tamlinux` when `TAMLINUX_VERSION_NOTES` is unset, expands
+  tests/version-widget.c and tests/control-routing.lua, and adds
+  tests/version-widget-headless.lua (wired into Makefile `make test`) covering
+  staged-prefix notes resolution, stock and custom user layouts, live
+  `milestoneVersion` settings, unknown identity fallback, narrow-output
+  Overflow, and both bar edges. check-native, test-version, test-overflow,
+  version-widget-headless.lua, control-routing.lua, prog-rows.lua, and
+  smoke.lua all pass.
 
   W54 adds tests/bar-widgets.c and tests/bar-widgets-headless.lua (wired into
   Makefile `make test`) covering desktop snapshot parsing, title previews, all
