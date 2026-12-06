@@ -295,7 +295,7 @@ static char **closed_env_argv(void)
 {
 	static const char *const keys[] = {
 		"HOME", "LC_ALL", "LANG", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY",
-		"TAM_PANE_SOCKET", "DBUS_SESSION_BUS_ADDRESS", NULL
+		"TAM_PANE_SOCKET", "TAMLINUX_BIN", "DBUS_SESSION_BUS_ADDRESS", NULL
 	};
 	return dock_closed_env(keys);
 }
@@ -327,7 +327,8 @@ static bool start_helper(enum job_kind kind, const char *command,
 	if (jobs[kind] || offline)
 		return false;
 	bump_spawn();
-	g_autofree char *resolved = g_find_program_in_path(command);
+	g_autofree char *resolved = (command && command[0] == '/') ?
+		NULL : g_find_program_in_path(command);
 	g_auto(GStrv) env = closed_env_argv();
 	GPtrArray *argv = g_ptr_array_new();
 	for (size_t i = 0; env[i]; i++)
@@ -356,7 +357,8 @@ static bool start_pane(enum job_kind kind, const char *verb,
 	if (jobs[kind] || offline)
 		return false;
 	bump_spawn();
-	const char *argv[] = { "tam-pane", "msg", verb, NULL };
+	g_autofree char *pane = dock_tam_helper("tam-pane");
+	const char *argv[] = { pane ? pane : "tam-pane", "msg", verb, NULL };
 	tam_exec_opts_t opts = {
 		.timeout_ms = timeout_ms,
 		.max_output = OUTPUT_LIMIT
@@ -473,7 +475,7 @@ static void poll_nightlight(void)
 	/* The helper resolves absolute through TAMLINUX_BIN or the
 	 * packaged /usr/bin/tamlinux path, which the closed env needs. */
 	g_autofree char *helper = dock_tam_helper("tam-toggle-nightlight");
-	const char *argv0 = helper ? helper : "/usr/bin/tamlinux/tam-toggle-nightlight";
+	const char *argv0 = helper ? helper : "/usr/bin/tam-toggle-nightlight";
 	bump_spawn();
 	g_auto(GStrv) env = closed_env_argv();
 	GPtrArray *argv = g_ptr_array_new();

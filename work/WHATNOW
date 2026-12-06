@@ -1,8 +1,15 @@
 WHATNOW
 
-Updated: 2026-12-06, with W52
+Updated: 2026-12-06, with W53
 
 STATE
+
+  W53 fixes monitor-widget.c DPMS dispatch (`tam-pane msg dispatch dpms`),
+  identify empty-state formatting, and action error reporting, removes checkout
+  helper fallbacks in monitor-widget.c and dock-util.c (resolving installed
+  prefix paths via /proc/self/exe and /usr), and updates display-widget.c to
+  resolve tam-pane via dock_tam_helper and carry TAMLINUX_BIN in closed env.
+  make, check-native, test-monitor, test-display, and control-routing.lua pass.
 
   W52 clears monitor preview state and refreshes live state on failed keep
   (when rollback succeeded) so retries do not wait for the 15-second countdown,

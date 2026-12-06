@@ -1,0 +1,34 @@
+W53 MONITOR ACTIONS AND INSTALLED PATHS
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated dock-util.c/dock-util.h so dock_tam_helper(), dock_plugin_helper(),
+    and dock_share_dir() resolve installed prefix paths relative to the running
+    binary (/proc/self/exe -> <prefix>/bin and <prefix>/share/tamlinux) as well
+    as /usr/share/tamlinux and /usr/bin, without checkout fallbacks.
+  - Removed hardcoded checkout fallbacks from monitor-widget.c, fixed run_dpms()
+    to send `tam-pane msg dispatch dpms <on|off> <mon>`, added
+    format_identify_message() (handling empty display lists cleanly), and
+    updated action_done() to surface failures and link-retrain completion.
+  - Updated display-widget.c to resolve tam-pane via dock_tam_helper("tam-pane")
+    in start_pane(), carry TAMLINUX_BIN in closed_env_argv(), execute absolute
+    helper paths directly, and use /usr/bin/tam-toggle-nightlight as fallback.
+  - Added unit tests in tests/monitor-widget.c and tests/display-widget.c.
+  - Verified make, make check-native, build/test-monitor, build/test-display,
+    and control-routing.lua (all pass).
+
+HANDOFF
+
+  Exercise desktop modes and indicators next, and observe real monitor/display
+  hardware actions on physical hosts during fleet testing.

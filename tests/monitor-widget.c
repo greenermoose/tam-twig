@@ -2,7 +2,9 @@
 #include "../src/monitor-widget.c"
 
 #include <assert.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 static void test_parse_state_and_align(void)
 {
@@ -47,10 +49,89 @@ static void test_parse_profiles_and_text_size(void)
 	assert(parse_text_size_output("garbage") == -1);
 }
 
+static void test_dpms_argv_and_identify_formatting(void)
+{
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-mon-bin-XXXXXX", NULL);
+	assert(tmp);
+	g_autofree char *pane = g_build_filename(tmp, "tam-pane", NULL);
+	assert(g_file_set_contents(pane, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(g_chmod(pane, 0755) == 0);
+	g_setenv("TAMLINUX_BIN", tmp, true);
+
+	GPtrArray *argv = build_dpms_argv("DP-2", false);
+	/* Tail of argv before NULL: <pane> msg dispatch dpms off DP-2 */
+	assert(argv->len >= 7);
+	size_t base = argv->len - 7;
+	assert(!strcmp(g_ptr_array_index(argv, base + 0), pane));
+	assert(!strcmp(g_ptr_array_index(argv, base + 1), "msg"));
+	assert(!strcmp(g_ptr_array_index(argv, base + 2), "dispatch"));
+	assert(!strcmp(g_ptr_array_index(argv, base + 3), "dpms"));
+	assert(!strcmp(g_ptr_array_index(argv, base + 4), "off"));
+	assert(!strcmp(g_ptr_array_index(argv, base + 5), "DP-2"));
+	assert(g_ptr_array_index(argv, base + 6) == NULL);
+	g_ptr_array_unref(argv);
+
+	argv = build_dpms_argv("DP-2", true);
+	base = argv->len - 7;
+	assert(!strcmp(g_ptr_array_index(argv, base + 4), "on"));
+	assert(!strcmp(g_ptr_array_index(argv, base + 5), "DP-2"));
+	g_ptr_array_unref(argv);
+
+	g_autofree char *empty_msg = format_identify_message(NULL, 0);
+	assert(!strcmp(empty_msg, "No connected displays to identify."));
+	g_autofree char *one_msg = format_identify_message(live_mons, 1);
+	assert(!strcmp(one_msg, "Displays: Single = DP-2"));
+	g_autofree char *three_msg = format_identify_message(live_mons, 3);
+	assert(!strcmp(three_msg, "Displays: Left = DP-2  |  Center = DP-1  |  Right = HDMI-A-1"));
+
+	g_unsetenv("TAMLINUX_BIN");
+	g_unlink(pane);
+	g_rmdir(tmp);
+}
+
+static void test_installed_helper_resolution_no_checkout_fallback(void)
+{
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-mon-stage-XXXXXX", NULL);
+	assert(tmp);
+	g_autofree char *plug_dir = g_build_filename(tmp, "plugins", "fred.monitor", NULL);
+	g_autofree char *host_dir = g_build_filename(tmp, "host", NULL);
+	assert(g_mkdir_with_parents(plug_dir, 0755) == 0);
+	assert(g_mkdir_with_parents(host_dir, 0755) == 0);
+	g_autofree char *layout_bin = g_build_filename(plug_dir, "fred-monitor-layout", NULL);
+	assert(g_file_set_contents(layout_bin, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(g_chmod(layout_bin, 0755) == 0);
+
+	g_autofree char *plugins_root = g_build_filename(tmp, "plugins", NULL);
+	g_setenv("TAMLINUX_PLUGINS_DIR", plugins_root, true);
+	g_setenv("TAMLINUX_COMPOSITOR_COMMANDS", host_dir, true);
+
+	g_autofree char *found_helper = find_monitor_helper("fred-monitor-layout");
+	assert(found_helper && !strcmp(found_helper, layout_bin));
+	g_autofree char *missing_helper = find_monitor_helper("fred-monitor-nonexistent");
+	assert(missing_helper == NULL);
+	g_autofree char *found_host = find_compositor_commands_dir();
+	assert(found_host && !strcmp(found_host, host_dir));
+
+	/* Pointing TAMLINUX_PLUGINS_DIR to an empty dir must not fall back to a checkout. */
+	g_setenv("TAMLINUX_PLUGINS_DIR", host_dir, true);
+	g_autofree char *no_fallback = find_monitor_helper("fred-monitor-layout");
+	assert(no_fallback == NULL);
+
+	g_unsetenv("TAMLINUX_PLUGINS_DIR");
+	g_unsetenv("TAMLINUX_COMPOSITOR_COMMANDS");
+	g_unlink(layout_bin);
+	g_rmdir(plug_dir);
+	g_rmdir(plugins_root);
+	g_rmdir(host_dir);
+	g_rmdir(tmp);
+}
+
 int main(void)
 {
 	test_parse_state_and_align();
 	test_parse_profiles_and_text_size();
+	test_dpms_argv_and_identify_formatting();
+	test_installed_helper_resolution_no_checkout_fallback();
 	puts("monitor-widget: ok");
 	return 0;
 }

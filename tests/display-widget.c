@@ -104,10 +104,41 @@ static void test_parse_brightness(void)
 
 static void test_closed_env_shape(void)
 {
+	g_setenv("TAMLINUX_BIN", "/opt/tamlinux-stage/bin", true);
 	g_auto(GStrv) env = closed_env_argv();
 	assert(env && env[0] && !strcmp(env[0], "/usr/bin/env"));
 	assert(env[1] && !strcmp(env[1], "-i"));
 	assert(env[2] && g_str_has_prefix(env[2], "PATH="));
+	bool has_tam_bin = false;
+	for (size_t i = 0; env[i]; i++) {
+		if (!strcmp(env[i], "TAMLINUX_BIN=/opt/tamlinux-stage/bin"))
+			has_tam_bin = true;
+	}
+	assert(has_tam_bin);
+	g_unsetenv("TAMLINUX_BIN");
+}
+
+static void test_staged_helper_resolution(void)
+{
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-display-bin-XXXXXX", NULL);
+	assert(tmp);
+	g_autofree char *pane = g_build_filename(tmp, "tam-pane", NULL);
+	g_autofree char *night = g_build_filename(tmp, "tam-toggle-nightlight", NULL);
+	assert(g_file_set_contents(pane, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(g_file_set_contents(night, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(g_chmod(pane, 0755) == 0);
+	assert(g_chmod(night, 0755) == 0);
+
+	g_setenv("TAMLINUX_BIN", tmp, true);
+	g_autofree char *resolved_pane = dock_tam_helper("tam-pane");
+	g_autofree char *resolved_night = dock_tam_helper("tam-toggle-nightlight");
+	assert(resolved_pane && !strcmp(resolved_pane, pane));
+	assert(resolved_night && !strcmp(resolved_night, night));
+
+	g_unsetenv("TAMLINUX_BIN");
+	g_unlink(pane);
+	g_unlink(night);
+	g_rmdir(tmp);
 }
 
 static void write_fixture(const char *path, const char *body)
@@ -190,6 +221,7 @@ int main(void)
 	test_parse_nightlight();
 	test_parse_brightness();
 	test_closed_env_shape();
+	test_staged_helper_resolution();
 	test_unsupported_fixture();
 	test_offline_lifecycle();
 	puts("display-widget: ok");

@@ -107,20 +107,105 @@ fail:
 	return NULL;
 }
 
+static char *dock_exe_dir(void)
+{
+	char buf[PATH_MAX];
+	ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if (len <= 0 || (size_t)len >= sizeof(buf))
+		return NULL;
+	buf[len] = '\0';
+	char *slash = strrchr(buf, '/');
+	if (!slash || slash == buf)
+		return NULL;
+	*slash = '\0';
+	return strdup(buf);
+}
+
+static char *dock_exe_prefix(void)
+{
+	char *dir = dock_exe_dir();
+	if (!dir)
+		return NULL;
+	char *slash = strrchr(dir, '/');
+	if (!slash || slash == dir || strcmp(slash + 1, "bin") != 0) {
+		free(dir);
+		return NULL;
+	}
+	*slash = '\0';
+	return dir;
+}
+
+static bool is_dir_path(const char *path)
+{
+	struct stat info;
+	return path && stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static bool is_reg_path(const char *path)
+{
+	struct stat info;
+	return path && stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+char *dock_share_dir(const char *rel_path)
+{
+	if (!rel_path || !*rel_path || *rel_path == '/')
+		return NULL;
+	char *prefix = dock_exe_prefix();
+	if (prefix) {
+		char *cand = dock_path(prefix, "share", "tamlinux", rel_path, NULL);
+		free(prefix);
+		if (is_dir_path(cand))
+			return cand;
+		free(cand);
+	}
+	static const char *const roots[] = {
+		"/usr/share/tamlinux",
+		"/usr/lib/tamlinux/current/share/tamlinux",
+		NULL
+	};
+	for (size_t i = 0; roots[i]; i++) {
+		char *cand = dock_path(roots[i], rel_path, NULL);
+		if (is_dir_path(cand))
+			return cand;
+		free(cand);
+	}
+	return NULL;
+}
+
 char *dock_plugin_helper(const char *plugin_id, const char *rel_path)
 {
-	const char *root = getenv("TAMLINUX_PLUGINS_DIR");
-	if (!root || !*root)
-		root = "/usr/lib/tamlinux/current/share/tamlinux/plugins";
-	if (*root != '/')
-		return NULL;
-	char *path = dock_path(root, plugin_id, rel_path, NULL);
-	struct stat info;
-	if (!path || stat(path, &info) < 0 || !S_ISREG(info.st_mode)) {
+	const char *env_root = getenv("TAMLINUX_PLUGINS_DIR");
+	if (env_root && *env_root) {
+		if (*env_root != '/')
+			return NULL;
+		char *path = dock_path(env_root, plugin_id, rel_path, NULL);
+		if (is_reg_path(path))
+			return path;
 		free(path);
 		return NULL;
 	}
-	return path;
+	char *prefix = dock_exe_prefix();
+	if (prefix) {
+		char *path = dock_path(prefix, "share", "tamlinux", "plugins",
+			plugin_id, rel_path, NULL);
+		free(prefix);
+		if (is_reg_path(path))
+			return path;
+		free(path);
+	}
+	static const char *const roots[] = {
+		"/usr/share/tamlinux/plugins",
+		"/usr/lib/tamlinux/current/share/tamlinux/plugins",
+		NULL
+	};
+	for (size_t i = 0; roots[i]; i++) {
+		char *path = dock_path(roots[i], plugin_id, rel_path, NULL);
+		if (is_reg_path(path))
+			return path;
+		free(path);
+	}
+	return NULL;
 }
 
 void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept)
@@ -141,12 +226,34 @@ void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept)
 char *dock_tam_helper(const char *command)
 {
 	const char *bin = getenv("TAMLINUX_BIN");
-	if (bin && *bin)
-		return *bin == '/' ? tam_path_join(bin, command) : NULL;
-	char *system = tam_path_join("/usr/bin/tamlinux", command);
-	if (system && access(system, X_OK) == 0)
-		return system;
-	free(system);
+	if (bin && *bin) {
+		if (*bin != '/')
+			return NULL;
+		char *staged = tam_path_join(bin, command);
+		if (staged && access(staged, X_OK) == 0)
+			return staged;
+		free(staged);
+	}
+	char *exe_dir = dock_exe_dir();
+	if (exe_dir) {
+		char *sibling = tam_path_join(exe_dir, command);
+		free(exe_dir);
+		if (sibling && access(sibling, X_OK) == 0)
+			return sibling;
+		free(sibling);
+	}
+	static const char *const sys_dirs[] = {
+		"/usr/bin/tamlinux",
+		"/usr/lib/tamlinux/current/bin",
+		"/usr/bin",
+		NULL
+	};
+	for (size_t i = 0; sys_dirs[i]; i++) {
+		char *cand = tam_path_join(sys_dirs[i], command);
+		if (cand && access(cand, X_OK) == 0)
+			return cand;
+		free(cand);
+	}
 	char *home = dock_home_dir();
 	char *local = dock_path(home, ".local", "bin", command, NULL);
 	free(home);

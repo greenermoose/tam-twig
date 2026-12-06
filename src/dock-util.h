@@ -60,6 +60,7 @@ dock_json *dock_json_read_file(const char *path, size_t limit,
 void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept);
 
 char **dock_closed_env(const char *const keys[]);
+char *dock_share_dir(const char *rel_path);
 char *dock_plugin_helper(const char *plugin_id, const char *rel_path);
 char *dock_tam_helper(const char *command);
 

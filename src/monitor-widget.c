@@ -87,36 +87,19 @@ static void render_panel(void);
 static char *find_monitor_helper(const char *name)
 {
 	char *p = dock_plugin_helper("fred.monitor", name);
-	if (p)
+	if (p && g_file_test(p, G_FILE_TEST_IS_EXECUTABLE))
 		return p;
-	static const char *const dirs[] = {
-		"/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.monitor",
-		"../tamlinux/src/desktop/plugins/fred.monitor",
-		"/home/fred/Code/tamlinux/tamlinux/src/desktop/plugins/fred.monitor",
-		NULL
-	};
-	for (size_t i = 0; dirs[i]; i++) {
-		g_autofree char *cand = g_build_filename(dirs[i], name, NULL);
-		if (g_file_test(cand, G_FILE_TEST_IS_EXECUTABLE))
-			return g_steal_pointer(&cand);
-	}
+	g_free(p);
 	return NULL;
 }
 
-static const char *find_compositor_commands_dir(void)
+static char *find_compositor_commands_dir(void)
 {
 	const char *env = g_getenv("TAMLINUX_COMPOSITOR_COMMANDS");
-	if (env && *env && g_file_test(env, G_FILE_TEST_IS_DIR))
-		return env;
-	static const char *const dirs[] = {
-		"/usr/lib/tamlinux/current/share/tamlinux/shell/host",
-		"/home/fred/Code/tamlinux/tamlinux/src/desktop/shell/host",
-		NULL
-	};
-	for (size_t i = 0; dirs[i]; i++)
-		if (g_file_test(dirs[i], G_FILE_TEST_IS_DIR))
-			return dirs[i];
-	return "/usr/lib/tamlinux/current/share/tamlinux/shell/host";
+	if (env && *env)
+		return (*env == '/' && g_file_test(env, G_FILE_TEST_IS_DIR)) ?
+			g_strdup(env) : NULL;
+	return dock_share_dir("shell/host");
 }
 
 static GPtrArray *build_env_argv(void)
@@ -130,8 +113,9 @@ static GPtrArray *build_env_argv(void)
 	GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
 	for (size_t i = 0; env[i]; i++)
 		g_ptr_array_add(argv, g_strdup(env[i]));
-	g_ptr_array_add(argv, g_strdup_printf("TAMLINUX_COMPOSITOR_COMMANDS=%s",
-		find_compositor_commands_dir()));
+	g_autofree char *host_dir = find_compositor_commands_dir();
+	if (host_dir && *host_dir)
+		g_ptr_array_add(argv, g_strdup_printf("TAMLINUX_COMPOSITOR_COMMANDS=%s", host_dir));
 	g_ptr_array_add(argv, g_strdup("TAMLINUX_COMPOSITOR_LIVE_ACTIONS=1"));
 	return argv;
 }
@@ -439,10 +423,33 @@ static void set_text_size(int px)
 
 static void action_done(tam_exec_result_t *res, void *data)
 {
-	(void)res;
-	(void)data;
+	g_autofree char *label = data;
 	g_clear_pointer(&action_job, tam_exec_finish);
+	if (res && (res->exit_code != 0 || res->error || res->timed_out)) {
+		if (res->timed_out) {
+			snprintf(status_msg, sizeof(status_msg), "%s timed out.",
+				label ? label : "Monitor action");
+		} else if (res->stderr_buf && res->stderr_len > 0) {
+			g_autofree char *err = g_strndup(res->stderr_buf, res->stderr_len);
+			char *nl = strchr(err, '\n');
+			if (nl)
+				*nl = '\0';
+			g_strstrip(err);
+			if (*err)
+				snprintf(status_msg, sizeof(status_msg), "%s", err);
+			else
+				snprintf(status_msg, sizeof(status_msg), "%s failed.",
+					label ? label : "Monitor action");
+		} else {
+			snprintf(status_msg, sizeof(status_msg), "%s failed.",
+				label ? label : "Monitor action");
+		}
+	} else if (label && g_str_has_prefix(label, "Link retrain")) {
+		snprintf(status_msg, sizeof(status_msg), "%s completed.", label);
+	}
 	poll_state();
+	if (open_panel)
+		render_panel();
 }
 
 static void set_brightness(const char *mon_name, int pct)
@@ -467,27 +474,33 @@ static void set_brightness(const char *mon_name, int pct)
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 6000, .max_output = 4096 };
 	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, NULL);
+		&opts, action_done, g_strdup_printf("Brightness on %s", mon_name));
 	g_ptr_array_unref(argv);
 	if (open_panel)
 		render_panel();
 }
 
-static void run_dpms(const char *mon_name, bool on)
+static GPtrArray *build_dpms_argv(const char *mon_name, bool on)
 {
 	g_autofree char *pane = dock_tam_helper("tam-pane");
 	GPtrArray *argv = build_env_argv();
 	g_ptr_array_add(argv, g_strdup(pane ? pane : "tam-pane"));
 	g_ptr_array_add(argv, g_strdup("msg"));
-	g_ptr_array_add(argv, g_strdup("output"));
-	g_ptr_array_add(argv, g_strdup(mon_name));
+	g_ptr_array_add(argv, g_strdup("dispatch"));
 	g_ptr_array_add(argv, g_strdup("dpms"));
 	g_ptr_array_add(argv, g_strdup(on ? "on" : "off"));
+	g_ptr_array_add(argv, g_strdup(mon_name));
 	g_ptr_array_add(argv, NULL);
+	return argv;
+}
+
+static void run_dpms(const char *mon_name, bool on)
+{
+	GPtrArray *argv = build_dpms_argv(mon_name, on);
 	g_clear_pointer(&action_job, tam_exec_finish);
 	tam_exec_opts_t opts = { .timeout_ms = 4000, .max_output = 4096 };
 	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, NULL);
+		&opts, action_done, g_strdup_printf("DPMS %s on %s", on ? "on" : "off", mon_name));
 	g_ptr_array_unref(argv);
 }
 
@@ -563,7 +576,7 @@ static void reset_mon_cb(atom_widget *btn, void *data)
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 25000, .max_output = 8192 };
 	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, NULL);
+		&opts, action_done, g_strdup_printf("Link retrain on %s", name));
 	g_ptr_array_unref(argv);
 	if (open_panel)
 		render_panel();
@@ -781,11 +794,10 @@ static void align_cb(atom_widget *b, void *d)
 		render_panel();
 }
 
-static void identify_cb(atom_widget *b, void *d)
+static char *format_identify_message(const struct mon_display *mons, size_t n)
 {
-	(void)b; (void)d;
-	size_t n = 0;
-	struct mon_display *mons = active_mons(&n);
+	if (!mons || n == 0)
+		return g_strdup("No connected displays to identify.");
 	GString *msg = g_string_new("Displays: ");
 	for (size_t i = 0; i < n; i++) {
 		const char *pos = (n == 1) ? "Single" : (i == 0 ? "Left" : (i + 1 == n ? "Right" : "Center"));
@@ -793,13 +805,23 @@ static void identify_cb(atom_widget *b, void *d)
 			g_string_append(msg, "  |  ");
 		g_string_append_printf(msg, "%s = %s", pos, mons[i].name);
 	}
-	g_strlcpy(status_msg, msg->str, sizeof(status_msg));
-	g_autofree char *notif = dock_tam_helper("tam-notification-send");
-	if (notif) {
-		const char *argv[] = { notif, "Display Identify", msg->str, NULL };
-		(void)tam_spawn_detached(argv);
+	return g_string_free(msg, false);
+}
+
+static void identify_cb(atom_widget *b, void *d)
+{
+	(void)b; (void)d;
+	size_t n = 0;
+	struct mon_display *mons = active_mons(&n);
+	g_autofree char *msg = format_identify_message(mons, n);
+	g_strlcpy(status_msg, msg, sizeof(status_msg));
+	if (n > 0) {
+		g_autofree char *notif = dock_tam_helper("tam-notification-send");
+		if (notif) {
+			const char *argv[] = { notif, "Display Identify", msg, NULL };
+			(void)tam_spawn_detached(argv);
+		}
 	}
-	g_string_free(msg, true);
 	if (open_panel)
 		render_panel();
 }
