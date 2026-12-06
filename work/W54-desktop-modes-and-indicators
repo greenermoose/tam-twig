@@ -1,0 +1,37 @@
+W54 DESKTOP MODES AND INDICATORS
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Added focused C unit test tests/bar-widgets.c (wired into Makefile
+    `build/test-bar-widgets` and `make test`) exercising parse_desktop() across
+    S/M/O/- modes and malformed snapshots, legacy parse_tags(), preview_titles()
+    (occupied, empty, local windows, and omitted `More windows…`),
+    bar_widgets_settings() for stock defaults and custom user layouts
+    (`items`, `indicators` alias, deduplication, `alwaysShow`), and
+    indicator_state()/indicator_tip() for all five native indicators
+    (ScreenRecording, Reminder, NightLight, Dnd, StayAwake).
+  - Added headless test tests/bar-widgets-headless.lua (wired into Makefile
+    `make test`) proving all five indicator probes, stock and custom user
+    layouts, mixed-scale wide/narrow Overflow layout, Set/Mirror/Omarchy mode
+    cycling, and live top/bottom bar edge switching.
+  - Verified check-native, test-bar-widgets, test-overflow,
+    bar-widgets-headless.lua, control-routing.lua, prog-rows.lua, and
+    smoke.lua (including workspaces, indicator hover/click, and Overflow
+    keyboard access on both bar edges).
+
+HANDOFF
+
+  Workspaces and native indicator/Overflow checks pass in Develop. Continue
+  closing the remaining widget parity rows and observe real pointer/keyboard
+  use on physical hosts during fleet testing.

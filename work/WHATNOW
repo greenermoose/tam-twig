@@ -1,8 +1,16 @@
 WHATNOW
 
-Updated: 2026-12-06, with W53
+Updated: 2026-12-06, with W54
 
 STATE
+
+  W54 adds tests/bar-widgets.c and tests/bar-widgets-headless.lua (wired into
+  Makefile `make test`) covering desktop snapshot parsing, title previews, all
+  five native indicators (ScreenRecording, Reminder, NightLight, Dnd,
+  StayAwake), stock and custom user layouts, mixed-scale Overflow, and both
+  top/bottom bar edges. check-native, test-bar-widgets, test-overflow,
+  bar-widgets-headless.lua, control-routing.lua, prog-rows.lua, and smoke.lua
+  all pass.
 
   W53 fixes monitor-widget.c DPMS dispatch (`tam-pane msg dispatch dpms`),
   identify empty-state formatting, and action error reporting, removes checkout

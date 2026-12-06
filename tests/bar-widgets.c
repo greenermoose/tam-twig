@@ -1,0 +1,230 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../src/bar-widgets.c"
+
+#include <assert.h>
+#include <stdio.h>
+
+static void test_parse_desktop_modes_and_rejection(void)
+{
+	/* Single output '-' mode: 9 tags */
+	struct desktop_state *single = parse_desktop(
+		"desktop\t-\t9\t1\t5\t0\n"
+		"output\tDP-1\t1\n"
+		"window\t1\t\tTerminal\n"
+		"window\t4\t\tBrowser\n");
+	assert(single != NULL);
+	assert(single->mode == '-');
+	assert(single->count == 9);
+	assert(single->occupied == 5);
+	assert(single->outputs->len == 1);
+	assert(single->windows->len == 2);
+	free_desktop(single);
+
+	/* Three-output Set mode 'S': 3 sets (width=3, count=9/3=3) */
+	struct desktop_state *set3 = parse_desktop(
+		"desktop\tS\t3\t3\t7\t2\n"
+		"output\tDP-1\t1\n"
+		"output\tDP-2\t1\n"
+		"output\tHDMI-A-1\t1\n"
+		"window\t1\t\tLeftApp\n"
+		"window\t2\t\tCenterApp\n"
+		"window\t4\t\tRightApp\n"
+		"window\t0\tDP-2\tPinnedLocal\n");
+	assert(set3 != NULL);
+	assert(set3->mode == 'S');
+	assert(set3->count == 3);
+	assert(set3->omitted == 2);
+	assert(set3->outputs->len == 3);
+	assert(set3->windows->len == 4);
+
+	/* Verify preview_titles formatting for occupied, empty, local, and omitted */
+	desktop = set3;
+	GString *tip = g_string_new("Set 1");
+	preview_titles(tip, 1u << 0, "DP-1");
+	assert(strstr(tip->str, "LeftApp") != NULL);
+	assert(strstr(tip->str, "More windows") == NULL);
+	g_string_free(tip, TRUE);
+
+	tip = g_string_new("Set 1 center");
+	preview_titles(tip, 1u << 1, "DP-2");
+	assert(strstr(tip->str, "CenterApp") != NULL);
+	assert(strstr(tip->str, "PinnedLocal") != NULL);
+	assert(strstr(tip->str, "More windows") != NULL); /* omitted bit 2 */
+	g_string_free(tip, TRUE);
+
+	tip = g_string_new("Empty tag");
+	preview_titles(tip, 1u << 8, "DP-1");
+	assert(strstr(tip->str, "No windows") != NULL);
+	g_string_free(tip, TRUE);
+
+	assert(output_has_local_windows("DP-2"));
+	assert(!output_has_local_windows("DP-1"));
+	desktop = NULL;
+	free_desktop(set3);
+
+	/* Mirror 'M' and Omarchy 'O' on 2 outputs */
+	struct desktop_state *mir = parse_desktop(
+		"desktop\tM\t9\t2\t3\t0\n"
+		"output\tDP-1\t2\n"
+		"output\tDP-2\t2\n");
+	assert(mir != NULL && mir->mode == 'M' && mir->count == 9);
+	free_desktop(mir);
+
+	struct desktop_state *oma = parse_desktop(
+		"desktop\tO\t9\t2\t3\t0\n"
+		"output\tDP-1\t1\n"
+		"output\tDP-2\t4\n");
+	assert(oma != NULL && oma->mode == 'O' && oma->count == 9);
+	free_desktop(oma);
+
+	/* Reject invalid snapshots */
+	assert(parse_desktop("desktop\tX\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
+	assert(parse_desktop("desktop\t-\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
+	assert(parse_desktop("desktop\tS\t9\t3\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\noutput\tDP-3\t1\n") == NULL);
+	assert(parse_desktop("desktop\tO\t9\t2\t512\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
+	/* Duplicate output rejected */
+	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-1\t1\n") == NULL);
+}
+
+static void test_parse_tags_legacy(void)
+{
+	GHashTable *snap = parse_tags(
+		"tag\tmonitor=DP-1\tview=1\toccupied=5\tprev_view=2\tfocused=1\n"
+		"tag\tmonitor=DP-2\tview=2\toccupied=2\tfocused=0\n");
+	assert(snap != NULL);
+	struct tag_state *s1 = g_hash_table_lookup(snap, "DP-1");
+	struct tag_state *s2 = g_hash_table_lookup(snap, "DP-2");
+	assert(s1 && s1->view == 1 && s1->occupied == 5);
+	assert(s2 && s2->view == 2 && s2->occupied == 2);
+	g_hash_table_unref(snap);
+
+	assert(parse_tags("tag\tmonitor=DP-1\tview=0\toccupied=0\n") == NULL);
+	assert(parse_tags("bogus\tmonitor=DP-1\tview=1\toccupied=0\n") == NULL);
+}
+
+static void test_indicator_settings_stock_and_user(void)
+{
+	/* Stock defaults: all 5 indicators in canonical order, always_show = false */
+	bar_widgets_settings(NULL);
+	assert(!always_show);
+	assert(order_count == INDICATOR_COUNT);
+	assert(order[0] == RECORDING);
+	assert(order[1] == REMINDER);
+	assert(order[2] == NIGHTLIGHT);
+	assert(order[3] == DND);
+	assert(order[4] == STAY_AWAKE);
+
+	/* User layout with string items, duplicate, and unknown ID */
+	const char *items_json = "{\"alwaysShow\":true,\"items\":[\"Dnd\",\"NightLight\",\"Dnd\",\"Unknown\",\"StayAwake\"]}";
+	dock_json *cfg = dock_json_parse_n(items_json, strlen(items_json), 0);
+	assert(cfg != NULL);
+	bar_widgets_settings(cfg);
+	dock_json_put(cfg);
+	assert(always_show);
+	assert(order_count == 3);
+	assert(order[0] == DND);
+	assert(order[1] == NIGHTLIGHT);
+	assert(order[2] == STAY_AWAKE);
+
+	/* User layout with object-form `indicators` alias */
+	const char *obj_json = "{\"alwaysShow\":false,\"indicators\":[{\"id\":\"ScreenRecording\"},{\"id\":\"Reminder\"}]}";
+	cfg = dock_json_parse_n(obj_json, strlen(obj_json), 0);
+	assert(cfg != NULL);
+	bar_widgets_settings(cfg);
+	dock_json_put(cfg);
+	assert(!always_show);
+	assert(order_count == 2);
+	assert(order[0] == RECORDING);
+	assert(order[1] == REMINDER);
+
+	/* Restore stock defaults */
+	bar_widgets_settings(NULL);
+}
+
+static void test_indicator_states_and_tooltips(void)
+{
+	/* ScreenRecording: exit 0 -> ACTIVE, exit 1 -> INACTIVE, exit 2 -> UNAVAILABLE */
+	tam_exec_result_t r = { .exit_code = 0 };
+	indicators[RECORDING].state = indicator_state(&indicators[RECORDING], &r);
+	assert(indicators[RECORDING].state == ACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[RECORDING]), "Stop recording"));
+
+	r.exit_code = 1;
+	indicators[RECORDING].state = indicator_state(&indicators[RECORDING], &r);
+	assert(indicators[RECORDING].state == INACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[RECORDING]), "Screen recording"));
+
+	r.exit_code = 2;
+	assert(indicator_state(&indicators[RECORDING], &r) == UNAVAILABLE);
+
+	/* Reminder: JSON count + custom tooltip */
+	char rem_active[] = "{\"count\":2,\"tooltip\":\"Standup at 10:00\"}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = rem_active, .stdout_len = strlen(rem_active) };
+	indicators[REMINDER].state = indicator_state(&indicators[REMINDER], &r);
+	assert(indicators[REMINDER].state == ACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[REMINDER]), "Standup at 10:00"));
+
+	char rem_empty[] = "{\"count\":0,\"tooltip\":\"\"}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = rem_empty, .stdout_len = strlen(rem_empty) };
+	indicators[REMINDER].state = indicator_state(&indicators[REMINDER], &r);
+	assert(indicators[REMINDER].state == INACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[REMINDER]), "Reminder"));
+
+	/* NightLight: JSON enabled */
+	char nl_on[] = "{\"enabled\":true}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = nl_on, .stdout_len = strlen(nl_on) };
+	indicators[NIGHTLIGHT].state = indicator_state(&indicators[NIGHTLIGHT], &r);
+	assert(indicators[NIGHTLIGHT].state == ACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[NIGHTLIGHT]), "Day Light"));
+
+	char nl_off[] = "{\"enabled\":false}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = nl_off, .stdout_len = strlen(nl_off) };
+	indicators[NIGHTLIGHT].state = indicator_state(&indicators[NIGHTLIGHT], &r);
+	assert(indicators[NIGHTLIGHT].state == INACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[NIGHTLIGHT]), "Night Light"));
+
+	/* Dnd: plain text "on" / "off" / invalid */
+	char dnd_on[] = "on\n";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = dnd_on, .stdout_len = strlen(dnd_on) };
+	indicators[DND].state = indicator_state(&indicators[DND], &r);
+	assert(indicators[DND].state == ACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[DND]), "Allow Notifications"));
+
+	char dnd_off[] = "off\n";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = dnd_off, .stdout_len = strlen(dnd_off) };
+	indicators[DND].state = indicator_state(&indicators[DND], &r);
+	assert(indicators[DND].state == INACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[DND]), "Silence Notifications"));
+
+	char dnd_bad[] = "maybe\n";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = dnd_bad, .stdout_len = strlen(dnd_bad) };
+	assert(indicator_state(&indicators[DND], &r) == UNAVAILABLE);
+
+	/* StayAwake: JSON enabled */
+	char sa_on[] = "{\"enabled\":true}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = sa_on, .stdout_len = strlen(sa_on) };
+	indicators[STAY_AWAKE].state = indicator_state(&indicators[STAY_AWAKE], &r);
+	assert(indicators[STAY_AWAKE].state == ACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[STAY_AWAKE]), "Allow Idle Lock"));
+
+	char sa_off[] = "{\"enabled\":false}";
+	r = (tam_exec_result_t){ .exit_code = 0, .stdout_buf = sa_off, .stdout_len = strlen(sa_off) };
+	indicators[STAY_AWAKE].state = indicator_state(&indicators[STAY_AWAKE], &r);
+	assert(indicators[STAY_AWAKE].state == INACTIVE);
+	assert(!strcmp(indicator_tip(&indicators[STAY_AWAKE]), "Stay Awake"));
+
+	/* Supported IDs */
+	assert(bar_widgets_supported("fred.workspaces"));
+	assert(bar_widgets_supported("tamlinux.indicators"));
+	assert(!bar_widgets_supported("fred.clock"));
+}
+
+int main(void)
+{
+	test_parse_desktop_modes_and_rejection();
+	test_parse_tags_legacy();
+	test_indicator_settings_stock_and_user();
+	test_indicator_states_and_tooltips();
+	puts("bar-widgets: desktop parsing, previews, indicator settings and states passed");
+	return 0;
+}
