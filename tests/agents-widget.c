@@ -214,10 +214,222 @@ static void test_lifecycle_and_panel(void)
 	g_rmdir(tmp);
 }
 
+static void test_sync_settings_and_merge_end_to_end(void)
+{
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-agents-sync-XXXXXX", NULL);
+	assert(tmp != NULL);
+	g_autofree char *dir = g_build_filename(tmp, "tamlinux", "agents", "usage", NULL);
+	g_autofree char *sync_dir = g_build_filename(tmp, "sync", NULL);
+	assert(tam_fs_mkdir_p(dir, 0700));
+	g_setenv("XDG_STATE_HOME", tmp, true);
+	g_setenv("TAMLINUX_AGENTS_OFFLINE", "1", true);
+
+	assert(atom_init() == 0);
+	agents_start(NULL);
+
+	const char *claude_json =
+		"{\"id\":\"claude\",\"name\":\"Claude\",\"ready\":true,\"tierLabel\":\"max\","
+		"\"todayPrompts\":10,\"todaySessions\":2,\"todayTotalTokens\":1000,"
+		"\"totalPrompts\":100,\"totalSessions\":20,\"activeDays\":2,"
+		"\"activeDates\":[\"2026-11-29\",\"2026-11-30\"],"
+		"\"limits\":[{\"label\":\"Session (5-hour)\",\"percent\":0.42,\"resetsAt\":\"2099-01-01T12:00:00Z\"}],"
+		"\"balance\":{\"remaining\":25.0,\"funded\":50.0,\"spent\":25.0,\"currency\":\"USD\"}}";
+	const char *cursor_json =
+		"{\"id\":\"cursor\",\"name\":\"Cursor\",\"ready\":true,\"scope\":\"device\","
+		"\"tokensAvailable\":false,\"todayPrompts\":5,\"todaySessions\":1,"
+		"\"totalPrompts\":20,\"totalSessions\":4,\"activeDays\":2}";
+	g_autofree char *p1 = g_build_filename(dir, "claude.json", NULL);
+	g_autofree char *p2 = g_build_filename(dir, "cursor.json", NULL);
+	assert(g_file_set_contents(p1, claude_json, -1, NULL));
+	assert(g_file_set_contents(p2, cursor_json, -1, NULL));
+
+	/* Configure all four sync settings plus refreshIntervalSec clamping. */
+	g_autofree char *cfg_str = g_strdup_printf(
+		"{\"refreshIntervalSec\":10,\"syncMode\":\"On\",\"syncDir\":\"%s\","
+		"\"syncFileName\":\"workstation-1\",\"syncDeviceId\":\"bosgame\"}",
+		sync_dir);
+	dock_json *cfg = dock_json_parse_strict(cfg_str, strlen(cfg_str), DOCK_JSON_OBJECT);
+	assert(cfg != NULL);
+	agents_update(cfg, true);
+	assert(refresh_interval_sec == MIN_REFRESH_SEC);
+	assert(sync_status == NULL);
+
+	/* Verify atomic 0600 local snapshot omits limits and balance. */
+	g_autofree char *local_snap = g_build_filename(sync_dir, "workstation-1.json", NULL);
+	struct stat st;
+	assert(stat(local_snap, &st) == 0);
+	assert((st.st_mode & 0777) == 0600);
+	dock_json *snap_doc = dock_json_read_file(local_snap, JSON_LIMIT, DOCK_JSON_OBJECT, NULL);
+	assert(snap_doc != NULL);
+	assert(!strcmp(dock_json_str(snap_doc, "deviceId", ""), "bosgame"));
+	dock_json *snap_claude = dock_json_member(dock_json_member(snap_doc, "providers"), "claude");
+	assert(snap_claude != NULL);
+	assert(dock_json_member(snap_claude, "limits") == NULL);
+	assert(dock_json_member(snap_claude, "balance") == NULL);
+	dock_json_put(snap_doc);
+
+	/* Drop a hidden dotfile (must be ignored) and a peer snapshot with
+	 * disjoint activeDates, prompt-only summing, and a remote-only provider. */
+	g_autofree char *dot_snap = g_build_filename(sync_dir, ".syncthing.ghost.json", NULL);
+	const char *ghost_json =
+		"{\"deviceId\":\"ghost\",\"providers\":{\"ghost\":{\"providerName\":\"Ghost\","
+		"\"todayPrompts\":99,\"totalPrompts\":99}}}";
+	assert(g_file_set_contents(dot_snap, ghost_json, -1, NULL));
+
+	g_autofree char *peer_snap = g_build_filename(sync_dir, "toughbook.json", NULL);
+	const char *peer_json =
+		"{\"deviceId\":\"toughbook\",\"providers\":{"
+		"\"claude\":{\"providerName\":\"Claude\",\"scope\":\"device\","
+		"\"todayPrompts\":7,\"todaySessions\":1,\"todayTotalTokens\":500,"
+		"\"totalPrompts\":40,\"totalSessions\":8,\"activeDays\":2,"
+		"\"activeDates\":[\"2026-11-27\",\"2026-11-28\"]},"
+		"\"cursor\":{\"providerName\":\"Cursor\",\"scope\":\"device\","
+		"\"tokensAvailable\":false,\"todayPrompts\":9,\"todaySessions\":2,"
+		"\"totalPrompts\":30,\"totalSessions\":6,\"activeDays\":3},"
+		"\"antigravity\":{\"providerName\":\"Antigravity\",\"scope\":\"device\","
+		"\"tokensAvailable\":false,\"todayPrompts\":3,\"todaySessions\":1,"
+		"\"totalPrompts\":12,\"totalSessions\":4,\"activeDays\":1}}}";
+	assert(g_file_set_contents(peer_snap, peer_json, -1, NULL));
+
+	/* Offline agents_refresh picks up the new peer snapshot without local edits. */
+	agents_refresh();
+	assert(providers->len == 3);
+	const struct provider *p_claude = NULL, *p_cursor = NULL, *p_agy = NULL;
+	for (guint i = 0; i < providers->len; i++) {
+		const struct provider *p = g_ptr_array_index(providers, i);
+		assert(strcmp(p->id, "ghost") != 0);
+		if (!strcmp(p->id, "claude")) p_claude = p;
+		if (!strcmp(p->id, "cursor")) p_cursor = p;
+		if (!strcmp(p->id, "antigravity")) p_agy = p;
+	}
+	assert(p_claude && p_claude->sync_enabled && p_claude->sync_device_count == 2);
+	assert(p_claude->today_prompts == 17 && p_claude->total_prompts == 140);
+	assert(p_claude->active_days == 4); /* union of 4 distinct dates */
+	assert(p_claude->limits && p_claude->limits->len == 1); /* local limits preserved */
+	assert(p_cursor && !p_cursor->tokens_available);
+	assert(p_cursor->today_prompts == 14 && p_cursor->total_prompts == 50);
+	assert(p_agy && p_agy->sync_enabled && p_agy->total_prompts == 12);
+
+	/* Disabling a remote-only provider hides it. */
+	g_autofree char *cfg_dis_str = g_strdup_printf(
+		"{\"syncMode\":\"On\",\"syncDir\":\"%s\",\"syncFileName\":\"workstation-1\","
+		"\"syncDeviceId\":\"bosgame\",\"providers\":{\"antigravity\":{\"enabled\":false}}}",
+		sync_dir);
+	dock_json *cfg_dis = dock_json_parse_strict(cfg_dis_str, strlen(cfg_dis_str), DOCK_JSON_OBJECT);
+	agents_update(cfg_dis, true);
+	dock_json_put(cfg_dis);
+	assert(providers->len == 2);
+
+	/* Turning syncMode off restores local-only totals. */
+	dock_json *cfg_off = dock_json_parse_strict("{\"syncMode\":\"Off\"}", 18, DOCK_JSON_OBJECT);
+	agents_update(cfg_off, true);
+	dock_json_put(cfg_off);
+	dock_json_put(cfg);
+	assert(providers->len == 2);
+	const struct provider *local_claude = g_ptr_array_index(providers, 0);
+	assert(!strcmp(local_claude->id, "claude") && !local_claude->sync_enabled);
+	assert(local_claude->total_prompts == 100);
+
+	agents_stop();
+	atom_shutdown();
+
+	g_unlink(local_snap);
+	g_unlink(dot_snap);
+	g_unlink(peer_snap);
+	g_rmdir(sync_dir);
+	g_unlink(p1);
+	g_unlink(p2);
+	g_rmdir(dir);
+	g_autofree char *d1 = g_build_filename(tmp, "tamlinux", "agents", NULL);
+	g_autofree char *d2 = g_build_filename(tmp, "tamlinux", NULL);
+	g_rmdir(d1);
+	g_rmdir(d2);
+	g_rmdir(tmp);
+}
+
+static void test_absent_failed_and_stale_providers(void)
+{
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-agents-edge-XXXXXX", NULL);
+	assert(tmp != NULL);
+	g_autofree char *dir = g_build_filename(tmp, "tamlinux", "agents", "usage", NULL);
+	assert(tam_fs_mkdir_p(dir, 0700));
+	g_setenv("XDG_STATE_HOME", tmp, true);
+	g_setenv("TAMLINUX_AGENTS_OFFLINE", "1", true);
+
+	assert(atom_init() == 0);
+	agents_start(NULL);
+
+	/* Absent/empty provider (zero stats and no limits/balance) stays hidden. */
+	g_autofree char *p_empty = g_build_filename(dir, "empty.json", NULL);
+	assert(g_file_set_contents(p_empty,
+		"{\"id\":\"empty\",\"name\":\"Empty\",\"ready\":false,\"totalPrompts\":0,\"limits\":[]}",
+		-1, NULL));
+	agents_update(NULL, true);
+	assert(!agents_visible());
+
+	atom_widget *win = atom_win_offscreen(400, 500, 120);
+	assert(win != NULL);
+	assert(agents_panel(win, NULL));
+	assert(atom_win_render(win) != NULL);
+
+	/* Failed/unauthenticated provider with local stats + stale limits provider. */
+	g_autofree char *p_fail = g_build_filename(dir, "claude.json", NULL);
+	assert(g_file_set_contents(p_fail,
+		"{\"id\":\"claude\",\"name\":\"Claude\",\"ready\":true,\"tierLabel\":\"max\","
+		"\"usageStatusText\":\"Sign in required\",\"authHelpText\":\"Run claude login.\","
+		"\"totalPrompts\":15,\"todayPrompts\":2,\"limits\":[]}",
+		-1, NULL));
+	g_autofree char *p_stale = g_build_filename(dir, "codex.json", NULL);
+	assert(g_file_set_contents(p_stale,
+		"{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":true,\"tierLabel\":\"pro\","
+		"\"limitsStale\":true,\"limitsUpdatedAt\":\"2026-12-06T12:00:00Z\","
+		"\"totalPrompts\":30,\"limits\":["
+		"{\"label\":\"Session (5-hour)\",\"percent\":0.80,\"resetsAt\":\"2020-01-01T00:00:00Z\"},"
+		"{\"label\":\"Weekly (7-day)\",\"percent\":0.55,\"resetsAt\":\"2099-01-01T00:00:00Z\"}]}",
+		-1, NULL));
+
+	agents_update(NULL, true);
+	assert(agents_visible());
+	assert(providers->len == 2);
+	const char *tip = agents_tooltip();
+	assert(strstr(tip, "Claude \xc2\xb7 unknown") != NULL);
+	assert(strstr(tip, "Codex 55%") != NULL);
+	assert(strstr(tip, "last known") != NULL);
+
+	/* Expired window was dropped from codex while unexpired window remains. */
+	const struct provider *p_claude = g_ptr_array_index(providers, 0);
+	const struct provider *p_codex = g_ptr_array_index(providers, 1);
+	assert(!strcmp(p_claude->id, "claude") && !strcmp(p_claude->usage_status, "Sign in required"));
+	assert(!strcmp(p_claude->auth_help, "Run claude login."));
+	assert(!strcmp(p_codex->id, "codex") && p_codex->limits_stale && p_codex->limits->len == 1);
+	assert(atom_win_render(win) != NULL);
+
+	/* Switch to codex (stale limits) and render cleanly. */
+	agents_next();
+	assert(!strcmp(selected_provider(NULL)->id, "codex"));
+	assert(atom_win_render(win) != NULL);
+
+	atom_del(win);
+	agents_stop();
+	atom_shutdown();
+
+	g_unlink(p_empty);
+	g_unlink(p_fail);
+	g_unlink(p_stale);
+	g_rmdir(dir);
+	g_autofree char *d1 = g_build_filename(tmp, "tamlinux", "agents", NULL);
+	g_autofree char *d2 = g_build_filename(tmp, "tamlinux", NULL);
+	g_rmdir(d1);
+	g_rmdir(d2);
+	g_rmdir(tmp);
+}
+
 int main(void)
 {
 	test_formatting();
 	test_sync_aggregation();
 	test_lifecycle_and_panel();
+	test_sync_settings_and_merge_end_to_end();
+	test_absent_failed_and_stale_providers();
 	return 0;
 }

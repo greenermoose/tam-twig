@@ -180,6 +180,7 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/weather-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/tides-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/keyboard-widget-headless.lua build/tam-dock
+	$(LUAJIT) tests/agents-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock

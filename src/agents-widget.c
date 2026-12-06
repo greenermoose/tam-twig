@@ -889,7 +889,7 @@ static void run_sync(void)
 	dock_json_object_add(snap, "providers", pmap);
 	const char *json = dock_json_format(snap, DOCK_JSON_PRETTY);
 	g_autofree char *bytes = g_strconcat(json, "\n", NULL);
-	if (!tam_fs_write_atomic(snap_path, bytes, strlen(bytes), 0600, 0))
+	if (tam_fs_write_atomic(snap_path, bytes, strlen(bytes), 0, 0600) < 0)
 		sync_status = g_strdup("Usage sync write failed");
 	dock_json_put(snap);
 
@@ -902,7 +902,7 @@ static void run_sync(void)
 	GPtrArray *snaps = g_ptr_array_new_with_free_func(put_json);
 	const char *entry;
 	while ((entry = g_dir_read_name(d))) {
-		if (!g_str_has_suffix(entry, ".json"))
+		if (entry[0] == '.' || !g_str_has_suffix(entry, ".json"))
 			continue;
 		g_autofree char *full = g_build_filename(dir, entry, NULL);
 		dock_json *doc = dock_json_read_file(full, JSON_LIMIT, DOCK_JSON_OBJECT, NULL);
@@ -1114,7 +1114,7 @@ static void update_done(tam_exec_result_t *res, void *unused)
 	(void)res;
 	(void)unused;
 	g_clear_pointer(&update_job, tam_exec_finish);
-	if (rescan_usage_dir())
+	if (rescan_usage_dir() || sync_dirty)
 		rebuild_providers();
 	if (pending_update != UPDATE_NONE) {
 		enum update_kind next = pending_update;
@@ -1433,6 +1433,13 @@ static void populate_provider_details(atom_widget *col, const struct provider *p
 		atom_separator_add(col);
 		atom_widget *hdr = atom_label_add(col, "LIMITS");
 		atom_style(hdr, "heading");
+		if (p->limits_stale) {
+			g_autofree char *known = format_timestamp(p->limits_updated_at);
+			g_autofree char *stale = *known ?
+				g_strdup_printf("Last known %s", known) : g_strdup("Last known");
+			atom_widget *sl = atom_label_add(col, stale);
+			atom_style(sl, "muted");
+		}
 		for (guint i = 0; i < p->limits->len; i++) {
 			const struct limit_window *w = &g_array_index(p->limits, struct limit_window, i);
 			bool alarm = w->percent >= 0.9;
@@ -1736,6 +1743,8 @@ bool agents_panel(atom_widget *parent, void (*close_cb)(void))
 	open_panel = view;
 	view->tick_timer = atom_loop_timer(atom_main_loop(), PANEL_TICK_MS, panel_tick, NULL);
 	rescan_usage_dir();
+	if (sync_configured())
+		sync_dirty = true;
 	rebuild_providers();
 	run_update(UPDATE_LIMITS, NULL);
 	return true;
@@ -1818,6 +1827,13 @@ const char *agents_tooltip(void)
 
 void agents_refresh(void)
 {
+	if (sync_configured())
+		sync_dirty = true;
+	if (offline) {
+		if (rescan_usage_dir() || sync_dirty)
+			rebuild_providers();
+		return;
+	}
 	run_update(UPDATE_FORCE, NULL);
 }
 

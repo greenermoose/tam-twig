@@ -1,0 +1,53 @@
+W60 AGENTS WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated src/agents-widget.c:
+    - Fixed `run_sync()`'s `tam_fs_write_atomic()` call, which had swapped
+      `flags`/`mode` (`0600, 0` -> `0, 0600`) and an inverted return-value
+      check (`!...` -> `< 0`), causing sync writes to report failure on
+      success and write snapshots with mode `0000`.
+    - Skipped dot-prefixed files (`entry[0] == '.'`) when scanning `syncDir`
+      in `run_sync()` so Syncthing/atomic temp files are ignored.
+    - Added a muted `"Last known <timestamp>"` notice under `LIMITS` in
+      `populate_provider_details()` when `p->limits_stale` is true.
+    - Marked `sync_dirty = true` when `sync_configured()` in `agents_panel()`
+      and `agents_refresh()`, and checked `rescan_usage_dir() || sync_dirty`
+      in `update_done()` and offline `agents_refresh()` so newly synced peer
+      snapshots are picked up even when local usage files have not changed.
+  - Updated src/main.c to route `shell call fred.agents refresh` and
+    `shell call fred.agents next` in `handle_shell_cmd()`.
+  - Expanded tests/agents-widget.c for end-to-end `syncMode`/`syncDir`/
+    `syncFileName`/`syncDeviceId` snapshot export and merging (0600 mode,
+    limits/balance stripping, dotfile skipping, active-date unioning,
+    prompt-only summing, remote-only provider surfacing, disable filtering,
+    peer refresh without local edits, sync disable), absent/empty providers,
+    failed/unauthenticated providers, stale/last-known limits filtering, and
+    `refreshIntervalSec` clamping.
+  - Added tests/agents-widget-headless.lua (wired into Makefile `make test`)
+    proving staged-prefix `tam-dock` + `tam-agent-usage-update` resolution
+    without `TAMLINUX_BIN`/`TAMLINUX_PLUGINS_DIR`, failing collector tolerance,
+    `--except` for disabled providers, live `settings.json` sync snapshot
+    export, stock and custom user layouts, Overflow, and both bar edges;
+    added `fred.agents` routing checks to tests/control-routing.lua.
+  - Verified check-native, test-agents, test-overflow,
+    agents-widget-headless.lua (2/2), control-routing.lua, prog-rows.lua,
+    smoke.lua, and 32/32 `tam-stem` `fred.agents` collector tests.
+
+HANDOFF
+
+  Native `fred.agents` parity checks pass in Develop. Continue closing the
+  remaining widget row (`sysinfo` next) and observe physical bar visibility,
+  hover/pinned panels, right/middle clicks, live collector readouts, stale/auth
+  states, sync footer, and Overflow on real hosts during fleet testing.

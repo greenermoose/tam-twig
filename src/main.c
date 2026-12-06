@@ -3521,6 +3521,16 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
+		if (strcmp(id, AGENTS_ID) == 0 && strcmp(fn, "refresh") == 0) {
+			agents_refresh();
+			g_strlcpy(reply, "ok", reply_size);
+			return true;
+		}
+		if (strcmp(id, AGENTS_ID) == 0 && strcmp(fn, "next") == 0) {
+			agents_next();
+			g_strlcpy(reply, "ok", reply_size);
+			return true;
+		}
 		g_strlcpy(reply, "unknown", reply_size);
 		return true;
 	}
