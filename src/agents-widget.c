@@ -92,7 +92,14 @@ struct local_record {
 
 struct panel_view {
 	atom_widget *root;
-	atom_widget *content;
+	atom_widget *win;
+	atom_widget *tab_slot;
+	atom_widget *tab_bar;
+	atom_widget *tab_sep;
+	atom_widget *details_host;
+	atom_widget *details;
+	GPtrArray *tab_buttons;
+	GPtrArray *tab_keys;
 	void (*close_cb)(void);
 	int tick_timer;
 };
@@ -1225,6 +1232,92 @@ static void switch_clicked(atom_widget *button, void *data)
 	select_provider_index(GPOINTER_TO_INT(data));
 }
 
+static void panel_widget_hover(atom_widget *win, atom_widget *hover, void *data)
+{
+	(void)win;
+	struct panel_view *view = data;
+	if (!view || view != open_panel || !hover || !view->tab_buttons)
+		return;
+	for (atom_widget *w = hover; w; w = atom_parent(w)) {
+		for (guint i = 0; i < view->tab_buttons->len; i++) {
+			if (g_ptr_array_index(view->tab_buttons, i) == w) {
+				select_provider_index((int)i);
+				return;
+			}
+		}
+	}
+}
+
+static bool tab_bar_matches(const struct panel_view *view)
+{
+	if (!view->tab_keys || !providers || view->tab_keys->len != providers->len)
+		return false;
+	for (guint i = 0; i < providers->len; i++) {
+		const struct provider *item = g_ptr_array_index(providers, i);
+		const char *key = g_ptr_array_index(view->tab_keys, i);
+		g_autofree char *expected = g_strdup_printf("%s\t%s", item->id, item->name);
+		if (g_strcmp0(key, expected) != 0)
+			return false;
+	}
+	return true;
+}
+
+static void sync_tab_bar(struct panel_view *view, size_t active_idx)
+{
+	if (!providers || !providers->len) {
+		if (view->tab_bar) {
+			atom_del(view->tab_bar);
+			view->tab_bar = NULL;
+		}
+		if (view->tab_sep) {
+			atom_del(view->tab_sep);
+			view->tab_sep = NULL;
+		}
+		if (view->tab_buttons)
+			g_ptr_array_set_size(view->tab_buttons, 0);
+		if (view->tab_keys)
+			g_ptr_array_set_size(view->tab_keys, 0);
+		if (view->tab_slot)
+			atom_visible_set(view->tab_slot, false);
+		return;
+	}
+	if (view->tab_slot)
+		atom_visible_set(view->tab_slot, true);
+	if (!tab_bar_matches(view)) {
+		if (view->tab_bar) {
+			atom_del(view->tab_bar);
+			view->tab_bar = NULL;
+		}
+		if (view->tab_sep) {
+			atom_del(view->tab_sep);
+			view->tab_sep = NULL;
+		}
+		g_ptr_array_set_size(view->tab_buttons, 0);
+		g_ptr_array_set_size(view->tab_keys, 0);
+		view->tab_bar = atom_box_add(view->tab_slot, ATOM_HORIZONTAL);
+		if (view->tab_bar) {
+			atom_box_padding_set(view->tab_bar, 4);
+			atom_box_spacing_set(view->tab_bar, 4);
+			for (guint i = 0; i < providers->len; i++) {
+				struct provider *item = g_ptr_array_index(providers, i);
+				atom_widget *tab = dock_button_add(view->tab_bar, item->name,
+					switch_clicked, GINT_TO_POINTER((int)i));
+				if (tab) {
+					atom_expand(tab, 1, 0);
+					g_ptr_array_add(view->tab_buttons, tab);
+					g_ptr_array_add(view->tab_keys,
+						g_strdup_printf("%s\t%s", item->id, item->name));
+				}
+			}
+		}
+		view->tab_sep = atom_separator_add(view->tab_slot);
+	}
+	for (guint i = 0; i < view->tab_buttons->len; i++) {
+		atom_widget *tab = g_ptr_array_index(view->tab_buttons, i);
+		atom_style(tab, i == active_idx ? "accent" : "flat");
+	}
+}
+
 static void refresh_clicked(atom_widget *button, void *unused)
 {
 	(void)button;
@@ -1279,15 +1372,22 @@ static void render_panel(void)
 {
 	if (!open_panel)
 		return;
-	atom_del(open_panel->content);
-	open_panel->content = atom_box_add(open_panel->root, ATOM_VERTICAL);
-	if (!open_panel->content)
-		return;
-	atom_expand(open_panel->content, 1, 1);
-	atom_box_padding_set(open_panel->content, 0);
-	atom_box_spacing_set(open_panel->content, 8);
+	size_t active_idx = 0;
+	const struct provider *p = selected_provider(&active_idx);
+	sync_tab_bar(open_panel, active_idx);
 
-	atom_widget *scroller = atom_scroller_add(open_panel->content);
+	if (open_panel->details) {
+		atom_del(open_panel->details);
+		open_panel->details = NULL;
+	}
+	open_panel->details = atom_box_add(open_panel->details_host, ATOM_VERTICAL);
+	if (!open_panel->details)
+		return;
+	atom_expand(open_panel->details, 1, 1);
+	atom_box_padding_set(open_panel->details, 0);
+	atom_box_spacing_set(open_panel->details, 8);
+
+	atom_widget *scroller = atom_scroller_add(open_panel->details);
 	if (!scroller)
 		return;
 	atom_expand(scroller, 1, 1);
@@ -1298,8 +1398,6 @@ static void render_panel(void)
 	atom_box_padding_set(col, 4);
 	atom_box_spacing_set(col, 8);
 
-	size_t active_idx = 0;
-	const struct provider *p = selected_provider(&active_idx);
 	if (!p) {
 		atom_widget *empty = atom_label_add(col,
 			"No AI coding subscriptions found.\nAgents show up here once you've used them.");
@@ -1309,18 +1407,14 @@ static void render_panel(void)
 	}
 
 	gint64 current_ms = now_ms();
-	/* Hero + quick actions */
+	/* Compact sub-header: tier/status + quick actions */
 	atom_widget *header = atom_box_add(col, ATOM_HORIZONTAL);
 	atom_box_padding_set(header, 0);
 	atom_box_spacing_set(header, 6);
-	atom_widget *hero = atom_box_add(header, ATOM_VERTICAL);
-	atom_box_padding_set(hero, 0);
-	atom_box_spacing_set(hero, 2);
-	atom_expand(hero, 1, 0);
-	atom_widget *title = atom_label_add(hero, p->name);
-	atom_style(title, "title");
 	g_autofree char *meta = hero_meta(p);
-	atom_widget *sub = atom_label_add(hero, meta);
+	atom_widget *sub = atom_label_add(header, meta);
+	atom_expand(sub, 1, 0);
+	atom_align(sub, ATOM_FILL, ATOM_CENTER);
 	atom_style(sub, *p->usage_status ? "danger" : "muted");
 	atom_widget *refresh_btn = dock_button_add(header, "Refresh", refresh_clicked, NULL);
 	if (refresh_btn)
@@ -1328,22 +1422,6 @@ static void render_panel(void)
 	atom_widget *launch_btn = dock_button_add(header, "Launch", launch_clicked, NULL);
 	if (launch_btn)
 		atom_style(launch_btn, "flat");
-
-	/* Provider switch row */
-	if (providers->len > 1) {
-		atom_widget *tabs = atom_box_add(col, ATOM_HORIZONTAL);
-		atom_box_padding_set(tabs, 0);
-		atom_box_spacing_set(tabs, 4);
-		for (guint i = 0; i < providers->len; i++) {
-			struct provider *item = g_ptr_array_index(providers, i);
-			atom_widget *tab = dock_button_add(tabs, item->name,
-				switch_clicked, GINT_TO_POINTER((int)i));
-			if (tab) {
-				atom_expand(tab, 1, 0);
-				atom_style(tab, i == active_idx ? "accent" : "flat");
-			}
-		}
-	}
 
 	/* Auth / status notice */
 	if (*p->usage_status && *p->auth_help) {
@@ -1507,8 +1585,14 @@ static void panel_destroyed(atom_widget *widget, void *data)
 		atom_loop_timer_cancel(atom_main_loop(), view->tick_timer);
 		view->tick_timer = 0;
 	}
+	if (view->win) {
+		atom_win_widget_hover_set(view->win, NULL, NULL);
+		view->win = NULL;
+	}
 	if (open_panel == view)
 		open_panel = NULL;
+	g_clear_pointer(&view->tab_buttons, g_ptr_array_unref);
+	g_clear_pointer(&view->tab_keys, g_ptr_array_unref);
 	g_free(view);
 }
 
@@ -1519,16 +1603,31 @@ bool agents_panel(atom_widget *parent, void (*close_cb)(void))
 		return false;
 	atom_expand(root, 1, 1);
 	atom_box_padding_set(root, 0);
+	atom_box_spacing_set(root, 4);
 	struct panel_view *view = g_new0(struct panel_view, 1);
 	view->root = root;
+	view->win = atom_window(root);
 	view->close_cb = close_cb;
-	if (atom_on(root, ATOM_DESTROY, panel_destroyed, view) != 0) {
+	view->tab_buttons = g_ptr_array_new();
+	view->tab_keys = g_ptr_array_new_with_free_func(g_free);
+	view->tab_slot = atom_box_add(root, ATOM_VERTICAL);
+	view->details_host = atom_box_add(root, ATOM_VERTICAL);
+	if (!view->tab_slot || !view->details_host ||
+	    atom_on(root, ATOM_DESTROY, panel_destroyed, view) != 0) {
 		atom_del(root);
+		g_ptr_array_unref(view->tab_buttons);
+		g_ptr_array_unref(view->tab_keys);
 		g_free(view);
 		return false;
 	}
-	atom_expand(root, 1, 1);
-	atom_box_padding_set(root, 0);
+	atom_expand(view->tab_slot, 1, 0);
+	atom_box_padding_set(view->tab_slot, 0);
+	atom_box_spacing_set(view->tab_slot, 4);
+	atom_expand(view->details_host, 1, 1);
+	atom_box_padding_set(view->details_host, 0);
+	atom_box_spacing_set(view->details_host, 0);
+	if (view->win)
+		atom_win_widget_hover_set(view->win, panel_widget_hover, view);
 	atom_scope_key(root, 0, ATOM_KEY_H, key_prev, NULL);
 	atom_scope_key(root, 0, ATOM_KEY_LEFT, key_prev, NULL);
 	atom_scope_key(root, 0, ATOM_KEY_L, key_next, NULL);

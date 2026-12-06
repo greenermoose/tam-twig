@@ -138,15 +138,52 @@ static void test_lifecycle_and_panel(void)
 	assert(strstr(agents_tooltip(), "Cursor 40%"));
 	dock_json_put(cfg);
 
-	/* Re-enable both and verify offscreen panel rendering & provider cycling. */
+	/* Re-enable both and verify offscreen panel rendering, pinned tabs, and hover switching. */
 	agents_update(NULL, true);
 	atom_widget *win = atom_win_offscreen(400, 500, 120);
 	assert(win != NULL);
 	assert(agents_panel(win, NULL));
+	assert(open_panel != NULL);
+	assert(open_panel->tab_bar != NULL);
+	assert(open_panel->tab_buttons != NULL && open_panel->tab_buttons->len == 2);
 	assert(atom_win_render(win) != NULL);
+
+	/* Tab strip is positioned at the top above the details pane. */
+	struct atom_rect tab_geom = atom_geometry(open_panel->tab_bar);
+	struct atom_rect det_geom = atom_geometry(open_panel->details_host);
+	assert(tab_geom.h > 0 && det_geom.y >= tab_geom.y + tab_geom.h);
+
+	/* Hovering a tab switches immediately without destroying tab widgets. */
+	atom_widget *tab0 = g_ptr_array_index(open_panel->tab_buttons, 0);
+	atom_widget *tab1 = g_ptr_array_index(open_panel->tab_buttons, 1);
+	assert(!strcmp(selected_provider(NULL)->id, "claude"));
+	panel_widget_hover(win, tab1, open_panel);
+	assert(!strcmp(selected_provider(NULL)->id, "cursor"));
+	assert(g_ptr_array_index(open_panel->tab_buttons, 0) == tab0);
+	assert(g_ptr_array_index(open_panel->tab_buttons, 1) == tab1);
+	assert(atom_win_render(win) != NULL);
+
+	/* Leaving the tab strip keeps the hovered provider active. */
+	panel_widget_hover(win, NULL, open_panel);
+	assert(!strcmp(selected_provider(NULL)->id, "cursor"));
+
+	/* Clicking a tab and cycling with agents_next still switch cleanly. */
+	atom_emit(tab0, ATOM_CLICKED);
+	assert(!strcmp(selected_provider(NULL)->id, "claude"));
 	agents_next();
+	assert(!strcmp(selected_provider(NULL)->id, "cursor"));
 	assert(atom_win_render(win) != NULL);
+
+	/* Disabling a provider while open updates the tab bar to the remaining provider. */
+	dock_json *cfg2 = dock_json_parse_strict(cfg_str, strlen(cfg_str), DOCK_JSON_OBJECT);
+	agents_update(cfg2, true);
+	dock_json_put(cfg2);
+	assert(open_panel->tab_buttons->len == 1);
+	assert(!strcmp(selected_provider(NULL)->id, "cursor"));
+	assert(atom_win_render(win) != NULL);
+
 	atom_del(win);
+	assert(open_panel == NULL);
 
 	agents_stop();
 	agents_stop(); /* double-stop must be safe */
