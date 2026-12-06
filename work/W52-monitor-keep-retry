@@ -1,0 +1,26 @@
+W52 MONITOR KEEP RETRY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated monitor-widget.c layout_done() to cancel preview_timer and clear
+    preview_token on keep failure (when recovery state was not preserved) while
+    retaining staged changes and polling live state so retries do not wait for
+    the 15-second countdown.
+  - Cancelled preview_timer cleanly on keep/revert success and refreshed saved
+    profiles after keep so automatic recovery profiles appear immediately.
+  - Rebuilt tam-dock and passed build/test-monitor.
+
+HANDOFF
+
+  Stage Monitors and Display helpers and verify hardware actions next.

@@ -599,8 +599,16 @@ static void layout_done(tam_exec_result_t *res, void *data)
 		if (doc) {
 			bool ok = dock_json_get_boolean(dock_json_member(doc, "ok"));
 			if (!ok) {
-				snprintf(status_msg, sizeof(status_msg), "%s",
-					dock_json_str(doc, "error", "Layout action failed"));
+				const char *err = dock_json_str(doc, "error", "Layout action failed");
+				snprintf(status_msg, sizeof(status_msg), "%s", err);
+				if (!g_strcmp0(op, "keep") && !strstr(err, "recovery state preserved")) {
+					preview_token[0] = '\0';
+					if (open_panel && open_panel->preview_timer) {
+						atom_loop_timer_cancel(atom_main_loop(), open_panel->preview_timer);
+						open_panel->preview_timer = 0;
+					}
+					poll_state();
+				}
 			} else if (!g_strcmp0(op, "preview")) {
 				g_strlcpy(preview_token, dock_json_str(doc, "token", ""), sizeof(preview_token));
 				preview_seconds = (int)dock_json_num(doc, "seconds", 15);
@@ -614,11 +622,20 @@ static void layout_done(tam_exec_result_t *res, void *data)
 			} else if (!g_strcmp0(op, "keep")) {
 				preview_token[0] = '\0';
 				has_staged = false;
+				if (open_panel && open_panel->preview_timer) {
+					atom_loop_timer_cancel(atom_main_loop(), open_panel->preview_timer);
+					open_panel->preview_timer = 0;
+				}
 				g_strlcpy(status_msg, "Layout saved.", sizeof(status_msg));
 				poll_state();
+				poll_profiles();
 			} else if (!g_strcmp0(op, "revert")) {
 				preview_token[0] = '\0';
 				has_staged = false;
+				if (open_panel && open_panel->preview_timer) {
+					atom_loop_timer_cancel(atom_main_loop(), open_panel->preview_timer);
+					open_panel->preview_timer = 0;
+				}
 				g_strlcpy(status_msg, "Layout reverted.", sizeof(status_msg));
 				poll_state();
 			} else if (!g_strcmp0(op, "profile-save")) {

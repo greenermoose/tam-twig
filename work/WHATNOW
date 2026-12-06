@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-05, with W51
+Updated: 2026-12-06, with W52
 
 STATE
+
+  W52 clears monitor preview state and refreshes live state on failed keep
+  (when rollback succeeded) so retries do not wait for the 15-second countdown,
+  and refreshes saved profiles on keep success. Rebuilt tam-dock and passed
+  test-monitor.
 
   W51 routes fred.monitor to Monitors and keeps tamlinux.display as a
   separate panel. The build and headless control-routing test passed.
