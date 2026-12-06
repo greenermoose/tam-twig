@@ -176,6 +176,7 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/prog-rows.lua build/tam-dock
 	$(LUAJIT) tests/bar-widgets-headless.lua build/tam-dock
 	$(LUAJIT) tests/version-widget-headless.lua build/tam-dock
+	$(LUAJIT) tests/clock-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock

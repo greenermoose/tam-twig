@@ -1,0 +1,45 @@
+W56 CLOCK WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated `clock_plugin_helper()` and `clock_tam_helper()` in
+    src/clock-widget.c to delegate to `dock_plugin_helper("fred.clock", ...)`
+    and `dock_tam_helper(...)` so installed `fetch-events.py`,
+    `manage-event.py`, `tam-launch-journal`, and `tam-notification-send`
+    resolve from `<exe_prefix>/share/tamlinux/plugins/fred.clock`,
+    `/usr/share/tamlinux/plugins/fred.clock`, `<exe_dir>`, and `/usr/bin`
+    without `TAMLINUX_PLUGINS_DIR` or `TAMLINUX_BIN` overrides or checkout
+    fallbacks.
+  - Expanded tests/clock-widget.c to cover `clock_plugin_helper()` and
+    `clock_tam_helper()` override and relative-path rejection, `clock_countdown()`
+    edge cases (empty summary fallback, negative/exceeded `badgeMinutes`), and
+    `clock_save_settings()` persistence of `showYearBar`, `showLifeBar`, and
+    `showWeekNumbers` alongside sibling widget entries.
+  - Added tests/clock-widget-headless.lua (wired into Makefile `make test`)
+    proving staged-prefix helper resolution without `TAMLINUX_PLUGINS_DIR` or
+    `TAMLINUX_BIN`, automatic `fetch-events.py` cache creation and live
+    `local.ics` add/delete reactivity via `manage-event.py`, stock and custom
+    user layouts, live `settings.json` updates, narrow-output Overflow, and
+    both top and bottom bar edges.
+  - Verified check-native, test-clock, test-overflow,
+    clock-widget-headless.lua, control-routing.lua, prog-rows.lua, smoke.lua
+    (including `headless: dock clock gestures and Overflow on both edges`), and
+    the 24-test `fred.clock` helper suite in tam-stem.
+
+HANDOFF
+
+  Native `fred.clock` parity checks pass in Develop. Continue closing the
+  remaining widget rows (weather next) and observe physical bar clicks,
+  agenda editing, clipboard copy, meeting links, journal launches, timezone
+  switching, and Overflow on real hosts during fleet testing.

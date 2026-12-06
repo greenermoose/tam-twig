@@ -355,25 +355,22 @@ static void fetch_done(tam_exec_result_t *result, void *data)
 
 char *clock_plugin_helper(const char *name)
 {
-	const char *root = g_getenv("TAMLINUX_PLUGINS_DIR");
-	if (!root || !*root)
-		root = "/usr/lib/tamlinux/current/share/tamlinux/plugins";
-	if (!g_path_is_absolute(root))
+	char *path = dock_plugin_helper(CLOCK_ID, name);
+	if (!path)
 		return NULL;
-	char *path = g_build_filename(root, CLOCK_ID, name, NULL);
-	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
-		g_free(path);
-		return NULL;
-	}
-	return path;
+	char *copy = g_strdup(path);
+	free(path);
+	return copy;
 }
 
 char *clock_tam_helper(const char *command)
 {
-	const char *bin = g_getenv("TAMLINUX_BIN");
-	if (bin && *bin)
-		return g_path_is_absolute(bin) ? g_build_filename(bin, command, NULL) : NULL;
-	return g_build_filename(g_get_home_dir(), ".local", "bin", command, NULL);
+	char *path = dock_tam_helper(command);
+	if (!path)
+		return NULL;
+	char *copy = g_strdup(path);
+	free(path);
+	return copy;
 }
 
 bool clock_offline(void)

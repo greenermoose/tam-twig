@@ -2,12 +2,15 @@
 #define _POSIX_C_SOURCE 200809L
 #include "clock-widget.h"
 #include "calendar-widget.h"
+#include "clock-private.h"
 
 #include <assert.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <tam.h>
 #include <unistd.h>
 
@@ -115,7 +118,8 @@ static void calendar_helpers(const char *dir)
 	dock_json *doc = dock_json_parse("{\"version\":1,\"entries\":{\"fred.clock\":"
 		"{\"id\":\"fred.clock\",\"format\":\"HH:mm\"},\"other\":{\"kept\":true}}}");
 	dock_json *values = dock_json_parse("{\"birthYear\":1980,\"lifeExpectancy\":85,"
-		"\"weekStartDay\":\"sunday\",\"id\":\"evil\"}");
+		"\"weekStartDay\":\"sunday\",\"showYearBar\":false,\"showLifeBar\":true,"
+		"\"showWeekNumbers\":false,\"id\":\"evil\"}");
 	assert(clock_save_settings(file, doc, values));
 	assert(!clock_save_settings(file, doc, NULL));
 	dock_json_put(values);
@@ -125,12 +129,43 @@ static void calendar_helpers(const char *dir)
 	assert(dock_json_object_get_ex(saved, "entries", &entries) &&
 		dock_json_object_get_ex(entries, "fred.clock", &entry));
 	assert(dock_json_object_get_ex(entry, "birthYear", &field) && dock_json_get_int(field) == 1980);
+	assert(dock_json_object_get_ex(entry, "showYearBar", &field) && !dock_json_get_boolean(field));
+	assert(dock_json_object_get_ex(entry, "showLifeBar", &field) && dock_json_get_boolean(field));
+	assert(dock_json_object_get_ex(entry, "showWeekNumbers", &field) && !dock_json_get_boolean(field));
 	assert(dock_json_object_get_ex(entry, "format", &field) && !strcmp(dock_json_get_string(field), "HH:mm"));
 	assert(dock_json_object_get_ex(entry, "id", &field) && !strcmp(dock_json_get_string(field), "fred.clock"));
 	assert(clock_week_start(entry) == 0);
 	assert(dock_json_object_get_ex(entries, "other", &field));
 	dock_json_put(saved);
 	assert(g_unlink(file) == 0);
+
+	/* Helper resolution honors TAMLINUX_PLUGINS_DIR and TAMLINUX_BIN and rejects relative paths. */
+	g_autofree char *plugins_root = g_build_filename(dir, "plugins", NULL);
+	g_autofree char *plugin_dir = g_build_filename(plugins_root, "fred.clock", NULL);
+	g_autofree char *fetch_py = g_build_filename(plugin_dir, "fetch-events.py", NULL);
+	assert(g_mkdir_with_parents(plugin_dir, 0700) == 0);
+	assert(tam_fs_write_atomic(fetch_py, "#!/usr/bin/python3\n", 19, 0, 0700) == 0);
+	g_setenv("TAMLINUX_PLUGINS_DIR", plugins_root, true);
+	g_autofree char *found_plugin = clock_plugin_helper("fetch-events.py");
+	assert(found_plugin && !strcmp(found_plugin, fetch_py));
+	assert(!clock_plugin_helper("missing.py"));
+	g_setenv("TAMLINUX_PLUGINS_DIR", "relative/plugins", true);
+	assert(!clock_plugin_helper("fetch-events.py"));
+	g_unsetenv("TAMLINUX_PLUGINS_DIR");
+	assert(g_unlink(fetch_py) == 0 && g_rmdir(plugin_dir) == 0 && g_rmdir(plugins_root) == 0);
+
+	g_autofree char *bin_dir = g_build_filename(dir, "bin", NULL);
+	g_autofree char *journal_bin = g_build_filename(bin_dir, "tam-launch-journal", NULL);
+	assert(g_mkdir_with_parents(bin_dir, 0700) == 0);
+	assert(tam_fs_write_atomic(journal_bin, "#!/bin/sh\n", 10, 0, 0700) == 0);
+	assert(chmod(journal_bin, 0700) == 0);
+	g_setenv("TAMLINUX_BIN", bin_dir, true);
+	g_autofree char *found_bin = clock_tam_helper("tam-launch-journal");
+	assert(found_bin && !strcmp(found_bin, journal_bin));
+	g_setenv("TAMLINUX_BIN", "relative/bin", true);
+	assert(!clock_tam_helper("tam-launch-journal"));
+	g_unsetenv("TAMLINUX_BIN");
+	assert(g_unlink(journal_bin) == 0 && g_rmdir(bin_dir) == 0);
 }
 
 int main(void)
@@ -154,12 +189,17 @@ int main(void)
 		"{\"allDay\":true,\"startTs\":0,\"endTs\":9999},"
 		"{\"summary\":\"Later\",\"startTs\":2200,\"endTs\":2800},"
 		"{\"summary\":\"Soon\",\"startTs\":1600,\"endTs\":1800,"
-		"\"dateKey\":\"2020-12-31\",\"endDateKey\":\"2021-01-02\"}]");
+		"\"dateKey\":\"2020-12-31\",\"endDateKey\":\"2021-01-02\"},"
+		"{\"summary\":\"\",\"startTs\":5000,\"endTs\":5300}]");
 	g_autofree char *soon = clock_countdown(events, 1000, 10);
 	g_autofree char *now = clock_countdown(events, 1650, 60);
 	g_autofree char *disabled = clock_countdown(events, 1650, 0);
+	g_autofree char *neg = clock_countdown(events, 1650, -5);
+	g_autofree char *too_far = clock_countdown(events, 1000, 5);
+	g_autofree char *untitled = clock_countdown(events, 5050, 60);
 	assert(!strcmp(soon, "Soon in 10m"));
-	assert(!strcmp(now, "Soon now") && !*disabled);
+	assert(!strcmp(now, "Soon now") && !*disabled && !*neg && !*too_far);
+	assert(!strcmp(untitled, "Event now"));
 	assert(clock_event_on_day(dock_json_array_get_idx(events, 2), "2021-01-01"));
 	assert(!clock_event_on_day(dock_json_array_get_idx(events, 2), "2021-01-03"));
 	dock_json_put(events);
