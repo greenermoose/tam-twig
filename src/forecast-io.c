@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _GNU_SOURCE
 #include "forecast-io.h"
+#include "dock-util.h"
 
 #include <atom/atom.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -103,8 +105,11 @@ tam_exec_proc_t *forecast_start(const char *const args[], int ms, size_t cap,
 			if (v && *v) g_ptr_array_add(argv, g_strdup_printf("%s=%s", keys[i], v));
 		}
 		const char *bin = g_getenv("TAMLINUX_BIN");
+		g_autofree char *helper_dir = (!bin || !*bin) && args[0] && g_path_is_absolute(args[0]) ?
+			g_path_get_dirname(args[0]) : NULL;
 		g_autofree char *fallback = g_build_filename(g_get_home_dir(), ".local", "bin", NULL);
-		if (!bin || !*bin) bin = fallback;
+		if (!bin || !*bin)
+			bin = helper_dir ? helper_dir : fallback;
 		if (g_path_is_absolute(bin)) {
 			g_ptr_array_add(argv, g_strdup_printf("TAMLINUX_BIN=%s", bin));
 			g_ptr_array_add(argv, g_strdup_printf("PATH=%s:/usr/bin:/bin", bin));
@@ -132,7 +137,10 @@ tam_exec_proc_t *forecast_fetch(const char *url, unsigned seconds, size_t cap,
 
 char *forecast_helper(const char *command)
 {
-	const char *bin = g_getenv("TAMLINUX_BIN");
-	if (bin && *bin) return g_path_is_absolute(bin) ? g_build_filename(bin, command, NULL) : NULL;
-	return g_build_filename(g_get_home_dir(), ".local", "bin", command, NULL);
+	char *path = dock_tam_helper(command);
+	if (!path)
+		return NULL;
+	char *copy = g_strdup(path);
+	free(path);
+	return copy;
 }

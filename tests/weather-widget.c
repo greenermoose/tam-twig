@@ -17,6 +17,30 @@ static void unexpected_reply(tam_exec_result_t *result, void *data)
 	assert(!"Superseded request called back");
 }
 
+static bool probe_done;
+static char *probe_stdout;
+
+static void capture_reply(tam_exec_result_t *result, void *data)
+{
+	(void)data;
+	assert(result && result->exit_code == 0 && !result->timed_out);
+	g_free(probe_stdout);
+	probe_stdout = g_strndup(result->stdout_buf ? result->stdout_buf : "", result->stdout_len);
+	probe_done = true;
+}
+
+static void write_exec(const char *path, const char *body)
+{
+	assert(tam_fs_write_atomic(path, body, strlen(body), 0, 0700) == 0);
+}
+
+static void wait_job(tam_loop_t *loop, enum request kind)
+{
+	for (int i = 0; i < 200 && jobs[kind]; i++)
+		tam_loop_iterate(loop, 20);
+	assert(!jobs[kind]);
+}
+
 int main(void)
 {
 	assert(zip_code("04086") && zip_code("04086-1000") && !zip_code("0408x"));
@@ -115,8 +139,127 @@ int main(void)
 	tam_loop_iterate(loop, 0);
 	assert(!strcmp(query, "3,4") && !data[FORECAST] && !failed[REPORT]);
 	assert(strstr(weather_tooltip(), "Current conditions unavailable"));
-	assert(unlink(location_path) == 0 && unlink(saved) == 0 && rmdir(dir) == 0);
+
+	/* Helper resolution: reject relative TAMLINUX_BIN, resolve staged override,
+	 * and resolve installed system binaries when TAMLINUX_BIN is unset. */
+	g_autofree char *bin_dir = g_build_filename(dir, "bin", NULL);
+	assert(g_mkdir_with_parents(bin_dir, 0700) == 0);
+	g_autofree char *notice_log = g_build_filename(dir, "notice.log", NULL);
+	g_autofree char *fake_notify = g_build_filename(bin_dir, "tam-notification-send", NULL);
+	g_autofree char *notify_body = g_strdup_printf(
+		"#!/bin/sh\nprintf '%%s\\n' \"$1\" > '%s'\n", notice_log);
+	write_exec(fake_notify, notify_body);
+
+	g_setenv("TAMLINUX_BIN", "relative/bin", true);
+	assert(forecast_helper("tam-notification-send") == NULL);
+
+	g_setenv("TAMLINUX_BIN", bin_dir, true);
+	g_autofree char *resolved = forecast_helper("tam-notification-send");
+	assert(resolved && !strcmp(resolved, fake_notify));
+
+	g_unsetenv("TAMLINUX_BIN");
+	g_autofree char *sys_env = forecast_helper("env");
+	assert(sys_env && g_path_is_absolute(sys_env) && access(sys_env, X_OK) == 0);
+
+	/* Desktop-helper forecast_start() propagates args[0]'s parent directory
+	 * into PATH and TAMLINUX_BIN when TAMLINUX_BIN is unset. */
+	g_autofree char *fake_probe = g_build_filename(bin_dir, "probe-helper", NULL);
+	write_exec(fake_probe, "#!/bin/sh\nprintf '%s|%s' \"$TAMLINUX_BIN\" \"$PATH\"\n");
+	probe_done = false;
+	const char *probe_args[] = {fake_probe, NULL};
+	tam_exec_proc_t *probe_job = forecast_start(probe_args, 5000, 4096, true, capture_reply, NULL);
+	assert(probe_job);
+	for (int i = 0; i < 200 && !probe_done; i++)
+		tam_loop_iterate(loop, 20);
+	assert(probe_done && probe_stdout);
+	g_autofree char *expected_prefix = g_strdup_printf("%s|%s:", bin_dir, bin_dir);
+	assert(g_str_has_prefix(probe_stdout, expected_prefix));
+	g_clear_pointer(&probe_stdout, g_free);
+
+	/* weather_notify() executes tam-notification-send and guards leading '-'. */
+	g_setenv("TAMLINUX_BIN", bin_dir, true);
+	g_free(notice);
+	notice = g_strdup("Fixture City 50°F");
+	weather_notify();
+	wait_job(loop, NOTICE);
+	g_autofree char *recorded = NULL;
+	assert(g_file_get_contents(notice_log, &recorded, NULL, NULL));
+	assert(!strcmp(recorded, "Fixture City 50°F\n"));
+	g_clear_pointer(&recorded, g_free);
+
+	g_free(notice);
+	notice = g_strdup("-5°C");
+	weather_notify();
+	wait_job(loop, NOTICE);
+	assert(g_file_get_contents(notice_log, &recorded, NULL, NULL));
+	assert(!strcmp(recorded, "Weather · -5°C\n"));
+	g_clear_pointer(&recorded, g_free);
+	g_unsetenv("TAMLINUX_BIN");
+
+	/* weather_update() switches units, clamps refreshMinutes, and updates
+	 * tooltip, notice, hero, hourly precipitation units, and daily range. */
+	data[REPORT] = fixture("{\"current_condition\":[{\"temp_C\":\"10\",\"FeelsLikeC\":\"8\","
+		"\"weatherCode\":\"119\",\"humidity\":\"70\",\"windspeedKmph\":\"16\",\"winddirDegree\":\"90\"}],"
+		"\"nearest_area\":[{\"areaName\":[{\"value\":\"Portland\"}],\"region\":[{\"value\":\"Maine\"}],"
+		"\"country\":[{\"value\":\"United States\"}],\"latitude\":\"43.66\",\"longitude\":\"-70.26\"}]}");
+	data[FORECAST] = fixture("{\"utc_offset_seconds\":0,"
+		"\"current\":{\"temperature_2m\":10,\"apparent_temperature\":8,\"relative_humidity_2m\":70,"
+		"\"wind_speed_10m\":16,\"wind_direction_10m\":90,\"weather_code\":3,\"is_day\":1},"
+		"\"hourly\":{\"time\":[\"2026-01-01T00:00\"],\"temperature_2m\":[10],"
+		"\"weather_code\":[61],\"is_day\":[1],\"precipitation_probability\":[60],\"precipitation\":[2.54]},"
+		"\"daily\":{\"time\":[\"2026-01-01\"],\"weather_code\":[61],"
+		"\"temperature_2m_max\":[15],\"temperature_2m_min\":[5],\"precipitation_probability_max\":[60]}}");
+	g_clear_pointer(&place.name, g_free);
+	place.pinned = false;
+	g_free(query);
+	query = g_strdup("");
+	assert(unlink(location_path) == 0);
+	struct panel unit_panel = {0};
+	page = &unit_panel;
+
+	dock_json *metric_cfg = fixture("{\"unit\":\"metric\",\"refreshMinutes\":0}");
+	weather_update(metric_cfg, true);
+	assert(unit == -1 && refresh_minutes == 15);
+	populate_panel_data(1767225600);
+	assert(!strcmp(unit_panel.hero.temp_num, "10") && !strcmp(unit_panel.hero.temp_unit, "°C"));
+	assert(strstr(unit_panel.hero.wind, "km/h") && !strcmp(unit_panel.hourly[0].rain_amt, "2.5mm"));
+	assert(strstr(weather_tooltip(), "10°C"));
+	dock_json_put(metric_cfg);
+
+	dock_json *imp_cfg = fixture("{\"unit\":\"imperial\",\"refreshMinutes\":9999}");
+	weather_update(imp_cfg, true);
+	assert(unit == 1 && refresh_minutes == 1440);
+	populate_panel_data(1767225600);
+	assert(!strcmp(unit_panel.hero.temp_num, "50") && !strcmp(unit_panel.hero.temp_unit, "°F"));
+	assert(strstr(unit_panel.hero.wind, "mph") && !strcmp(unit_panel.hourly[0].rain_amt, "0.10\""));
+	assert(strstr(weather_tooltip(), "50°F"));
+	dock_json_put(imp_cfg);
+	page = NULL;
+
+	/* Stock cache fallback loads when native cache is absent. */
+	g_autofree char *stock_dir = g_build_filename(dir, "stock", NULL);
+	assert(g_mkdir_with_parents(stock_dir, 0700) == 0);
+	stock_cache = stock_dir;
+	assert(unlink(saved) == 0);
+	timestamps[REPORT] = timestamps[FORECAST] = g_get_real_time() / 1000;
+	g_free(query);
+	query = g_strdup("10,20");
+	native_cache = stock_dir;
+	save_cache();
+	native_cache = dir;
+	const char *stock_loc = "{\"name\":\"Fallback City\",\"latitude\":10,\"longitude\":20}";
+	assert(tam_fs_write_atomic(location_path, stock_loc, strlen(stock_loc), 0, 0600) == 0);
+	g_free(query);
+	query = g_strdup("0,0");
+	reload_location();
+	assert(!strcmp(query, "10,20") && data[REPORT] && data[FORECAST]);
+
+	g_autofree char *stock_saved = g_build_filename(stock_dir, CACHE_FILE, NULL);
+	assert(unlink(location_path) == 0 && unlink(stock_saved) == 0 && rmdir(stock_dir) == 0);
+	assert(unlink(notice_log) == 0 && unlink(fake_notify) == 0 && unlink(fake_probe) == 0 && rmdir(bin_dir) == 0);
+	assert(rmdir(dir) == 0);
 	native_cache = NULL;
+	stock_cache = NULL;
 	weather_stop();
-	puts("weather model, cache and location checks passed");
+	puts("weather model, cache, helper and location checks passed");
 }

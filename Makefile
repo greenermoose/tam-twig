@@ -82,13 +82,13 @@ build/test-clock: tests/clock-widget.c src/clock-widget.c src/calendar-widget.c 
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-weather: tests/weather-widget.c src/weather-widget.c src/weather-widget.h src/forecast-io.c src/forecast-io.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-weather: tests/weather-widget.c src/weather-widget.c src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c $(JSON_OBJECT) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src/weather-widget.h src/forecast-io.c src/forecast-io.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c $(JSON_OBJECT) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
 build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-widget.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
@@ -177,6 +177,7 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/bar-widgets-headless.lua build/tam-dock
 	$(LUAJIT) tests/version-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/clock-widget-headless.lua build/tam-dock
+	$(LUAJIT) tests/weather-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock

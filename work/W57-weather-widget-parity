@@ -1,0 +1,49 @@
+W57 WEATHER WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated `forecast_helper()` in src/forecast-io.c to delegate to
+    `dock_tam_helper()` so installed `tam-weather-location` and
+    `tam-notification-send` resolve from `<exe_dir>`, `/usr/bin/tamlinux`,
+    `/usr/lib/tamlinux/current/bin`, and `/usr/bin` without `TAMLINUX_BIN`
+    or `~/.local/bin` overrides, while still rejecting relative `TAMLINUX_BIN`.
+  - Updated `forecast_start()` in src/forecast-io.c to derive the desktop-helper
+    `TAMLINUX_BIN` and `PATH` prefix from `args[0]`'s parent directory when
+    `TAMLINUX_BIN` is unset, so `tam-weather-location` locates sibling
+    `tam-settings-preserve` on staged and installed prefixes.
+  - Linked `src/dock-util.c` and `src/dock-data.c` into `build/test-weather`
+    and `build/test-tides` in Makefile, and wired
+    `tests/weather-widget-headless.lua` into `make test`.
+  - Expanded tests/weather-widget.c to cover `forecast_helper()` resolution and
+    relative-path rejection, `forecast_start()` desktop-helper `PATH`
+    propagation, `weather_notify()` execution and leading-dash headline guard,
+    `weather_update()` unit switching (`metric`/`imperial`) and `refreshMinutes`
+    clamping across hero/hourly/daily data, and stock-cache fallback.
+  - Added tests/weather-widget-headless.lua proving staged-prefix helper
+    resolution without `TAMLINUX_BIN`, stock and custom user layouts, live
+    `settings.json` unit reloads, `tam-weather-location --set`/`--clear`,
+    narrow-output Overflow, and both top and bottom bar edges; added
+    `fred.weather` toggle/hide checks to tests/control-routing.lua.
+  - Verified check-native, test-weather, test-tides, test-overflow,
+    weather-widget-headless.lua, control-routing.lua, prog-rows.lua, smoke.lua
+    (including `headless: dock weather hover, gestures and Overflow on both
+    edges`), and the 3 `tam-weather-location` tests in tam-stem.
+
+HANDOFF
+
+  Native `fred.weather` parity checks pass in Develop. Continue closing the
+  remaining widget rows (tides next) and observe physical bar hover, middle-
+  and right-click gestures, location search, OpenStreetMap link launch,
+  48-hour horizontal scroll/drag/arrows, 10-day vertical scroll, and Overflow
+  on real hosts during fleet testing.
