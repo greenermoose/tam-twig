@@ -1,0 +1,45 @@
+W58 TIDES WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Audited src/tides-widget.c against the legacy fred.tides contract and W20
+    port notes: installed `tam-notification-send` resolution is already
+    covered by W57's shared `forecast_helper()` / `forecast_start()` updates
+    in src/forecast-io.c, and no product-code regressions were found.
+  - Expanded tests/tides-widget.c to cover `curve_input()` keyboard scrubbing
+    (`Left`/`Right` 15-minute stepping and window clamping, `Home` reset,
+    modifier/unrelated-key rejection, `LEAVE`/`RELEASE` alongside `SCROLL`
+    pass-through), `chart_extrema()` turning-point-free fallback,
+    `four_tides()` rollover to tomorrow, `status_text()` edge states (inland,
+    outdated, out-of-range), `load_stock_cache()` private fallback and
+    mismatched/0644 rejection, `imperial` unit parsing, and `tides_notify()`
+    staged helper execution.
+  - Added tests/tides-widget-headless.lua (wired into Makefile `make test`)
+    proving staged-prefix `tam-dock` without `TAMLINUX_BIN` across stock and
+    custom user layouts, `tides.json` unit reload (`m` -> `ft`), `weather.json`
+    fallback when `tides.json` is removed, narrow-output Overflow, and both top
+    and bottom bar edges.
+  - Added `fred.tides` toggle/hide checks to tests/control-routing.lua.
+  - Verified check-native, test-tides, test-overflow,
+    tides-widget-headless.lua (2/2), control-routing.lua, prog-rows.lua, and
+    smoke.lua (including `headless: dock tides hover, gestures, curve keys and
+    Overflow on both edges`).
+
+HANDOFF
+
+  Native `fred.tides` parity checks pass in Develop. Continue closing the
+  remaining widget rows (keyboard next) and observe physical bar hover, middle-
+  and right-click gestures, pointer curve scrubbing, keyboard `Left`/`Right`/
+  `Home`/`Esc`, location search and `Follow weather`, unit toggle, and Overflow
+  on real hosts during fleet testing.

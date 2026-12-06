@@ -67,6 +67,37 @@ int main(void)
 	page = &panel;
 	assert(!curve_input(NULL, &scroll, NULL));
 	assert(panel.scrubbing && panel.scrub == 123);
+
+	/* Keyboard scrub: Right/Left step 15 min clamped to window, Home resets,
+	 * modifiers and unknown keys are ignored, Leave resets, Release consumes. */
+	gint64 t_now = g_get_real_time() / G_USEC_PER_SEC;
+	gint64 win_from = window_start(t_now);
+	gint64 win_to = win_from + SPAN;
+	panel.scrubbing = false;
+	panel.scrub = 0;
+	const struct atom_canvas_input mod_key = { .type = ATOM_CANVAS_KEY, .key = ATOM_KEY_RIGHT, .mods = 1 };
+	assert(!curve_input(NULL, &mod_key, NULL) && !panel.scrubbing);
+	const struct atom_canvas_input other_key = { .type = ATOM_CANVAS_KEY, .key = ATOM_KEY_ESC };
+	assert(!curve_input(NULL, &other_key, NULL) && !panel.scrubbing);
+	const struct atom_canvas_input key_right = { .type = ATOM_CANVAS_KEY, .key = ATOM_KEY_RIGHT };
+	assert(curve_input(NULL, &key_right, NULL) && panel.scrubbing);
+	assert(panel.scrub >= t_now && panel.scrub <= t_now + STEP && panel.scrub % STEP == 0);
+	gint64 stepped = panel.scrub;
+	assert(curve_input(NULL, &key_right, NULL) && panel.scrub == stepped + STEP);
+	const struct atom_canvas_input key_left = { .type = ATOM_CANVAS_KEY, .key = ATOM_KEY_LEFT };
+	assert(curve_input(NULL, &key_left, NULL) && panel.scrub == stepped);
+	/* Clamp at upper and lower window bounds. */
+	panel.scrub = win_to;
+	assert(curve_input(NULL, &key_right, NULL) && panel.scrub <= win_to + 2 && panel.scrub >= win_to);
+	panel.scrub = win_from;
+	assert(curve_input(NULL, &key_left, NULL) && panel.scrub >= win_from && panel.scrub <= win_from + 2);
+	const struct atom_canvas_input key_home = { .type = ATOM_CANVAS_KEY, .key = ATOM_KEY_HOME };
+	assert(curve_input(NULL, &key_home, NULL) && !panel.scrubbing);
+	panel.scrubbing = true;
+	const struct atom_canvas_input leave = { .type = ATOM_CANVAS_LEAVE };
+	assert(curve_input(NULL, &leave, NULL) && !panel.scrubbing);
+	const struct atom_canvas_input release = { .type = ATOM_CANVAS_RELEASE };
+	assert(curve_input(NULL, &release, NULL));
 	page = NULL;
 
 	/* Times convert from the place's wall clock to instants. */
@@ -104,6 +135,27 @@ int main(void)
 	chart_extrema(now - BEFORE, now - BEFORE + SPAN, &high, &low);
 	assert(fabs(high - 1.5) < 0.01 && fabs(low + 1.5) < 0.01);
 
+	/* chart_extrema() falls back to spline sampling when no turning points fall in the window. */
+	size_t saved_events = event_count;
+	event_count = 0;
+	chart_extrema(now - BEFORE, now - BEFORE + SPAN, &high, &low);
+	assert(isfinite(high) && isfinite(low) && high > 1.3 && low < -1.3);
+	event_count = saved_events;
+
+	/* four_tides() rolls over to tomorrow once today's last tide has passed. */
+	gint64 last_today = 0;
+	int today_ymd = local_day(now);
+	for (size_t i = 0; i < event_count; i++)
+		if (local_day(events[i].t) == today_ymd)
+			last_today = events[i].t;
+	if (last_today > 0 && local_day(last_today + 60) == today_ymd) {
+		const struct tide *next_cards[4];
+		bool rolled = false;
+		size_t nc = four_tides(last_today + 60, next_cards, &rolled);
+		assert(nc > 0 && rolled);
+		assert(local_day(next_cards[0]->t) == local_day_offset(now, 1));
+	}
+
 	/* Heights: sign, the zero rule and feet. */
 	place.feet = false;
 	g_autofree char *up = height_text(1.234, true, true), *zero = height_text(-0.04, true, true);
@@ -129,10 +181,20 @@ int main(void)
 	dock_json_object_add(bad, "utc_offset_seconds", dock_json_new_int(90000));
 	assert(!valid_payload(bad));
 	dock_json_put(bad);
-	/* An inland place is valid but has no heights. */
+	/* An inland place is valid but has no heights; status_text() reports edge states. */
 	dock_json *inland = marine(t0, 0, 10, nothing);
 	assert(valid_payload(inland));
+	place.set = true;
+	apply_report(inland, now * 1000);
+	assert(!strcmp(status_text(now), "No sea-level forecast here. Choose a coastal location."));
 	dock_json_put(inland);
+	/* Restore coastal payload and check out-of-range and outdated status messages. */
+	apply_report(payload, (now - STALE - 600) * 1000);
+	assert(strstr(status_text(now), "Tide forecast outdated (updated ") != NULL);
+	assert(!strcmp(status_text(t0 - 3600), "The tide forecast does not cover now."));
+	apply_report(payload, now * 1000);
+	assert(!strcmp(status_text(now), ""));
+	place.set = false;
 
 	/* The private cache round-trips and is refused once readable by others. */
 	g_autofree char *dir = g_dir_make_tmp("dock-tides.XXXXXX", NULL);
@@ -154,6 +216,38 @@ int main(void)
 	assert(chmod(saved, 0644) == 0);
 	load_cache();
 	assert(!report);
+
+	/* Stock cache fallback: private matching cache loads; wrong coords or 0644 rejected. */
+	stock_cache = g_build_filename(dir, "stock-tides", NULL);
+	assert(tam_fs_mkdir_p(stock_cache, 0700));
+	g_autofree char *stock_file = g_build_filename(stock_cache, "cache.json", NULL);
+	dock_json *sc = dock_json_new_object();
+	dock_json *loc = dock_json_new_object();
+	dock_json_object_add(loc, "latitude", dock_json_new_double(43.9));
+	dock_json_object_add(loc, "longitude", dock_json_new_double(-69.9));
+	dock_json_object_add(sc, "location", loc);
+	GDateTime *utc_now = g_date_time_new_from_unix_utc(now);
+	g_autofree char *iso = g_date_time_format_iso8601(utc_now);
+	g_date_time_unref(utc_now);
+	dock_json_object_add(sc, "updatedAt", dock_json_new_string(iso));
+	dock_json_object_add(sc, "report", dock_json_get(payload));
+	const char *sc_text = dock_json_format(sc, DOCK_JSON_COMPACT);
+	write_text(stock_file, sc_text);
+	dock_json_put(sc);
+	load_stock_cache();
+	assert(report && samples == 72);
+	clear_report();
+	g_free(query);
+	query = g_strdup("1,2");
+	load_stock_cache();
+	assert(!report);
+	g_free(query);
+	query = g_strdup("43.9,-69.9");
+	assert(chmod(stock_file, 0644) == 0);
+	load_stock_cache();
+	assert(!report);
+	assert(unlink(stock_file) == 0 && rmdir(stock_cache) == 0);
+	g_clear_pointer(&stock_cache, g_free);
 	dock_json_put(payload);
 
 	/* tides.json wins over weather.json; following weather drops it. */
@@ -175,6 +269,9 @@ int main(void)
 	dock_json *written = forecast_cache_read(AT_FDCWD, tides_path, 4096, true);
 	assert(!strcmp(str(key(written, "unit")), "m") && !strcmp(str(key(written, "region")), "Maine"));
 	dock_json_put(written);
+	write_text(tides_path, "{\"name\":\"Harpswell\",\"latitude\":43.8,\"longitude\":-69.98,\"unit\":\"imperial\"}");
+	reload_location(true);
+	assert(own_place && place.feet);
 	assert(follow_weather() && !own_place && !strcmp(query, "43.66,-70.25"));
 
 	/* Without weather coordinates, the detected weather area is used. */
@@ -201,6 +298,29 @@ int main(void)
 	assert(!jobs[REPORT] && !strcmp(query, "43.9,-69.8") && !report);
 	tam_loop_iterate(loop, 0);
 	assert(strstr(tides_tooltip(), "Tides for Bath") && strstr(tides_tooltip(), "fred.tides v2.0.3"));
+
+	/* tides_notify() invokes staged tam-notification-send with title "Tides" and briefing body. */
+	g_autofree char *bin_dir = g_build_filename(dir, "bin", NULL);
+	assert(tam_fs_mkdir_p(bin_dir, 0700));
+	g_autofree char *fake_notice = g_build_filename(bin_dir, "tam-notification-send", NULL);
+	g_autofree char *notice_out = g_build_filename(dir, "notice.txt", NULL);
+	g_autofree char *script = g_strdup_printf("#!/bin/sh\nprintf '%%s\\n%%s\\n' \"$1\" \"$2\" > '%s'\n", notice_out);
+	assert(tam_fs_write_atomic(fake_notice, script, strlen(script), 0, 0700) == 0);
+	dock_json *notify_payload = marine(t0, -18000, 72, wave);
+	apply_report(notify_payload, now * 1000);
+	dock_json_put(notify_payload);
+	publish();
+	g_setenv("TAMLINUX_BIN", bin_dir, true);
+	tides_notify();
+	for (int i = 0; i < 200 && jobs[NOTICE]; i++)
+		tam_loop_iterate(loop, 10);
+	assert(!jobs[NOTICE]);
+	g_unsetenv("TAMLINUX_BIN");
+	g_autofree char *notice_text = NULL;
+	assert(g_file_get_contents(notice_out, &notice_text, NULL, NULL));
+	assert(g_str_has_prefix(notice_text, "Tides\nTides for Bath\nSea Level "));
+	assert(strstr(notice_text, "Next High Tide ") || strstr(notice_text, "Next Low Tide "));
+	assert(unlink(notice_out) == 0 && unlink(fake_notice) == 0 && rmdir(bin_dir) == 0);
 
 	assert(unlink(tides_path) == 0 && unlink(weather_path) == 0 && unlink(saved) == 0);
 	assert(rmdir(native_cache) == 0 && rmdir(dir) == 0);
