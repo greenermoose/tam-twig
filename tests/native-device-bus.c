@@ -30,6 +30,7 @@
 
 static DBusConnection *peer;
 static bool radio = true, connected, modern, listed = true;
+static char ppd_active[32];
 static unsigned registrations, scans, actions;
 static bool action_success, pairable, discovering;
 static DBusMessage *discovery_response, *menu_response;
@@ -104,7 +105,8 @@ static void flag(DBusMessageIter *dict, const char *name, dbus_bool_t value)
 
 static void ppd(DBusMessageIter *dict)
 {
-	text(dict, "ActiveProfile", modern ? "performance" : "balanced");
+	const char *active = ppd_active[0] ? ppd_active : (modern ? "performance" : "balanced");
+	text(dict, "ActiveProfile", active);
 	DBusMessageIter entry = container(dict, DBUS_TYPE_DICT_ENTRY, NULL);
 	const char *profiles = "Profiles";
 	basic(&entry, DBUS_TYPE_STRING, &profiles);
@@ -350,6 +352,16 @@ static DBusHandlerResult handle(DBusConnection *connection, DBusMessage *call, v
 		assert(dock_bus_child(&field, DBUS_TYPE_VARIANT, &value));
 		pairable = dock_bus_bool(&value, false);
 		restored += !pairable;
+	} else if (!strcmp(member, "Set") &&
+		   (dbus_message_has_path(call, "/org/freedesktop/UPower/PowerProfiles") ||
+		    dbus_message_has_path(call, "/net/hadess/PowerProfiles"))) {
+		DBusMessageIter field, value;
+		assert(dbus_message_iter_init(call, &field) && dbus_message_iter_next(&field));
+		assert(!strcmp(dock_bus_string(&field), "ActiveProfile") && dbus_message_iter_next(&field));
+		assert(dock_bus_child(&field, DBUS_TYPE_VARIANT, &value));
+		const char *next = dock_bus_string(&value);
+		assert(next && strlen(next) < sizeof ppd_active);
+		strcpy(ppd_active, next);
 	} else if (!strcmp(member, "Set")) {
 		assert(dbus_message_has_signature(call, "ssv"));
 		radio = false;
@@ -485,6 +497,12 @@ int main(void)
 	modern = true;
 	own(PPD);
 	WAIT_FOR(!strcmp(dock_profiles_current()->active, "performance"));
+	sysinfo_start(NULL);
+	sysinfo_update(NULL, true);
+	assert(dock_profiles_set("balanced"));
+	WAIT_FOR(!strcmp(dock_profiles_current()->active, "balanced"));
+	assert(strstr(sysinfo_tooltip(), "fred.sysinfo v") != NULL);
+	sysinfo_stop();
 	network_bus_refresh(true);
 	WAIT_FOR(scans == 1);
 	assert(network_bus_action(&wifi.aps[0], "connect", NULL, action_done));

@@ -3,6 +3,14 @@
 
 #include <assert.h>
 #include <glib/gstdio.h>
+#include <sys/stat.h>
+
+static int close_calls;
+
+static void record_close(void)
+{
+	close_calls++;
+}
 
 static void test_formatters(void)
 {
@@ -10,6 +18,12 @@ static void test_formatters(void)
 	g_autofree char *u1 = format_uptime(26 * 3600 + 15 * 60);
 	assert(!strcmp(u0, "1h 30m"));
 	assert(!strcmp(u1, "1d 2h 15m"));
+
+	assert(!is_copyable_value(NULL));
+	assert(!is_copyable_value(""));
+	assert(!is_copyable_value("--"));
+	assert(is_copyable_value("42.0°C"));
+	assert(is_copyable_value("Test CPU"));
 
 	double prev[] = {100, 20, 30, 40, 10, 0, 0};
 	double cur[] = {200, 40, 50, 60, 20, 0, 0};
@@ -46,6 +60,26 @@ static void test_formatters(void)
 	assert(strstr(tip, "enp1s0"));
 	assert(strstr(tip, "fred.sysinfo v" SYSINFO_VERSION));
 	dock_json_put(doc);
+
+	/* Unavailable sensors / network fallback in tooltip and temp formatter */
+	dock_json *empty = dock_json_new_object();
+	dock_json *temps = dock_json_new_object();
+	set_null(temps, "cpu");
+	set_double(temps, "gpu", 51.2);
+	g_autofree char *t_null = format_temp(temps, "cpu");
+	g_autofree char *t_miss = format_temp(temps, "nvme");
+	g_autofree char *t_gpu = format_temp(temps, "gpu");
+	assert(!strcmp(t_null, "--"));
+	assert(!strcmp(t_miss, "--"));
+	assert(!strcmp(t_gpu, "51.2\xc2\xb0""C"));
+	dock_json_put(temps);
+	g_autofree char *empty_tip = build_tooltip(empty);
+	assert(strstr(empty_tip, "System Hardware"));
+	assert(strstr(empty_tip, "CPU --"));
+	assert(strstr(empty_tip, "RAM --"));
+	assert(strstr(empty_tip, "Disk --"));
+	assert(strstr(empty_tip, "net unavailable"));
+	dock_json_put(empty);
 }
 
 static void test_secure_cache(void)
@@ -56,21 +90,69 @@ static void test_secure_cache(void)
 	cache_override = g_build_filename(tmp, "cache", NULL);
 	const char *payload = "{\"ok\":true}";
 	assert(write_private_file("static_cache.json", payload, strlen(payload)));
-	gsize len = 0;
+
+	struct stat dir_st = {0}, file_st = {0};
+	g_autofree char *cache_file = g_build_filename(cache_override, "static_cache.json", NULL);
+	assert(stat(cache_override, &dir_st) == 0 && (dir_st.st_mode & 0777) == 0700);
+	assert(stat(cache_file, &file_st) == 0 && (file_st.st_mode & 0777) == 0600);
+
+	size_t len = 0;
 	g_autofree char *bytes = read_private_file("static_cache.json", STATIC_CACHE_TTL, &len);
 	assert(bytes != NULL);
 	assert(len == strlen(payload));
 	assert(!memcmp(bytes, payload, len));
+
+	/* Path traversal & invalid names rejected */
 	assert(!write_private_file("../escape", payload, strlen(payload)));
 	assert(!read_private_file("../escape", -1, &len));
+	assert(!write_private_file("sub/file", payload, strlen(payload)));
+	assert(!write_private_file(".", payload, strlen(payload)));
+	assert(!write_private_file("..", payload, strlen(payload)));
+	assert(!write_private_file("", payload, strlen(payload)));
+
+	/* Oversized payload rejected */
+	g_autofree char *big = malloc(MAX_CACHE_BYTES + 2);
+	assert(big != NULL);
+	memset(big, 'x', MAX_CACHE_BYTES + 1);
+	big[MAX_CACHE_BYTES + 1] = '\0';
+	assert(!write_private_file("oversized.json", big, MAX_CACHE_BYTES + 1));
+
+	/* Expired cache rejected when max_age is exceeded */
+	struct timespec old_times[2] = {
+		{ .tv_sec = time(NULL) - 120, .tv_nsec = 0 },
+		{ .tv_sec = time(NULL) - 120, .tv_nsec = 0 }
+	};
+	assert(utimensat(AT_FDCWD, cache_file, old_times, 0) == 0);
+	assert(read_private_file("static_cache.json", 30.0, &len) == NULL);
+
+	/* World/group-readable file rejected */
+	assert(write_private_file("static_cache.json", payload, strlen(payload)));
+	assert(chmod(cache_file, 0644) == 0);
+	assert(read_private_file("static_cache.json", -1, &len) == NULL);
+	assert(g_unlink(cache_file) == 0);
+
+	/* Symlink file rejected (O_NOFOLLOW) */
+	g_autofree char *target = g_build_filename(tmp, "target.json", NULL);
+	assert(g_file_set_contents(target, payload, -1, NULL));
+	assert(chmod(target, 0600) == 0);
+	assert(symlink(target, cache_file) == 0);
+	assert(read_private_file("static_cache.json", -1, &len) == NULL);
+	assert(g_unlink(cache_file) == 0);
+	assert(g_unlink(target) == 0);
+
+	/* Group/world-readable cache directory rejected */
+	assert(chmod(cache_override, 0755) == 0);
+	assert(!write_private_file("static_cache.json", payload, strlen(payload)));
+	assert(chmod(cache_override, 0700) == 0);
+
+	g_autofree char *cache_dir = g_strdup(cache_override);
 	g_free(cache_override);
 	cache_override = NULL;
-	g_autofree char *cache_dir = g_build_filename(tmp, "cache", NULL);
-	g_rmdir(cache_dir);
-	g_rmdir(tmp);
+	assert(g_rmdir(cache_dir) == 0);
+	assert(g_rmdir(tmp) == 0);
 }
 
-static void test_offline_lifecycle(void)
+static void test_offline_panel_and_actions(void)
 {
 	g_autofree char *tmp = g_dir_make_tmp("tam-dock-sysinfo-off-XXXXXX", NULL);
 	assert(tmp != NULL);
@@ -94,23 +176,115 @@ static void test_offline_lifecycle(void)
 	assert(g_file_set_contents(fixture, body, -1, NULL));
 	g_setenv("TAMLINUX_SYSINFO_OFFLINE", "1", true);
 	g_setenv("TAMLINUX_SYSINFO_FIXTURE", fixture, true);
+
+	dock_json *settings = dock_json_new_object();
 	sysinfo_start(NULL);
-	sysinfo_update(NULL, true);
+	sysinfo_update(settings, true);
 	const char *tip = sysinfo_tooltip();
 	assert(strstr(tip, "Test Box"));
 	assert(strstr(tip, "CPU 3.0%"));
+
+	/* Render full panel in an offscreen window */
+	atom_widget *win = atom_win_offscreen(620, 720, 120);
+	assert(win != NULL);
+	close_calls = 0;
+	assert(sysinfo_panel(win, record_close));
+	assert(sysinfo_panel(NULL, NULL));
+
+	/* Unavailable-sensors & integer urgent-threshold fixture */
+	const char *minimal =
+		"{\"system\":{\"vendor\":\"\",\"product\":\"\",\"board\":\"--\","
+		"\"bios_version\":\"--\",\"bios_date\":\"--\",\"ec_version\":\"--\","
+		"\"chassis\":\"Desktop (x86_64)\",\"kernel\":\"Linux 7.3\",\"uptime\":\"0h 5m\"},"
+		"\"cpu\":{\"model\":\"Generic CPU\",\"topology\":\"4C / 4T\",\"usage_percent\":92,"
+		"\"load_avg\":\"1.0, 0.8, 0.5\",\"governor\":\"powersave\",\"cache\":\"--\","
+		"\"avg_freq_mhz\":null,\"min_limit_mhz\":400,\"max_limit_mhz\":null,"
+		"\"power_profile\":\"power-saver\",\"temp_c\":null},"
+		"\"gpu\":{\"model\":\"Integrated Graphics\",\"power_w\":null,\"clock_mhz\":null,\"voltage_v\":null},"
+		"\"temperatures\":{\"cpu\":85,\"gpu\":null,\"nvme\":null,\"wifi\":null,\"lan1\":null,\"lan2\":null},"
+		"\"memory\":{\"total_gb\":16.0,\"used_gb\":4.0,\"avail_gb\":12.0,\"used_percent\":25.0,"
+		"\"swap_total_gb\":0.0,\"swap_used_gb\":0.0,\"swap_used_percent\":0.0},"
+		"\"storage\":{\"model\":\"System Drive\",\"total_gb\":100.0,\"used_gb\":20.0,\"free_gb\":80.0,\"used_percent\":20.0},"
+		"\"network\":{\"iface\":null,\"rx_kbps\":null,\"tx_kbps\":null,\"available\":false},"
+		"\"io\":{\"ethernet\":\"--\",\"wifi\":\"--\",\"graphics\":\"Integrated Graphics\",\"audio\":\"HD Audio\","
+		"\"usb_peripherals\":[]}}";
+	assert(g_file_set_contents(fixture, minimal, -1, NULL));
+	sysinfo_refresh();
+	tip = sysinfo_tooltip();
+	assert(strstr(tip, "System Hardware"));
+	assert(strstr(tip, "CPU 92.0%"));
+	assert(strstr(tip, "net unavailable"));
+
+	/* Power profile helper checks when no daemon list is populated */
+	assert(!profile_supported(NULL));
+	assert(!profile_supported(""));
+	assert(profile_supported("balanced"));
+
+	/* Staged tam-launch-terminal btop launch succeeds and invokes close_cb */
+	g_autofree char *bin_dir = g_build_filename(tmp, "bin", NULL);
+	assert(g_mkdir_with_parents(bin_dir, 0700) == 0);
+	g_autofree char *btop_log = g_build_filename(tmp, "btop.log", NULL);
+	g_autofree char *term_bin = g_build_filename(bin_dir, "tam-launch-terminal", NULL);
+	g_autofree char *script = g_strdup_printf("#!/bin/sh\nprintf '%%s\\n' \"$*\" > '%s'\n", btop_log);
+	assert(g_file_set_contents(term_bin, script, -1, NULL));
+	assert(chmod(term_bin, 0755) == 0);
+	const char *old_bin = getenv("TAMLINUX_BIN");
+	g_autofree char *saved_bin = old_bin ? g_strdup(old_bin) : NULL;
+	const char *old_path = getenv("PATH");
+	g_autofree char *saved_path = old_path ? g_strdup(old_path) : NULL;
+
+	g_setenv("TAMLINUX_BIN", bin_dir, true);
+	open_btop(win, NULL);
+	assert(close_calls == 1);
+	g_autofree char *logged = NULL;
+	for (int i = 0; i < 50; i++) {
+		if (g_file_get_contents(btop_log, &logged, NULL, NULL) && logged && *logged)
+			break;
+		struct timespec ts = { .tv_sec = 0, .tv_nsec = 20 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
+		g_clear_pointer(&logged, g_free);
+	}
+	assert(logged && strstr(logged, "btop") != NULL);
+
+	/* Failed btop launch keeps panel open (does not invoke close_cb) */
+	g_setenv("TAMLINUX_BIN", "relative/invalid", true);
+	g_setenv("PATH", "/nonexistent", true);
+	open_btop(win, NULL);
+	assert(close_calls == 1);
+
+	if (saved_bin)
+		g_setenv("TAMLINUX_BIN", saved_bin, true);
+	else
+		g_unsetenv("TAMLINUX_BIN");
+	if (saved_path)
+		g_setenv("PATH", saved_path, true);
+	else
+		g_unsetenv("PATH");
+
+	atom_del(win);
+	assert(!sysinfo_panel(NULL, NULL));
+
+	/* Disable and re-enable lifecycle with settings object */
+	sysinfo_update(settings, false);
+	sysinfo_update(settings, true);
 	sysinfo_stop();
+	dock_json_put(settings);
+
 	g_unsetenv("TAMLINUX_SYSINFO_OFFLINE");
 	g_unsetenv("TAMLINUX_SYSINFO_FIXTURE");
+	g_unlink(btop_log);
+	g_unlink(term_bin);
+	g_rmdir(bin_dir);
 	g_unlink(fixture);
 	g_rmdir(tmp);
 }
 
 int main(void)
 {
+	assert(atom_init() == 0);
 	test_formatters();
 	test_secure_cache();
-	test_offline_lifecycle();
+	test_offline_panel_and_actions();
 	puts("sysinfo-widget: ok");
 	return 0;
 }

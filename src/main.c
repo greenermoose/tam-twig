@@ -3531,6 +3531,11 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
+		if (strcmp(id, SYSINFO_ID) == 0 && strcmp(fn, "refresh") == 0) {
+			sysinfo_refresh();
+			g_strlcpy(reply, "ok", reply_size);
+			return true;
+		}
 		g_strlcpy(reply, "unknown", reply_size);
 		return true;
 	}

@@ -1,0 +1,58 @@
+W61 SYSINFO WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated src/sysinfo-widget.c (kept GLib-free for check-native):
+    - Added `is_copyable_value()` so unavailable `"--"` fields are not copied
+      to the clipboard on click, and attached `"Click to copy"` tooltips to
+      copyable values in `detail_row()`.
+    - Added `profile_supported()` so `set_profile()` validates requested power
+      profiles against `dock_profiles_current()` and displays
+      `"Power profile is unavailable"` when unsupported or when the daemon is
+      absent.
+    - Fixed `open_btop()` to return without calling `close_cb()` when
+      `tam_spawn_detached()` fails so the error tooltip remains visible.
+    - Added `power1_average` fallback in `scan_hwmon()` when `power1_input`
+      is absent on GPU hwmon devices.
+    - Hardened `render_panel()` formatting: verified both `min_limit_mhz` and
+      `max_limit_mhz` are numeric, accepted both JSON int and double for
+      `usage_urgent` (>85%) and `temp_urgent` (>80°C), removed dead `fmt_num`
+      code, and formatted BIOS cleanly when `bios_date` is empty or `"--"`.
+  - Updated src/main.c to route `shell call fred.sysinfo refresh` to
+    `sysinfo_refresh()` in `handle_shell_cmd()`.
+  - Expanded tests/sysinfo-widget.c for private cache security (`0700`/`0600`
+    modes, `0755` dir and `0644` file rejection, symlink `O_NOFOLLOW`
+    rejection, oversized payload rejection, `max_age` expiry), unavailable
+    sensors and integer urgent thresholds in an offscreen panel, click-to-copy
+    placeholder filtering, power-profile support checks, staged
+    `tam-launch-terminal btop` launch + failure retention, and settings/enable
+    lifecycle.
+  - Extended tests/native-device-bus.c to verify `sysinfo_start`/`sysinfo_update`
+    and `ActiveProfile` switching on the private D-Bus PowerProfiles mock.
+  - Added tests/sysinfo-widget-headless.lua (wired into Makefile `make test`)
+    proving staged-prefix `tam-dock` without `TAMLINUX_BIN` across stock and
+    custom user layouts, live C-native probing with `0700`/`0600` private
+    cache creation, live `settings.json` reload, unavailable-sensor fixture
+    rendering, Overflow, and both bar edges; added `fred.sysinfo` routing
+    checks to tests/control-routing.lua.
+  - Verified check-native, test-sysinfo, test-overflow, native-device-bus
+    (`run-native.lua --bus`), sysinfo-widget-headless.lua (2/2),
+    control-routing.lua, prog-rows.lua, and smoke.lua.
+
+HANDOFF
+
+  Native `fred.sysinfo` parity checks pass in Develop, completing all widget
+  rows in the native parity matrix. Observe physical bar hover/pinned panel,
+  live hardware readouts, unavailable sensors, click-to-copy, power profile
+  switching, `btop` launch, and Overflow on real hosts during fleet testing.

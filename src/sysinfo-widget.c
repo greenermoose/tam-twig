@@ -976,6 +976,10 @@ static void scan_hwmon(dock_json *temps, dock_json *gpu_telem)
 			if (val > 0)
 				set_double(temps, "gpu", val);
 			DOCK_OWNED(char) *pwr = read_child(path, "power1_input", "");
+			if (!*pwr) {
+				free(pwr);
+				pwr = read_child(path, "power1_average", "");
+			}
 			if (*pwr)
 				set_double(gpu_telem, "power_w",
 					round(parse_long(pwr, 0) / 1000000.0 * 10.0) / 10.0);
@@ -1376,6 +1380,11 @@ static void ensure_styles(void)
 	atom_theme_set(&theme);
 }
 
+static bool is_copyable_value(const char *text)
+{
+	return text && *text && strcmp(text, "--") != 0;
+}
+
 static atom_widget *detail_row(atom_widget *parent, const char *label, const char *value, bool urgent)
 {
 	atom_widget *row = atom_box_add(parent, ATOM_HORIZONTAL);
@@ -1390,6 +1399,8 @@ static atom_widget *detail_row(atom_widget *parent, const char *label, const cha
 	atom_widget *val = atom_button_add(row, text);
 	if (val) {
 		atom_style(val, urgent ? "sysinfo-urgent" : "sysinfo-val");
+		if (is_copyable_value(text))
+			atom_tooltip_set(val, "Click to copy");
 		char *copy = dock_duplicate(text);
 		atom_data_set(val, copy);
 		atom_on(val, ATOM_DESTROY, free_copy_text, copy);
@@ -1401,7 +1412,7 @@ static void copy_clicked(atom_widget *button, void *unused)
 {
 	(void)unused;
 	const char *text = atom_data_get(button);
-	if (text && *text)
+	if (is_copyable_value(text))
 		atom_clipboard_set(button, text);
 }
 
@@ -1425,10 +1436,24 @@ static void profiles_changed(void)
 		render_panel();
 }
 
+static bool profile_supported(const char *profile)
+{
+	if (!profile || !*profile)
+		return false;
+	const struct dock_profiles *cur = dock_profiles_current();
+	if (cur->count == 0)
+		return true;
+	for (size_t i = 0; i < cur->count; i++) {
+		if (!strcmp(cur->names[i], profile))
+			return true;
+	}
+	return false;
+}
+
 static void set_profile(atom_widget *button, void *data)
 {
 	const char *profile = data;
-	if (!offline && profile && !dock_profiles_set(profile))
+	if (!offline && (!profile || !profile_supported(profile) || !dock_profiles_set(profile)))
 		atom_tooltip_show(button, "Power profile is unavailable");
 }
 
@@ -1437,8 +1462,10 @@ static void open_btop(atom_widget *button, void *unused)
 	(void)unused;
 	DOCK_OWNED(char) *helper = dock_tam_helper("tam-launch-terminal");
 	const char *argv[] = { helper ? helper : "tam-launch-terminal", "btop", NULL };
-	if (tam_spawn_detached(argv) != 0)
+	if (tam_spawn_detached(argv) != 0) {
 		atom_tooltip_show(button, "Could not open btop");
+		return;
+	}
 	if (open_panel && open_panel->close_cb)
 		open_panel->close_cb();
 }
@@ -1544,20 +1571,21 @@ static void render_panel(void)
 	pair(cpu_l, "Frequency", freq, false);
 	dock_json *min_lim = dock_json_member(cpu, "min_limit_mhz");
 	dock_json *max_lim = dock_json_member(cpu, "max_limit_mhz");
-	DOCK_OWNED(char) *lim = (dock_json_is_type(min_lim, DOCK_JSON_INT) ||
-		dock_json_is_type(min_lim, DOCK_JSON_DOUBLE))
+	bool has_limits = (dock_json_is_type(min_lim, DOCK_JSON_INT) ||
+		dock_json_is_type(min_lim, DOCK_JSON_DOUBLE)) &&
+		(dock_json_is_type(max_lim, DOCK_JSON_INT) ||
+		dock_json_is_type(max_lim, DOCK_JSON_DOUBLE));
+	DOCK_OWNED(char) *lim = has_limits
 		? dock_format("%.2f – %.2f GHz",
 			dock_json_get_double(min_lim) / 1000.0,
 			dock_json_get_double(max_lim) / 1000.0)
 		: dock_duplicate("--");
 	pair(cpu_l, "Freq Limits", lim, false);
 	dock_json *usage = dock_json_member(cpu, "usage_percent");
-	bool usage_urgent = dock_json_is_type(usage, DOCK_JSON_DOUBLE) &&
-		dock_json_get_double(usage) > 85.0;
-	DOCK_OWNED(char) *usage_s = fmt_num(cpu, "usage_percent", "%", 1);
-	/* fmt_num with % suffix is awkward; fix: */
-	free(usage_s);
-	usage_s = (dock_json_is_type(usage, DOCK_JSON_DOUBLE) || dock_json_is_type(usage, DOCK_JSON_INT))
+	bool has_usage = dock_json_is_type(usage, DOCK_JSON_DOUBLE) ||
+		dock_json_is_type(usage, DOCK_JSON_INT);
+	bool usage_urgent = has_usage && dock_json_get_double(usage) > 85.0;
+	DOCK_OWNED(char) *usage_s = has_usage
 		? dock_format("%.1f%%", dock_json_get_double(usage)) : dock_duplicate("--");
 	pair(cpu_r, "CPU Usage", usage_s, usage_urgent);
 	pair(cpu_r, "Load Avg", dock_json_str(cpu, "load_avg", "--"), false);
@@ -1594,8 +1622,10 @@ static void render_panel(void)
 	atom_box_padding_set(tr, 0);
 	atom_box_spacing_set(tr, 2);
 	DOCK_OWNED(char) *cpu_temp_s = format_temp(temps, "cpu");
-	bool temp_urgent = dock_json_is_type(dock_json_member(temps, "cpu"), DOCK_JSON_DOUBLE) &&
-		dock_json_get_double(dock_json_member(temps, "cpu")) > 80.0;
+	dock_json *cpu_t = dock_json_member(temps, "cpu");
+	bool temp_urgent = (dock_json_is_type(cpu_t, DOCK_JSON_DOUBLE) ||
+		dock_json_is_type(cpu_t, DOCK_JSON_INT)) &&
+		dock_json_get_double(cpu_t) > 80.0;
 	pair(tl, "CPU Temp", cpu_temp_s, temp_urgent);
 	DOCK_OWNED(char) *nvme_s = format_temp(temps, "nvme");
 	pair(tl, "NVMe Drive", nvme_s, false);
@@ -1640,9 +1670,11 @@ static void render_panel(void)
 	pair(ml, "Motherboard", dock_json_str(system, "board", "--"), false);
 	pair(ml, "Chassis", dock_json_str(system, "chassis", "--"), false);
 	pair(ml, "Kernel", dock_json_str(system, "kernel", "--"), false);
-	DOCK_OWNED(char) *bios = dock_format("%s (%s)",
-		dock_json_str(system, "bios_version", "--"),
-		dock_json_str(system, "bios_date", ""));
+	const char *bios_ver = dock_json_str(system, "bios_version", "--");
+	const char *bios_date = dock_json_str(system, "bios_date", "");
+	DOCK_OWNED(char) *bios = (*bios_date && strcmp(bios_date, "--") != 0)
+		? dock_format("%s (%s)", bios_ver, bios_date)
+		: dock_duplicate(bios_ver);
 	pair(mr, "BIOS", bios, false);
 	pair(mr, "EC Firmware", dock_json_str(system, "ec_version", "--"), false);
 	pair(mr, "System Uptime", dock_json_str(system, "uptime", "--"), false);
