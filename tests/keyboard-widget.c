@@ -4,19 +4,48 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 #define ROW(name, layouts, active, index) \
 	"keyboard\tname=" name "\tlayout=" layouts "\tactive_keymap=" active \
 	"\tactive_layout_index=" index "\tmain=0\n"
 
+static void test_pane_helper_resolution(void)
+{
+	char tmpl[] = "/tmp/tam-kb-bin-XXXXXX";
+	char *dir = mkdtemp(tmpl);
+	assert(dir != NULL);
+	g_autofree char *fake_pane = g_build_filename(dir, "tam-pane", NULL);
+	assert(g_file_set_contents(fake_pane, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(chmod(fake_pane, 0755) == 0);
+
+	assert(g_setenv("TAMLINUX_BIN", dir, TRUE));
+	char *resolved = keyboard_pane_bin();
+	assert(resolved && strcmp(resolved, fake_pane) == 0);
+	free(resolved);
+
+	/* Relative TAMLINUX_BIN must be rejected rather than resolving cwd. */
+	assert(g_setenv("TAMLINUX_BIN", "relative/bin", TRUE));
+	char *rejected = keyboard_pane_bin();
+	assert(rejected == NULL);
+
+	g_unsetenv("TAMLINUX_BIN");
+	unlink(fake_pane);
+	rmdir(dir);
+}
+
 int main(void)
 {
 	assert(!parse_keyboards(""));
 	assert(!parse_keyboards("not a keyboard\n"));
+	assert(!parse_keyboards("keyboard\tname=Keyboard\tlayout=English (US),German\tactive_keymap=German\tactive_layout_index=1"));
 	assert(!parse_keyboards(ROW("Keyboard", "English (US)", "English (US)", "0")));
 	assert(!parse_keyboards(ROW("Keyboard", "One, with comma", "One, with comma", "0")));
 	assert(!parse_keyboards(ROW("Keyboard", "English (US),German", "German", "-1")));
 	assert(!parse_keyboards(ROW("Power Button", "English (US),German", "German", "1")));
+	assert(!parse_keyboards(ROW("Lid Switch", "English (US),German", "German", "1")));
+	assert(!parse_keyboards(ROW("Video Bus", "English (US),German", "German", "1")));
+	assert(!parse_keyboards(ROW("virtual-keyboard", "English (US),German", "German", "1")));
 	assert(!parse_keyboards(ROW("hl-virtual-keyboard-test", "English (US),German", "German", "1")));
 
 	g_autofree char *layout = parse_keyboards(
@@ -36,5 +65,7 @@ int main(void)
 	g_autofree char *my = short_label("Burmese (Zawgyi)");
 	assert(!strcmp(en, "EN") && !strcmp(my, "MY"));
 	g_hash_table_unref(briefs);
-	puts("keyboard layout snapshot and label checks passed");
+
+	test_pane_helper_resolution();
+	puts("keyboard layout snapshot, helper and label checks passed");
 }

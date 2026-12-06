@@ -90,9 +90,9 @@ build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-widget.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(JSON_OBJECT) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
 build/test-keyboard-board: tests/keyboard-board.c src/keyboard-board.c src/keyboard-board.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
@@ -179,6 +179,7 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/clock-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/weather-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/tides-widget-headless.lua build/tam-dock
+	$(LUAJIT) tests/keyboard-widget-headless.lua build/tam-dock
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock

@@ -1540,6 +1540,8 @@ static void back_from_keyboard_board(atom_widget *button, void *data)
 	(void)button;
 	struct dock *dock = data;
 	atom_del(dock->menu_body);
+	if (dock->menu)
+		atom_win_key_filter_set(dock->menu, popup_key_filter, dock);
 	show_overflow(dock, dock->keyboard_board_index);
 }
 
@@ -1581,6 +1583,7 @@ static atom_widget *keyboard_explorer_add(struct dock *dock, atom_widget *parent
 	atom_widget *button = atom_button_add(parent, "\xf3\xb0\x8c\x8c"); /* 󰌌 */
 	if (button) {
 		atom_style(button, "flat");
+		atom_tooltip_set(button, keyboard_board_tooltip());
 		return register_panel(dock, button, PANEL_KEYBOARD_BOARD);
 	}
 	return button;
@@ -3198,6 +3201,7 @@ static const char *canonical_panel_id(const char *id)
 	    strcmp(id, MONITOR_ID) == 0 ||
 	    strcmp(id, TRAY_ID) == 0 ||
 	    strcmp(id, POWER_ID) == 0 ||
+	    strcmp(id, KEYBOARD_EXPLORER_ID) == 0 ||
 	    strcmp(id, DISK_SPEEDTEST_ID) == 0 ||
 	    strcmp(id, CLIPBOARD_PANEL_ID) == 0)
 		return id;
@@ -3221,7 +3225,8 @@ static bool is_bar_panel_id(const char *id)
 		strcmp(id, NETWORK_ID) == 0 ||
 		strcmp(id, BLUETOOTH_ID) == 0 ||
 		strcmp(id, AUDIO_ID) == 0 ||
-		strcmp(id, MONITOR_ID) == 0;
+		strcmp(id, MONITOR_ID) == 0 ||
+		strcmp(id, KEYBOARD_EXPLORER_ID) == 0;
 }
 
 static void show_version_notes_panel(struct dock *dock)
@@ -3327,6 +3332,8 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		show_tray(dock);
 	else if (strcmp(id, POWER_ID) == 0)
 		show_power(dock);
+	else if (strcmp(id, KEYBOARD_EXPLORER_ID) == 0)
+		show_keyboard_board(dock);
 
 	if (open_menu != dock)
 		return false;

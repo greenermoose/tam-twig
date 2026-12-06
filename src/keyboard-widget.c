@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "keyboard-widget.h"
+#include "dock-util.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <tam.h>
@@ -177,14 +179,21 @@ static void briefs_done(tam_exec_result_t *result, void *data)
 	}
 }
 
+static char *keyboard_pane_bin(void)
+{
+	return dock_tam_helper("tam-pane");
+}
+
 static void read_layout(void)
 {
 	if (!bar_buttons || reading || switching || !want_read)
 		return;
 	want_read = false;
-	const char *argv[] = {"tam-pane", "msg", "keyboards", NULL};
+	char *pane = keyboard_pane_bin();
+	const char *argv[] = {pane ? pane : "tam-pane", "msg", "keyboards", NULL};
 	tam_exec_opts_t opts = {.timeout_ms = 2500, .max_output = IPC_LIMIT};
 	reading = tam_exec_start(atom_main_loop(), argv, &opts, read_done, NULL);
+	free(pane);
 	if (!reading)
 		set_layout(NULL);
 }
@@ -211,9 +220,11 @@ static void cycle(atom_widget *button, void *unused)
 	}
 	/* tam-pane switches the seat's XKB group. The optional device
 	 * argument only checks that a named device is still present. */
-	const char *argv[] = {"tam-pane", "msg", "dispatch", "keyboard", "next", NULL};
+	char *pane = keyboard_pane_bin();
+	const char *argv[] = {pane ? pane : "tam-pane", "msg", "dispatch", "keyboard", "next", NULL};
 	tam_exec_opts_t opts = {.timeout_ms = 2500, .max_output = IPC_LIMIT};
 	switching = tam_exec_start(atom_main_loop(), argv, &opts, switch_done, NULL);
+	free(pane);
 	if (!switching) {
 		atom_tooltip_show(button, "Could not switch keyboard layout");
 		want_read = true;
@@ -272,11 +283,14 @@ static void read_events(int fd, unsigned events, void *unused)
 
 static void subscribe(void)
 {
-	char *argv[] = {"tam-pane", "msg", "subscribe", "keyboard.layout", "config.reload", NULL};
+	char *pane = keyboard_pane_bin();
+	char *argv[] = {pane ? pane : "tam-pane", "msg", "subscribe", "keyboard.layout", "config.reload", NULL};
 	GSpawnFlags flags = G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD |
 		G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_CLOEXEC_PIPES;
-	if (!g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
-		&subscriber, NULL, &event_fd, NULL, NULL))
+	bool started = g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
+		&subscriber, NULL, &event_fd, NULL, NULL);
+	free(pane);
+	if (!started)
 		return;
 	if (tam_loop_add_child(atom_main_loop(), subscriber, subscriber_exited, NULL) != 0) {
 		keyboard_layout_stop();

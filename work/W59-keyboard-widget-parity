@@ -1,0 +1,53 @@
+W59 KEYBOARD WIDGET PARITY
+
+Date: 2026-12-06
+AI harness: agy 1.5.25
+AI model: Gemini 4 Neon (Medium)
+Authorship: AI-assisted
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice of Plan 67 from [redacted: private repository]."
+  Fred approved the implementation plan.
+
+DONE
+
+  - Updated src/keyboard-widget.c to resolve `tam-pane` via
+    `dock_tam_helper("tam-pane")` (`keyboard_pane_bin()`) in `read_layout()`,
+    `cycle()`, and `subscribe()` so staged and installed prefixes invoke the
+    sibling `<prefix>/bin/tam-pane` without relying on `PATH` or `TAMLINUX_BIN`.
+  - Updated src/keyboard-board.c:
+    - Removed hardcoded checkout fallbacks from `find_layouts_dir()`, leaving
+      `TAMLINUX_KEYBOARD_LAYOUTS` and `dock_plugin_helper("fred.keyboard",
+      "layouts/index.json")`.
+    - Extracted `resolve_board_from_dir()` for testable DMI/USB/fallback board
+      matching.
+    - Added pressed chord readback (`format_pressed_chord()`, `parse_mod_mask()`,
+      `find_exact_bind()`) in `kb_key_filter()` and `update_results()` so
+      pressed chords report `"Pressed: <chord> — Runs: <desc>"` or `"Not bound"`.
+    - Normalized whitespace in `bind_matches_query()` so spaced chord queries
+      such as `"meta + q"` match `"Meta+q"`.
+    - Checked `atom_win_shortcuts_inhibit_available()` and
+      `atom_win_inhibit_shortcuts()` return status in `set_capture_mode()` and
+      kept plain `Esc` exiting capture mode before closing the panel.
+  - Updated src/main.c to attach `keyboard_board_tooltip()` to the bar icon in
+    `keyboard_explorer_add()`, restore `popup_key_filter` in
+    `back_from_keyboard_board()`, and register `fred.keyboard`
+    (`KEYBOARD_EXPLORER_ID`) in `canonical_panel_id()`, `is_bar_panel_id()`,
+    and `open_panel_by_id()`.
+  - Linked src/dock-util.c and src/dock-data.c into `build/test-keyboard`,
+    expanded tests/keyboard-widget.c and tests/keyboard-board.c, added
+    tests/keyboard-widget-headless.lua (wired into Makefile `make test`), and
+    added `fred.keyboard` toggle/hide checks to tests/control-routing.lua.
+  - Verified check-native, test-keyboard, test-keyboard-board, test-overflow,
+    keyboard-widget-headless.lua (2/2), control-routing.lua, prog-rows.lua, and
+    smoke.lua.
+
+HANDOFF
+
+  Native `fred.keyboard` and `tamlinux.keyboard-layout` parity checks pass in
+  Develop. Continue closing the remaining widget rows (`agents` next) and
+  observe physical bar tooltip, multi-layout switching, board rendering, LEDs,
+  chord search/readback, Capture mode inhibition and Esc release, orphan binds,
+  and Overflow on real hosts during fleet testing.

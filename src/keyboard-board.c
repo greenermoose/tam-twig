@@ -92,6 +92,9 @@ struct kb_panel_view {
 	int hover_idx;
 	int selected_idx;
 	int pressed_code;
+	unsigned pressed_mods;
+	char pressed_chord[128];
+	bool has_pressed_chord;
 	double last_unit;
 	char query[128];
 };
@@ -288,15 +291,6 @@ static char *find_layouts_dir(void)
 	g_autofree char *idx = dock_plugin_helper("fred.keyboard", "layouts/index.json");
 	if (idx)
 		return g_path_get_dirname(idx);
-	static const char *const fallbacks[] = {
-		"/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.keyboard/layouts",
-		"../tamlinux/src/desktop/plugins/fred.keyboard/layouts",
-		"/home/fred/Code/tamlinux/tamlinux/src/desktop/plugins/fred.keyboard/layouts",
-		NULL
-	};
-	for (size_t i = 0; fallbacks[i]; i++)
-		if (g_file_test(fallbacks[i], G_FILE_TEST_IS_DIR))
-			return g_strdup(fallbacks[i]);
 	return NULL;
 }
 
@@ -404,10 +398,10 @@ static bool load_board_json(const char *path, struct kb_board *board, bool exact
 	return board->cell_count > 0;
 }
 
-static bool resolve_and_load_board(struct kb_board *board)
+static bool resolve_board_from_dir(const char *dir, const char *sys_vendor,
+	const char *sys_sku, struct kb_board *board)
 {
-	g_autofree char *dir = find_layouts_dir();
-	if (!dir)
+	if (!dir || !*dir)
 		return false;
 	g_autofree char *idx_path = g_build_filename(dir, "index.json", NULL);
 	g_autofree char *raw = NULL;
@@ -421,9 +415,6 @@ static bool resolve_and_load_board(struct kb_board *board)
 	const char *chosen_file = NULL;
 	const char *match_kind = "fallback";
 	bool exact = false;
-
-	g_autofree char *sys_vendor = read_trim("/sys/class/dmi/id/sys_vendor");
-	g_autofree char *sys_sku = read_trim("/sys/class/dmi/id/product_sku");
 
 	if (has_dev && dock_json_is_type(entries, DOCK_JSON_ARRAY)) {
 		size_t n = dock_json_array_length(entries);
@@ -481,6 +472,16 @@ static bool resolve_and_load_board(struct kb_board *board)
 	bool ok = load_board_json(file_path, board, exact, match_kind);
 	dock_json_put(reg);
 	return ok;
+}
+
+static bool resolve_and_load_board(struct kb_board *board)
+{
+	g_autofree char *dir = find_layouts_dir();
+	if (!dir)
+		return false;
+	g_autofree char *sys_vendor = read_trim("/sys/class/dmi/id/sys_vendor");
+	g_autofree char *sys_sku = read_trim("/sys/class/dmi/id/product_sku");
+	return resolve_board_from_dir(dir, sys_vendor, sys_sku, board);
 }
 
 /* ---------- keysym -> evdev mapping & bind parsing ---------- */
@@ -667,6 +668,100 @@ static bool cell_is_bound(const struct kb_cell *c)
 	return false;
 }
 
+static char *compact_lower(const char *s)
+{
+	GString *out = g_string_new(NULL);
+	for (const char *p = s; p && *p; p++)
+		if (!g_ascii_isspace(*p))
+			g_string_append_c(out, g_ascii_tolower(*p));
+	return g_string_free(out, false);
+}
+
+static unsigned parse_mod_mask(const char *mods)
+{
+	if (!mods || !*mods || !g_ascii_strcasecmp(mods, "none"))
+		return 0;
+	unsigned mask = 0;
+	g_autofree char *copy = g_strdup(mods);
+	g_strdelimit(copy, "+, \t", ' ');
+	g_auto(GStrv) parts = g_strsplit(copy, " ", -1);
+	for (size_t i = 0; parts[i]; i++) {
+		const char *p = parts[i];
+		if (!*p)
+			continue;
+		if (!g_ascii_strcasecmp(p, "meta") || !g_ascii_strcasecmp(p, "super") ||
+		    !g_ascii_strcasecmp(p, "mod4") || !g_ascii_strcasecmp(p, "logo"))
+			mask |= ATOM_MOD_META;
+		else if (!g_ascii_strcasecmp(p, "ctrl") || !g_ascii_strcasecmp(p, "control"))
+			mask |= ATOM_MOD_CTRL;
+		else if (!g_ascii_strcasecmp(p, "alt") || !g_ascii_strcasecmp(p, "mod1"))
+			mask |= ATOM_MOD_ALT;
+		else if (!g_ascii_strcasecmp(p, "shift"))
+			mask |= ATOM_MOD_SHIFT;
+		else if (!g_ascii_strcasecmp(p, "altgr") || !g_ascii_strcasecmp(p, "mod5"))
+			mask |= ATOM_MOD_ALTGR;
+	}
+	return mask;
+}
+
+static bool is_modifier_evdev(int code)
+{
+	return code == 29 || code == 97 || code == 42 || code == 54 ||
+		code == 56 || code == 100 || code == 125 || code == 126;
+}
+
+static void format_pressed_chord(unsigned mods, int code, const char *keysym,
+	char *out, size_t out_size)
+{
+	if (!out || out_size == 0)
+		return;
+	GString *s = g_string_new(NULL);
+	static const struct { unsigned bit; const char *name; } order[] = {
+		{ ATOM_MOD_META, "Meta" },
+		{ ATOM_MOD_CTRL, "Ctrl" },
+		{ ATOM_MOD_ALT, "Alt" },
+		{ ATOM_MOD_SHIFT, "Shift" },
+		{ ATOM_MOD_ALTGR, "AltGr" },
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(order); i++) {
+		if (mods & order[i].bit) {
+			if (s->len)
+				g_string_append(s, " + ");
+			g_string_append(s, order[i].name);
+		}
+	}
+	if (!is_modifier_evdev(code) || s->len == 0) {
+		const char *key_name = NULL;
+		for (size_t i = 0; i < cur_board.cell_count; i++) {
+			if (cell_has_code(&cur_board.cells[i], code) &&
+			    cur_board.cells[i].label[0]) {
+				key_name = cur_board.cells[i].label;
+				break;
+			}
+		}
+		if (!key_name && keysym && *keysym)
+			key_name = keysym;
+		if (s->len)
+			g_string_append(s, " + ");
+		if (key_name)
+			g_string_append(s, key_name);
+		else
+			g_string_append_printf(s, "Key %d", code);
+	}
+	g_strlcpy(out, s->str, out_size);
+	g_string_free(s, true);
+}
+
+static const struct kb_bind *find_exact_bind(unsigned mods, int code)
+{
+	if (code < 0)
+		return NULL;
+	for (size_t i = 0; i < bind_count; i++)
+		if (binds[i].evdev == code && parse_mod_mask(binds[i].mods) == mods)
+			return &binds[i];
+	return NULL;
+}
+
 static bool bind_matches_query(const struct kb_bind *b, const char *q)
 {
 	if (!q || !*q)
@@ -675,7 +770,11 @@ static bool bind_matches_query(const struct kb_bind *b, const char *q)
 	g_autofree char *dl = g_ascii_strdown(b->desc, -1);
 	g_autofree char *al = g_ascii_strdown(b->action, -1);
 	g_autofree char *cl = g_ascii_strdown(b->chord, -1);
-	return strstr(dl, ql) || strstr(al, ql) || strstr(cl, ql);
+	if (strstr(dl, ql) || strstr(al, ql) || strstr(cl, ql))
+		return true;
+	g_autofree char *qc = compact_lower(q);
+	g_autofree char *cc = compact_lower(b->chord);
+	return *qc && strstr(cc, qc) != NULL;
 }
 
 static bool cell_is_marked(const struct kb_cell *c, const char *q)
@@ -872,6 +971,8 @@ static bool board_input(atom_widget *canvas, const struct atom_canvas_input *in,
 		int idx = hit_cell(canvas, in->x, in->y);
 		open_panel->selected_idx = idx;
 		open_panel->pressed_code = -1;
+		open_panel->pressed_mods = 0;
+		open_panel->has_pressed_chord = false;
 		update_results();
 		atom_canvas_redraw(canvas);
 		return true;
@@ -922,12 +1023,24 @@ static void update_results(void)
 		return;
 	}
 
+	if (open_panel->has_pressed_chord && open_panel->status_label) {
+		const struct kb_bind *exact = find_exact_bind(open_panel->pressed_mods,
+			open_panel->pressed_code);
+		g_autofree char *hdr = exact
+			? g_strdup_printf("Pressed: %s — Runs: %s",
+				open_panel->pressed_chord, exact->desc)
+			: g_strdup_printf("Pressed: %s — Not bound",
+				open_panel->pressed_chord);
+		atom_label_text_set(open_panel->status_label, hdr);
+	}
+
 	if (open_panel->selected_idx >= 0 &&
 	    (size_t)open_panel->selected_idx < cur_board.cell_count) {
 		const struct kb_cell *c = &cur_board.cells[open_panel->selected_idx];
-		g_autofree char *hdr = g_strdup_printf("Key: %s", c->label);
-		if (open_panel->status_label)
+		if (!open_panel->has_pressed_chord && open_panel->status_label) {
+			g_autofree char *hdr = g_strdup_printf("Key: %s", c->label);
 			atom_label_text_set(open_panel->status_label, hdr);
+		}
 		size_t shown = 0;
 		for (size_t i = 0; i < bind_count && shown < 8; i++) {
 			if (!cell_has_code(c, binds[i].evdev))
@@ -947,7 +1060,7 @@ static void update_results(void)
 			if (l)
 				atom_style(l, "small");
 		}
-	} else if (open_panel->status_label) {
+	} else if (!open_panel->has_pressed_chord && open_panel->status_label) {
 		atom_label_text_set(open_panel->status_label,
 			"Click or hover a key to inspect its bindings.");
 	}
@@ -1003,9 +1116,21 @@ static void set_capture_mode(bool on)
 {
 	if (!open_panel)
 		return;
+	if (on && open_panel->win) {
+		if (!atom_win_shortcuts_inhibit_available(open_panel->win) ||
+		    atom_win_inhibit_shortcuts(open_panel->win, true) != 0) {
+			open_panel->capture_on = false;
+			if (open_panel->capture_toggle)
+				atom_canvas_redraw(open_panel->capture_toggle);
+			if (open_panel->capture_hint)
+				atom_label_text_set(open_panel->capture_hint,
+					"Unavailable. This compositor did not allow shortcut inhibition for this panel.");
+			return;
+		}
+	} else if (!on && open_panel->win) {
+		atom_win_inhibit_shortcuts(open_panel->win, false);
+	}
 	open_panel->capture_on = on;
-	if (open_panel->win)
-		atom_win_inhibit_shortcuts(open_panel->win, open_panel->capture_on);
 	if (open_panel->capture_toggle)
 		atom_canvas_redraw(open_panel->capture_toggle);
 	if (open_panel->capture_hint)
@@ -1058,8 +1183,6 @@ static bool kb_key_filter(atom_widget *win, uint32_t code, unsigned mods,
 	const char *keysym, bool pressed, void *data)
 {
 	(void)win;
-	(void)mods;
-	(void)keysym;
 	(void)data;
 	if (!open_panel)
 		return false;
@@ -1068,7 +1191,13 @@ static bool kb_key_filter(atom_widget *win, uint32_t code, unsigned mods,
 	if (pressed) {
 		if (code == ATOM_KEY_ESC && !open_panel->capture_on)
 			return false;
-		/* Find matching cell on board to inspect its bindings */
+		if (open_panel->capture_on && code == ATOM_KEY_ESC && mods == 0) {
+			set_capture_mode(false);
+			if (open_panel->canvas)
+				atom_canvas_redraw(open_panel->canvas);
+			return true;
+		}
+		open_panel->selected_idx = -1;
 		for (size_t i = 0; i < cur_board.cell_count; i++) {
 			if (cell_has_code(&cur_board.cells[i], (int)code)) {
 				open_panel->selected_idx = (int)i;
@@ -1076,17 +1205,16 @@ static bool kb_key_filter(atom_widget *win, uint32_t code, unsigned mods,
 			}
 		}
 		open_panel->pressed_code = (int)code;
+		open_panel->pressed_mods = mods;
+		open_panel->has_pressed_chord = true;
+		format_pressed_chord(mods, (int)code, keysym,
+			open_panel->pressed_chord, sizeof(open_panel->pressed_chord));
 		update_results();
 	}
 	if (open_panel->canvas)
 		atom_canvas_redraw(open_panel->canvas);
-	if (open_panel->capture_on) {
-		if (pressed && code == ATOM_KEY_ESC && mods == 0) {
-			set_capture_mode(false);
-			return true;
-		}
+	if (open_panel->capture_on)
 		return true;
-	}
 	return false;
 }
 
