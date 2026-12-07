@@ -310,14 +310,24 @@ static atom_widget *add_app(atom_widget *parent, const char *id, const char *lab
 
 static void set_menu_route(struct dock *dock, const char *route);
 
-static void run_menu_action(const char *action)
+static bool spawn_menu_action_cb(void *data)
 {
+	char *action = data;
 	const char *argv[] = {"/usr/bin/systemd-run", "--user", "--scope",
 		"--quiet", "--collect", "--slice=app-graphical.slice", "--",
 		"/usr/bin/bash", "-lc", action, NULL};
 	if (tam_spawn_detached(argv) != 0)
 		perror("tam-dock: menu action");
+	g_free(action);
+	return false;
+}
+
+static void run_menu_action(const char *action)
+{
+	char *copy = g_strdup(action);
 	close_menu();
+	if (!atom_loop_timer(atom_main_loop(), 150, spawn_menu_action_cb, copy))
+		spawn_menu_action_cb(copy);
 }
 
 static void provider_action(atom_widget *widget, void *data)

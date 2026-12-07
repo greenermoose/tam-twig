@@ -18,6 +18,26 @@ struct provider {
 
 static struct provider providers[] = {
 	{
+		.name = "themes",
+		.script = "current=$(tam-theme-current 2>/dev/null); tam-theme-list | "
+		"while IFS= read -r theme; do [[ -z $theme ]] || "
+		"printf '%s\\t%s\\t%s\\n' \"$theme\" \"$theme\" \"$current\"; done; "
+		"exit \"${PIPESTATUS[0]}\"",
+		.setter = "tam-theme-set "
+	},
+	{
+		.name = "backgrounds",
+		.script = "cfg=${XDG_CONFIG_HOME:-$HOME/.config}/tamlinux; "
+		"current=$(readlink -f \"$cfg/current/background\" 2>/dev/null || true); "
+		"theme=$(cat \"$cfg/current/theme.name\" 2>/dev/null || true); "
+		"for dir in \"$cfg/current/theme/backgrounds\" \"$cfg/backgrounds/$theme\"; do "
+		"[[ -d $dir ]] || continue; "
+		"for img in \"$dir\"/*; do [[ -f $img ]] || continue; "
+		"base=${img##*/}; "
+		"printf '%s\\t%s\\t%s\\n' \"$base\" \"$img\" \"$current\"; done; done",
+		.setter = "tam-theme-bg-set "
+	},
+	{
 		.name = "fonts",
 		.script = "current=$(tam-font-current 2>/dev/null); tam-font-list | "
 		"while IFS= read -r font; do [[ -z $font ]] || "
