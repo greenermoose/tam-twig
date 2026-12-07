@@ -15,7 +15,10 @@ local function sources()
             prefix .. "/share/tamlinux/menu/default.jsonc"
     end
     local sibling = "../tam-stem"
-    if mode == "rollback" and not isfile(sibling .. "/src/desktop/shell/host/dock_start.py") then sibling = "../tamlinux" end
+    if mode == "rollback" and not isfile(sibling .. "/src/desktop/shell/host/dock_start.lua")
+        and not isfile(sibling .. "/src/desktop/shell/host/dock_start.py") then
+        sibling = "../tamlinux"
+    end
     local root = D.command({ "realpath", sibling })
     local default = mode == "rollback" and root .. "/src/desktop/menu/default.jsonc"
     return root .. "/src/desktop/shell", root .. "/src/commands/tam-shell/tam-shell",
@@ -37,7 +40,9 @@ S.test("start, switch controls and restore the session", function()
     if rollback and not isfile(shell .. "/bar/default-layout.json") then
         T.skip("Quickshell assets unavailable, pass a legacy prefix")
     end
-    local have_host = isfile(host .. "/dock_start.py") and executable(shell_bin) and executable(menu_bin)
+    local dock_lua = isfile(host .. "/dock_start.lua")
+    local dock_py = isfile(host .. "/dock_start.py")
+    local have_host = (dock_lua or (rollback and dock_py)) and executable(shell_bin) and executable(menu_bin)
     if rollback and (not have_host or not isfile(host .. "/session_start.py")) then T.skip("host scripts unavailable") end
     T.ok(have_host, "tam-stem host scripts unavailable")
     T.with_tempdir(function(dir)
@@ -63,7 +68,8 @@ S.test("start, switch controls and restore the session", function()
             local opts = { env = env, clear_env = true, timeout = 5 }
             local layout, settings, owner = config .. "/layout.json", config .. "/settings.json", config .. "/owner"
             local flag = env.HOME .. "/.local/state/tamlinux/toggles/bar-off"
-            local start = { "/usr/bin/python3", "-IB", host .. "/dock_start.py" }
+            local start = dock_lua and { "/usr/bin/luajit", "-E", host .. "/dock_start.lua" }
+                or { "/usr/bin/python3", "-IB", host .. "/dock_start.py" }
             local function shell_call(namespace, ...)
                 return D.command({ "tam-shell", namespace, ... }, opts)
             end
