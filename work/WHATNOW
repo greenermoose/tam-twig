@@ -1,8 +1,16 @@
 WHATNOW
 
-Updated: 2026-12-07, with W62
+Updated: 2026-12-08, with W63
 
 STATE
+
+  W63 (0.4.14) receives the graphical session from tam-stem (D303):
+  session launcher and owner, tam-pane.lua, shell host, menus, plugins,
+  capture portal, protocol-shadow, session units and 44 session
+  commands, at unchanged installed paths. make install also runs
+  install-session; make test adds test-session, which currently stops
+  at tam-macro's check (failing since before the move).
+  clock-widget-headless passes again.
 
   W62 (0.4.13) runs every `tam-pane msg` call with the compositor's own
   binary: `dock_tam_pane()` in dock-util.c (keyboard widget and board,
@@ -10,8 +18,6 @@ STATE
   (exported by tam-stem 0.2.10's session) before the helper search, so
   a ~/.local/bin development compositor no longer talks to the stage's
   older client. Takes effect at the next login with both installed.
-  make test currently stops at clock-widget-headless (fetch-events.py
-  writes no events.json); this predates W62, see its FAILED section.
 
   W55 adds `dock_share_file()` in dock-util.c so version-widget.c resolves
   installed `version-notes.txt` from `<exe_prefix>/share/tamlinux` and
@@ -84,6 +90,8 @@ NEXT
   2. Verify scoped desktop app launch with the installed systemd
      session and test the capture portal alongside the dock.
   3. Continue wlroots removal through the later tam-pane P6 milestones.
+  4. Fix tam-shell dispatch for osd, notifications and the other
+     fall-through functions; fix tam-macro's check (W63 HANDOFF).
 
 WAITING FOR FRED
 
@@ -116,3 +124,9 @@ WATCH OUT
   DISK_SPEEDTEST}_OFFLINE and corresponding *_FIXTURE env vars.
   Passphrases never appear in argv. Pairing goes through tam-bt-agent
   (NoInputNoOutput, auto-accept); no PIN UI is expected.
+
+  A ~/.local make install also installs the session's user units into
+  ~/.local/share/systemd/user, which override the stage's after a
+  daemon-reload; make uninstall removes them. The graphical launcher
+  uses a systemd user scope and target; the capture portal uses the
+  compositor grant and PipeWire.
