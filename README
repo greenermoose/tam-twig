@@ -40,9 +40,11 @@ BUILD AND USE
   With the default PREFIX that is ~/.local/share/systemd/user, which
   systemd reads before /usr/lib/systemd/user, so after a
   systemctl --user daemon-reload the dock service and the other session
-  units run this working tree's build. make uninstall removes exactly
-  those files and returns the session to the installed stage. Remove the
-  development install before a packaged Test (D212).
+  units run this working tree's build. The session launcher lands in
+  ~/.local/bin too, so with tam-stem 0.3.1 or later the next tam-desktop
+  from a text console runs the whole development session. make uninstall
+  removes exactly those files and returns the session to the installed
+  stage. Remove the development install before a packaged Test (D212).
 
   make test runs the dock suites, then make test-session: each session
   command's check and the Lua suites in tests/test_*.lua. Tests that
