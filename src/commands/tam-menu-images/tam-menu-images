@@ -308,9 +308,42 @@ fi
 rows_b64=$(printf '%s' "$rows" | base64 -w 0)
 
 if [[ $preload == true ]]; then
-  tam-shell imagepicker preload "$rows_b64" "$selected_list_image" "$show_labels" "$filterable" >/dev/null || true
+  tam-shell imagepicker preload "$rows_b64" "$selected_list_image" "$show_labels" "$filterable" >/dev/null 2>&1 || true
   exit 0
 fi
+
+# Without a picture grid in the dock, offer the image names as a text list
+# through the dock's menu prompt. Names repeated across folders carry the
+# folder name; the current image is marked.
+choose_from_list() {
+  local -A count=() image_for=()
+  local image name label labels=()
+  local -a images=()
+  while IFS=$'\t' read -r image _; do
+    [[ -n $image ]] || continue
+    images+=("$image")
+    name=${image##*/}
+    name=${name%.*}
+    count[$name]=$(( ${count[$name]:-0} + 1 ))
+  done <<<"$rows"
+  (( ${#images[@]} )) || return 1
+  for image in "${images[@]}"; do
+    name=${image##*/}
+    name=${name%.*}
+    label=$name
+    (( count[$name] > 1 )) && label="$name (${image%/*})"
+    [[ $image == "$selected_list_image" ]] && label="$label (current)"
+    image_for[$label]=$image
+    labels+=("$label")
+  done
+  # tam-menu-select fails on cancel; like the grid, a cancel selects nothing.
+  local choice=""
+  choice=$(tam-menu-select "Images" "${labels[@]}") || choice=""
+  if [[ -n $choice && -n ${image_for[$choice]:-} ]]; then
+    printf '%s' "${image_for[$choice]}" >"$selection_file"
+  fi
+  : >"$done_file"
+}
 
 if ! open_result=$(tam-shell imagepicker open \
      "" \
@@ -319,14 +352,8 @@ if ! open_result=$(tam-shell imagepicker open \
      "$selection_file" \
      "$done_file" \
      "$show_labels" \
-     "$filterable"); then
-  echo "Image selector failed to accept request" >&2
-  exit 1
-fi
-
-if [[ $open_result != "ok" ]]; then
-  echo "Image selector failed to accept request" >&2
-  exit 1
+     "$filterable" 2>/dev/null) || [[ $open_result != "ok" ]]; then
+  choose_from_list || exit 1
 fi
 
 deadline=$((SECONDS + 300))

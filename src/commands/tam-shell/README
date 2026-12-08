@@ -1,9 +1,17 @@
 PACKAGED DESKTOP HELPERS
 
 tam-shell sends bounded menu, bar and panel IPC calls to the running
-tam-dock. Use -q for best-effort calls. TAMLINUX_DOCK selects an executable
-for development trials and TAMLINUX_SHELL_IPC_TIMEOUT overrides the
-two-second IPC deadline.
+tam-dock. A bar widget's own function goes through as tam-shell <widget-id>
+<function>, for example tam-shell fred.weather refresh. Use -q for
+best-effort calls. TAMLINUX_DOCK selects an executable for development
+trials and TAMLINUX_SHELL_IPC_TIMEOUT overrides the two-second IPC deadline.
+
+With -q a missing or stopped dock is silent. A call tam-dock cannot serve is
+always reported on stderr, with or without -q, so a lost request shows in the
+journal: an unknown call, a dock reply of "unknown", or a service the retired
+shell had and tam-dock does not yet (notifications, osd, media, imagepicker,
+keybindings, reminders, emojis, theme, background). Notifications and the
+OSD are planned in tam-twig plans/P07-notifications.md.
 
 The command package also delivers this direct desktop dependency chain:
 

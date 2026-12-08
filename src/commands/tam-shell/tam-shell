@@ -5,8 +5,9 @@
 #   tam-shell [-q] <target> <method> [args...]
 #   tam-shell notifications dismissOne
 #
-# -q: quiet best-effort mode; succeed even when the host, target, or method
-# is missing.
+# -q: quiet best-effort mode; succeed even when the dock is missing or not
+# running, or the call cannot be served. A call tam-dock cannot serve is still
+# reported on stderr, so a lost request shows in the journal.
 #
 # Derived from Omarchy 4.0.4 (historical source attribution).
 # Implementation and integration are maintained by Tamlinux.
@@ -44,6 +45,25 @@ fail() {
   exit 1
 }
 
+# The dock received or would receive the call but cannot serve it. Say so even
+# in quiet mode; only the exit status follows -q.
+lost() {
+  echo "tam-shell: $1" >&2
+  (( QUIET )) && exit 0
+  exit 1
+}
+
+# Services the retired Quickshell shell provided that tam-dock does not yet.
+# Callers keep these calls for when tam-dock gains the service.
+missing_service() {
+  local plan=""
+  case "$1" in
+    notifications | osd) plan=" (planned: tam-twig plans/P07-notifications.md)" ;;
+    theme) plan=" (planned: tam-twig ROADMAP 0.8.2)" ;;
+  esac
+  lost "tam-dock does not provide $1 $2 yet$plan"
+}
+
 if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
   echo "Usage: tam-shell [-q] <target> <method> [args...]"
   exit 0
@@ -71,6 +91,9 @@ call_dock() {
     fail "Tamlinux dock is not responding"
   elif (( dock_status != 0 )); then
     fail "Tamlinux dock is not running"
+  fi
+  if [[ $output == unknown ]]; then
+    lost "tam-dock cannot serve: $*"
   fi
   if (( !QUIET )) && [[ -n $output ]]; then
     echo "$output"
@@ -124,6 +147,17 @@ case "$1" in
         ;;
     esac
     ;;
+  tamlinux.clock)
+    # The bar redraws the clock from the current time.
+    [[ $2 == refresh && $# == 2 ]] && call_dock shell refreshIndicators
+    ;;
+  fred.* | tamlinux.*)
+    # A bar widget's own function, such as fred.weather refresh.
+    (( $# == 2 )) && call_dock shell call "$1" "$2"
+    ;;
+  notifications | osd | media | imagepicker | keybindings | reminders | emojis | theme | background)
+    missing_service "$1" "$2"
+    ;;
 esac
 
-fail "Function not found."
+lost "unknown call: $*"

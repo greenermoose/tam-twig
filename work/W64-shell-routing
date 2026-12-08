@@ -1,0 +1,54 @@
+W64 SHELL ROUTING
+
+Date: 2026-12-08
+AI harness: Claude Code 2.1.339
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  W63 found tam-shell answering "Function not found" for most calls, so
+  tam-osd was silent and tam-crash-watch never announced a crash. The
+  cause: when tam-dock replaced Quickshell, tam-shell kept only the calls
+  tam-dock serves. Notifications, the OSD, the image picker, theme
+  reload, media, reminders, emojis and the background went to Quickshell
+  and nothing replaced them. Fred: "Fix the tam-shell stuff." Then, of
+  the proposed steps: "Do step 1 now and write the native server plan.
+  File the plan in the appropriate place."
+
+DONE
+
+  - Version 0.4.15.
+  - tam-shell routes a bar widget's own function to the dock's call
+    handler (tam-shell fred.weather refresh, fred.agents next) and the
+    clock refresh to refreshIndicators.
+  - tam-dock answers call fred.weather refresh (weather_refresh).
+  - A call tam-dock cannot serve is reported on stderr even with -q:
+    unknown calls, a dock reply of "unknown", and services the retired
+    shell had (notifications, osd, media, imagepicker, keybindings,
+    reminders, emojis, theme, background). Notifications and osd point
+    at plans/P07-notifications.md, theme at ROADMAP 0.8.2. A missing or
+    stopped dock stays silent with -q, as before.
+  - tam-menu-images offers the image names as a text list through
+    tam-menu-select when the dock has no picture grid. Repeated names
+    carry their folder, the current image is marked, and a cancel
+    selects nothing at once.
+  - Tests: tam-shell's routing test covers the new routes and reporting
+    (12 cases fail against the old script); tests/test_menu_images.lua
+    (new); control-routing.lua checks weather refresh.
+  - plans/P07-notifications.md and ROADMAP phase PH07 (unplaced): a
+    notification server and OSD inside tam-dock.
+
+FAILED
+
+  - tam-macro's check (4 tests) and the milestone 12 nightlight test
+    still fail, as before the move (W63).
+
+HANDOFF
+
+  - Fred places PH07; the plan recommends right after PH02, and lists
+    four open points.
+  - Also found: nothing draws a desktop background under tam-pane; the
+    theme engine's background set and refresh calls are lost. tam-dock
+    does not follow the Tamlinux theme or text size (ROADMAP 0.8.2).
+    tests/check-live still checks the retired Quickshell services.
+  - Not installed; nothing pinned or deployed.

@@ -1,8 +1,15 @@
 WHATNOW
 
-Updated: 2026-12-08, with W63
+Updated: 2026-12-08, with W64
 
 STATE
+
+  W64 (0.4.15) routes widget functions through tam-shell (tam-shell
+  fred.weather refresh) and reports on stderr, even with -q, every call
+  tam-dock cannot serve: notifications, osd, media, imagepicker,
+  keybindings, reminders, emojis, theme, background. tam-menu-images
+  falls back to a text list. plans/P07-notifications.md plans the
+  native notification server and OSD (PH07, unplaced).
 
   W63 (0.4.14) receives the graphical session from tam-stem (D303):
   session launcher and owner, tam-pane.lua, shell host, menus, plugins,
@@ -90,8 +97,8 @@ NEXT
   2. Verify scoped desktop app launch with the installed systemd
      session and test the capture portal alongside the dock.
   3. Continue wlroots removal through the later tam-pane P6 milestones.
-  4. Fix tam-shell dispatch for osd, notifications and the other
-     fall-through functions; fix tam-macro's check (W63 HANDOFF).
+  4. Build P07 (notifications and OSD) once Fred places PH07; fix
+     tam-macro's check (W63 HANDOFF).
 
 WAITING FOR FRED
 

@@ -2,7 +2,7 @@
 
 tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
-- **Current version:** 0.4.14 on dev. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
+- **Current version:** 0.4.15 on dev. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
 - **Next** — Complete Fred's desktop trials for the remaining PH02 widgets/panels and proceed to PH03 grouped app switching. (D303 moved the graphical session and capture portal here from `tam-stem`.)
 - **Versioning** — Bump the patch version with each code change in a development series. Each minor series starts at patch 0. Planned patch numbers show the intended order and may move as work lands. The phase plans describe the scope and acceptance checks for each series. Tamlinux releases have their own version sequence.
 
@@ -16,6 +16,7 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 | PH04 | 0.6.x | Go search, actions, and window switching | [P04](plans/P04-go-search.md) | Planned |
 | PH05 | 0.7.x | Quick controls for network, audio, and display | [P05](plans/P05-quick-controls.md) | Planned |
 | PH06 | 0.8.x | Optional edge reveal and desktop polish | [P06](plans/P06-reveal-and-polish.md) | Planned |
+| PH07 | Unplaced | Native notification server and on-screen display | [P07](plans/P07-notifications.md) | Planned; Fred places it |
 
 ## Decided
 
@@ -120,6 +121,19 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.8.1** | Keep the bar visible during pointer use, open popups, or keyboard navigation. Give explicit hide priority, yield the pointer to fullscreen content, and keep the reveal-mode exclusive zone at zero. | Planned |
 | **0.8.2** | Apply the Tamlinux theme to the bar, popups, and app chooser. Check labels, icons, contrast, visible focus, and running and focused cues at supported scales. | Planned |
 | **0.8.3** | Check reveal across outputs, locks, fullscreen, and output removal. Verify pointer input outside the active edge and stable work areas. Exercise Go, app switching, tray, and Quick Controls by keyboard, and compare idle CPU and memory with persistent mode. | Planned |
+
+### Phase PH07 — Notifications and OSD (unplaced) — [P07](plans/P07-notifications.md)
+
+Versions are assigned when Fred places this phase. The plan recommends
+doing it right after PH02, because it restores function lost when
+Quickshell retired.
+
+| Step | Milestone | Status |
+| --- | --- | --- |
+| **1** | tam-dock owns `org.freedesktop.Notifications`: Notify, CloseNotification, capabilities, server information, toasts with timeouts, `replaces_id`, click-to-run argv through `tam-app`, `dismissOne` and `ping`. | Planned |
+| **2** | Do Not Disturb (`toggleDnd`, critical-only while on, persisted) and a bounded notification history with a bar entry and panel. | Planned |
+| **3** | OSD: bounded JSON transport, `osd show` and `osd close`, level bar, replacement and timeout. | Planned |
+| **4** | Fred's desktop trial: app and Tamlinux notifications, DND, volume and brightness keys, crash-watch, both bar edges, dock restart; idle cost with nothing showing. | Planned |
 
 ## How a milestone is done
 

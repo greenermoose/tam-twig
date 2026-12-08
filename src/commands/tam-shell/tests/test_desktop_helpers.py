@@ -676,6 +676,9 @@ elif name == 'tam-app':
             (('tamlinux-shell', 'togglePanelAt', 'right', '1'), ['shell', 'togglePanelAt', 'right', '1']),
             (('tamlinux-shell', 'call', 'tamlinux.network', 'showQr'), ['shell', 'call', 'tamlinux.network', 'showQr']),
             (('tamlinux-shell', 'refreshIndicators'), ['shell', 'refreshIndicators']),
+            (('tamlinux.clock', 'refresh'), ['shell', 'refreshIndicators']),
+            (('fred.weather', 'refresh'), ['shell', 'call', 'fred.weather', 'refresh']),
+            (('fred.agents', 'next'), ['shell', 'call', 'fred.agents', 'next']),
         ):
             with self.subTest(args=args):
                 dock_log.unlink(missing_ok=True)
@@ -687,20 +690,42 @@ elif name == 'tam-app':
                 self.assertEqual(dock_calls(), [expected])
                 self.assertFalse(self.calls('qs'))
 
-        # Unsupported targets never reach another process.
+        # Services tam-dock lacks never reach another process and are named,
+        # even in quiet mode, where only the exit status changes.
         dock_log.unlink(missing_ok=True)
-        for args in (
-            ('notifications', 'dismissOne'),
-            ('osd', 'close'),
-            ('theme', 'reload'),
-            ('tamlinux-shell', 'compositorRefresh'),
+        for args, words in (
+            (('notifications', 'dismissOne'), 'notifications dismissOne yet (planned: tam-twig plans/P07'),
+            (('osd', 'close'), 'osd close yet (planned: tam-twig plans/P07'),
+            (('theme', 'reload'), 'theme reload yet (planned: tam-twig ROADMAP 0.8.2)'),
+            (('imagepicker', 'open'), 'imagepicker open yet'),
+            (('media', 'sourceSwitch'), 'media sourceSwitch yet'),
+            (('background', 'set'), 'background set yet'),
+            (('tamlinux-shell', 'compositorRefresh'), 'unknown call: tamlinux-shell compositorRefresh'),
+            (('tamlinux.clock', 'reset'), 'unknown call: tamlinux.clock reset'),
+            (('fred.weather', 'refresh', 'extra'), 'unknown call: fred.weather refresh extra'),
         ):
-            res = self.run_command('tam-shell', *args,
-                                   TAMLINUX_DOCK=str(fake_dock),
-                                   TEST_DOCK_LOG=str(dock_log))
-            self.assertNotEqual(res.returncode, 0)
+            with self.subTest(args=args):
+                res = self.run_command('tam-shell', *args,
+                                       TAMLINUX_DOCK=str(fake_dock),
+                                       TEST_DOCK_LOG=str(dock_log))
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(words, res.stderr)
+                quiet = self.run_command('tam-shell', '-q', *args,
+                                         TAMLINUX_DOCK=str(fake_dock),
+                                         TEST_DOCK_LOG=str(dock_log))
+                self.assertEqual((quiet.returncode, quiet.stdout), (0, ''))
+                self.assertIn(words, quiet.stderr)
         self.assertEqual(dock_calls(), [])
         self.assertFalse(self.calls('qs'))
+
+        # A call the running dock answers "unknown" to is reported, not echoed.
+        for flags in ((), ('-q',)):
+            res = self.run_command('tam-shell', *flags, 'fred.workspaces', 'resetIdle',
+                                   TAMLINUX_DOCK=str(fake_dock),
+                                   TEST_DOCK_OUTPUT='unknown')
+            self.assertEqual(res.returncode, 1 if not flags else 0)
+            self.assertEqual(res.stdout, '')
+            self.assertIn('tam-dock cannot serve: shell call fred.workspaces resetIdle', res.stderr)
 
         res_fail = self.run_command('tam-shell', 'menu', 'ping',
                                     TAMLINUX_DOCK=str(fake_dock), TEST_DOCK_STATUS='1')
