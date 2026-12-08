@@ -2,8 +2,10 @@
 #include "bar-widgets.h"
 
 #include <glib.h>
+#include <stdlib.h>
 #include <string.h>
 #include <tam.h>
+#include <unistd.h>
 
 enum { TAG_COUNT = 9, TAG_MASK = (1 << TAG_COUNT) - 1,
 	MAX_TAG_ROWS = 64, RESULT_LIMIT = 16384, DESKTOP_LIMIT = 65536,
@@ -439,6 +441,14 @@ static void action_done(tam_exec_result_t *res, void *data)
 	bar_widgets_update();
 }
 
+/* Run the compositor's own binary when the session names it (TAM_PANE_BIN),
+ * so desktop messages match the running tam-pane; otherwise search PATH. */
+static const char *pane_bin(void)
+{
+	const char *pane = getenv("TAM_PANE_BIN");
+	return pane && *pane == '/' && access(pane, X_OK) == 0 ? pane : "tam-pane";
+}
+
 static tam_exec_proc_t *start_job(const char *const *argv, int timeout,
 	tam_exec_done_fn done, void *data)
 {
@@ -452,7 +462,7 @@ static bool advance(void *unused)
 	tam_loop_iterate(loop, 0);
 	if (tags_refresh && !tags_job && !dispatch_job) {
 		tags_refresh = false;
-		const char *argv[] = { "tam-pane", "msg", legacy_tags ? "tags" : "desktop", NULL };
+		const char *argv[] = { pane_bin(), "msg", legacy_tags ? "tags" : "desktop", NULL };
 		tam_exec_opts_t opts = { .timeout_ms = PROBE_TIMEOUT, .max_output = DESKTOP_LIMIT };
 		tags_job = tam_exec_start(loop, argv, &opts, tags_done, NULL);
 		if (!tags_job) {
@@ -667,7 +677,7 @@ static void workspace_clicked(atom_widget *button, void *data)
 	    !valid_output(view->output) || dispatch_job)
 		return;
 	if (button == view->mode_button && output && desktop->mode != '-') {
-		const char *argv[] = { "tam-pane", "msg", "desktop", "cycle", NULL };
+		const char *argv[] = { pane_bin(), "msg", "desktop", "cycle", NULL };
 		dispatch_job = start_job(argv, PROBE_TIMEOUT, dispatch_done, NULL);
 		schedule();
 		return;
@@ -677,8 +687,8 @@ static void workspace_clicked(atom_widget *button, void *data)
 		if (button != view->buttons[i])
 			continue;
 		char number[] = { (char)('1' + i), 0 };
-		const char *native[] = { "tam-pane", "msg", "desktop", "select", number, view->output, NULL };
-		const char *legacy[] = { "tam-pane", "msg", "dispatch", "tag", "view", number, view->output, NULL };
+		const char *native[] = { pane_bin(), "msg", "desktop", "select", number, view->output, NULL };
+		const char *legacy[] = { pane_bin(), "msg", "dispatch", "tag", "view", number, view->output, NULL };
 		dispatch_job = start_job(output ? native : legacy, PROBE_TIMEOUT, dispatch_done, NULL);
 		schedule();
 		return;

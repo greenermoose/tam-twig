@@ -272,3 +272,14 @@ char *dock_tam_helper(const char *command)
 	free(local);
 	return tam_which(command);
 }
+
+char *dock_tam_pane(void)
+{
+	/* The session exports the compositor it started; run that same binary
+	 * so `tam-pane msg` always matches the running compositor, even when
+	 * a ~/.local/bin development build overrides the installed stage. */
+	const char *pane = getenv("TAM_PANE_BIN");
+	if (pane && *pane == '/' && access(pane, X_OK) == 0)
+		return strdup(pane);
+	return dock_tam_helper("tam-pane");
+}

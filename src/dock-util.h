@@ -64,5 +64,7 @@ char *dock_share_dir(const char *rel_path);
 char *dock_share_file(const char *rel_path);
 char *dock_plugin_helper(const char *plugin_id, const char *rel_path);
 char *dock_tam_helper(const char *command);
+/* The tam-pane binary matching the running compositor (TAM_PANE_BIN first). */
+char *dock_tam_pane(void);
 
 #endif

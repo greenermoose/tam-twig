@@ -181,7 +181,7 @@ static void briefs_done(tam_exec_result_t *result, void *data)
 
 static char *keyboard_pane_bin(void)
 {
-	return dock_tam_helper("tam-pane");
+	return dock_tam_pane();
 }
 
 static void read_layout(void)

@@ -1,8 +1,17 @@
 WHATNOW
 
-Updated: 2026-12-06, with W55
+Updated: 2026-12-07, with W62
 
 STATE
+
+  W62 (0.4.13) runs every `tam-pane msg` call with the compositor's own
+  binary: `dock_tam_pane()` in dock-util.c (keyboard widget and board,
+  display, monitor) and `pane_bin()` in bar-widgets.c take TAM_PANE_BIN
+  (exported by tam-stem 0.2.10's session) before the helper search, so
+  a ~/.local/bin development compositor no longer talks to the stage's
+  older client. Takes effect at the next login with both installed.
+  make test currently stops at clock-widget-headless (fetch-events.py
+  writes no events.json); this predates W62, see its FAILED section.
 
   W55 adds `dock_share_file()` in dock-util.c so version-widget.c resolves
   installed `version-notes.txt` from `<exe_prefix>/share/tamlinux` and

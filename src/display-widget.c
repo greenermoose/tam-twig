@@ -357,7 +357,7 @@ static bool start_pane(enum job_kind kind, const char *verb,
 	if (jobs[kind] || offline)
 		return false;
 	bump_spawn();
-	g_autofree char *pane = dock_tam_helper("tam-pane");
+	g_autofree char *pane = dock_tam_pane();
 	const char *argv[] = { pane ? pane : "tam-pane", "msg", verb, NULL };
 	tam_exec_opts_t opts = {
 		.timeout_ms = timeout_ms,

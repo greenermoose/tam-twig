@@ -219,8 +219,22 @@ static void test_indicator_states_and_tooltips(void)
 	assert(!bar_widgets_supported("fred.clock"));
 }
 
+static void test_pane_bin_follows_session(void)
+{
+	g_unsetenv("TAM_PANE_BIN");
+	assert(strcmp(pane_bin(), "tam-pane") == 0);
+	assert(g_setenv("TAM_PANE_BIN", "/bin/sh", TRUE));
+	assert(strcmp(pane_bin(), "/bin/sh") == 0);
+	assert(g_setenv("TAM_PANE_BIN", "relative/tam-pane", TRUE));
+	assert(strcmp(pane_bin(), "tam-pane") == 0);
+	assert(g_setenv("TAM_PANE_BIN", "/nonexistent/tam-pane", TRUE));
+	assert(strcmp(pane_bin(), "tam-pane") == 0);
+	g_unsetenv("TAM_PANE_BIN");
+}
+
 int main(void)
 {
+	test_pane_bin_follows_session();
 	test_parse_desktop_modes_and_rejection();
 	test_parse_tags_legacy();
 	test_indicator_settings_stock_and_user();

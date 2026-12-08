@@ -642,7 +642,7 @@ static void fetch_binds(void)
 		"HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "TAM_PANE_SOCKET", NULL
 	};
 	g_auto(GStrv) env = dock_closed_env(keys);
-	g_autofree char *pane = dock_tam_helper("tam-pane");
+	g_autofree char *pane = dock_tam_pane();
 	GPtrArray *argv = g_ptr_array_new();
 	for (size_t i = 0; env[i]; i++)
 		g_ptr_array_add(argv, env[i]);

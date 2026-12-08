@@ -1,0 +1,45 @@
+W62 SESSION PANE BINARY
+
+Date: 2026-12-07
+AI harness: agy 1.5.26
+AI model: claude-opus-5-5
+Pairs with: tam-stem W30-session-pane-binary
+
+GUIDANCE
+
+  Fred saw two tam-pane processes: the compositor from a ~/.local/bin
+  development build (0.7.15) and the keyboard widget's
+  `tam-pane msg subscribe` from the installed stage (0.4.15). "Wouldn't
+  it be better if I was only running one version?" Then: "Yes, make
+  the option 2 change on dev".
+
+DONE
+
+  - Version 0.4.13.
+  - dock-util.c: dock_tam_pane() returns TAM_PANE_BIN when it is an
+    absolute executable path, else dock_tam_helper("tam-pane"). The
+    keyboard widget, keyboard board, display and monitor widgets use it.
+  - bar-widgets.c: pane_bin() does the same with a PATH fallback (its
+    unit test builds without dock-util.c). Desktop and tag messages use
+    it.
+  - tests/keyboard-widget.c covers TAM_PANE_BIN winning over
+    TAMLINUX_BIN and relative or missing values falling back;
+    tests/bar-widgets.c covers pane_bin(). Both pass, as do test-display,
+    test-monitor, test-keyboard-board and the weather, tides and keyboard
+    headless tests.
+  - Built with LIBTAM_LIB=../libtam/build/libtam.a
+    ATOM_INCLUDE=../tam-atom/include: ~/.local/include is absent here,
+    so the default ~/.local prefix finds no headers.
+
+FAILED
+
+  - make test stops at clock-widget-headless (both cases: "staged
+    fetch-events.py did not populate events.json"). A clean
+    `git archive HEAD` copy fails the same way, so it predates this
+    change. The headless tests after it were run by hand and pass.
+
+HANDOFF
+
+  - Takes effect at the next login with tam-stem 0.2.10 (exports
+    TAM_PANE_BIN) and this build installed.
+  - Find out why clock-widget-headless no longer gets events.json.

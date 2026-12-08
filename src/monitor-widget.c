@@ -482,7 +482,7 @@ static void set_brightness(const char *mon_name, int pct)
 
 static GPtrArray *build_dpms_argv(const char *mon_name, bool on)
 {
-	g_autofree char *pane = dock_tam_helper("tam-pane");
+	g_autofree char *pane = dock_tam_pane();
 	GPtrArray *argv = build_env_argv();
 	g_ptr_array_add(argv, g_strdup(pane ? pane : "tam-pane"));
 	g_ptr_array_add(argv, g_strdup("msg"));

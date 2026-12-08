@@ -18,11 +18,33 @@ static void test_pane_helper_resolution(void)
 	g_autofree char *fake_pane = g_build_filename(dir, "tam-pane", NULL);
 	assert(g_file_set_contents(fake_pane, "#!/bin/sh\nexit 0\n", -1, NULL));
 	assert(chmod(fake_pane, 0755) == 0);
+	g_autofree char *session_pane = g_build_filename(dir, "session-tam-pane", NULL);
+	assert(g_file_set_contents(session_pane, "#!/bin/sh\nexit 0\n", -1, NULL));
+	assert(chmod(session_pane, 0755) == 0);
+	g_unsetenv("TAM_PANE_BIN");
 
 	assert(g_setenv("TAMLINUX_BIN", dir, TRUE));
 	char *resolved = keyboard_pane_bin();
 	assert(resolved && strcmp(resolved, fake_pane) == 0);
 	free(resolved);
+
+	/* The session's compositor binary wins over TAMLINUX_BIN, so the
+	 * widget talks to tam-pane with the same build that is running. */
+	assert(g_setenv("TAM_PANE_BIN", session_pane, TRUE));
+	char *session = keyboard_pane_bin();
+	assert(session && strcmp(session, session_pane) == 0);
+	free(session);
+
+	/* A relative or missing TAM_PANE_BIN falls back to the helper search. */
+	assert(g_setenv("TAM_PANE_BIN", "relative/tam-pane", TRUE));
+	char *relative = keyboard_pane_bin();
+	assert(relative && strcmp(relative, fake_pane) == 0);
+	free(relative);
+	assert(g_setenv("TAM_PANE_BIN", "/nonexistent/tam-pane", TRUE));
+	char *missing = keyboard_pane_bin();
+	assert(missing && strcmp(missing, fake_pane) == 0);
+	free(missing);
+	g_unsetenv("TAM_PANE_BIN");
 
 	/* Relative TAMLINUX_BIN must be rejected rather than resolving cwd. */
 	assert(g_setenv("TAMLINUX_BIN", "relative/bin", TRUE));
@@ -31,6 +53,7 @@ static void test_pane_helper_resolution(void)
 
 	g_unsetenv("TAMLINUX_BIN");
 	unlink(fake_pane);
+	unlink(session_pane);
 	rmdir(dir);
 }
 
