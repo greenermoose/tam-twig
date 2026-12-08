@@ -1,0 +1,68 @@
+W63 SESSION FROM STEM
+
+Date: 2026-12-08
+AI harness: Claude Code 2.1.339
+AI model: claude-opus-5-5
+Pairs with: tam-stem W31-session-to-twig, tam-bud W39-session-placement
+
+GUIDANCE
+
+  agy had been looking for a make target here to run a dev tam-pane
+  session and ran out of tokens. Fred: "tam-twig is intended to provide
+  all of the graphical desktop session and dock." Then: "drop the
+  stopgap make dev. Instead, let's cleanly separate tam-stem and
+  tam-twig. Your proposed line sounds good." The line: a command moves
+  when it can do nothing useful without a running tam-pane session
+  (D303). Installed paths do not change.
+
+DONE
+
+  - Version 0.4.14.
+  - Received from tam-stem, byte for byte except where noted: the
+    session launcher and owner, tam-pane.lua, the .desktop files,
+    tam-app, the shell host, menus, fred.* plugins, capture portal,
+    protocol-shadow, virtual_input.py, the session's user units, 44
+    session commands, their tests, tests/run.lua and the Lua harness.
+  - make install runs install-dock and install-session: commands, the
+    session/shell/plugins trees, menu default, bin wrappers, units with
+    @PREFIX@ substituted, and the capture portal (LIBTAM_PREFIX,
+    ATOM_PREFIX). make uninstall stages install-session under build/
+    and removes exactly the files it lists. make test runs
+    test-session (each command's check, then tests/test_*.lua).
+  - tests/lua/commands.lua finds commands here first, then in tam-stem
+    (TAM_STEM_DIR or the sibling checkout). Command tests that call
+    tam-stem commands use it; milestone 14 takes theme assets from
+    tam-stem.
+  - dock_start.lua finds the stock layout in this checkout's data/
+    when no installed layout sits beside it.
+  - The headless clock, keyboard and agents tests and the session
+    rehearsal read this repository, not ../tam-stem. clock-widget-
+    headless passes again (W62 recorded it failing).
+  - .gitignore ignores Python caches from the moved files.
+  - Stage check: see tam-stem W31. The stage is unchanged apart from
+    share/tamlinux/README, dock_start.lua and build noise.
+
+FAILED
+
+  - tam-macro's check fails 4 tests. It fails the same way at the
+    pre-move tam-stem commit, so it stops make test at check-session.
+  - test_tam_pane_milestones_11_14 "nightlight uses native gamma"
+    fails; it failed the same way in tam-stem before the move.
+  - tam-idol idol-check reports old plan file names and roadmap
+    headings this work did not touch.
+
+HANDOFF
+
+  - make install with PREFIX=$HOME/.local now also installs the
+    session's user units into ~/.local/share/systemd/user. After a
+    daemon-reload they override the stage's units; make uninstall
+    removes them. A whole development session also needs tam-stem's
+    console.py to start tam-pane-session through PATH first, which
+    waits for Fred (tam-stem W31).
+  - Found, not fixed: tam-shell dispatches only menu, clipboard and
+    panels; osd, notifications, imagepicker, keybindings, theme,
+    nightlight, media and reminders fall through to "Function not
+    found", so tam-osd is silent and tam-crash-watch never announces a
+    crash. tam-menu-keybindings:209 names a removed
+    desktop/shell/services path.
+  - Nothing is pinned or deployed. Packaging waits for Fred's word.
