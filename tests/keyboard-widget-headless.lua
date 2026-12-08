@@ -6,7 +6,7 @@ local S = T.suite("keyboard-widget-headless")
 
 local function find_source_layouts()
     local candidates = {
-        here .. "/../../tam-stem/src/desktop/plugins/fred.keyboard/layouts",
+        here .. "/../src/desktop/plugins/fred.keyboard/layouts",
         "/usr/share/tamlinux/plugins/fred.keyboard/layouts",
         "/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.keyboard/layouts",
     }

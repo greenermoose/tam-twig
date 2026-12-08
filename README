@@ -2,6 +2,14 @@ TAM-TWIG - THE TAMLINUX GRAPHICAL SESSION
 
 Follows the tam-idol 1.5.1 standard.
 
+tam-twig provides the Tamlinux graphical session (D303): the session
+launcher and owner (src/desktop/session), tam-pane.lua, the dock and its
+start script (src/desktop/shell/host), menus, the fred.* plugin helpers,
+the capture portal, the session's systemd user units, and the commands
+that need a running tam-pane session (src/commands). tam-stem keeps the
+workstation commands, themes and the text-console entry, tam-desktop.
+Both install into one prefix.
+
 tam-dock is a native Wayland dock built with tam-atom. It provides a
 live three-group layout on top or bottom layer surfaces, per-output
 workspaces, desktop indicators, a clock, weather, tides, keyboard layouts and shortcuts,
@@ -25,6 +33,21 @@ BUILD AND USE
   opens popup scrollers at the top, and
   use tam-pane 0.4.8 or later for popup keyboard focus. make install and make uninstall honor PREFIX
   (default ~/.local) and DESTDIR.
+
+  make install places the dock and the whole session: commands, session
+  files, shell host, menus, plugins, the capture portal, and the user
+  units under PREFIX/share/systemd/user with PREFIX written into them.
+  With the default PREFIX that is ~/.local/share/systemd/user, which
+  systemd reads before /usr/lib/systemd/user, so after a
+  systemctl --user daemon-reload the dock service and the other session
+  units run this working tree's build. make uninstall removes exactly
+  those files and returns the session to the installed stage. Remove the
+  development install before a packaged Test (D212).
+
+  make test runs the dock suites, then make test-session: each session
+  command's check and the Lua suites in tests/test_*.lua. Tests that
+  call workstation commands find tam-stem as a sibling checkout or
+  through TAM_STEM_DIR.
 
   In a development session, run build/tam-dock --position bottom.
   The dock reloads TAMLINUX_BAR_LAYOUT or the existing

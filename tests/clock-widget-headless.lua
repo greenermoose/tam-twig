@@ -13,7 +13,7 @@ local function read_opt(path)
 end
 
 local function stage_prefix(runtime)
-    local stem_clock = D.command({ "realpath", "../tam-stem/src/desktop/plugins/fred.clock" })
+    local plugin_src = D.command({ "realpath", "src/desktop/plugins/fred.clock" })
     local prefix = runtime .. "/prefix"
     local bin_dir = prefix .. "/bin"
     local plugin_dir = prefix .. "/share/tamlinux/plugins/fred.clock"
@@ -23,7 +23,7 @@ local function stage_prefix(runtime)
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
     for _, script in ipairs({ "fetch-events.py", "manage-event.py" }) do
-        D.checked({ "cp", stem_clock .. "/" .. script, plugin_dir .. "/" .. script })
+        D.checked({ "cp", plugin_src .. "/" .. script, plugin_dir .. "/" .. script })
         D.checked({ "chmod", "+x", plugin_dir .. "/" .. script })
     end
     local recorder = D.command({ "realpath", here .. "/clock-recorder" })

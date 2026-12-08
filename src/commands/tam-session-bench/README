@@ -1,0 +1,49 @@
+TAM-SESSION-BENCH
+
+Graphical session startup and resource benchmark tool for comparing
+Hyprland and tam-pane on Tamlinux.
+
+
+USAGE
+
+    tam-session-bench startup [--boot 0 | --boots N | --all-boots] [--json]
+    tam-session-bench now [--json]
+    tam-session-bench sample [--seconds 30 | --minutes M] [--interval 2]
+                             [--settle 0] [--label NAME] [--save] [--json]
+    tam-session-bench compare [--boots N | --all-boots]
+                              [--since ISO-TIMESTAMP] [--label NAME] [--json]
+
+
+DESCRIPTION
+
+- startup: Reconstructs per-stage graphical session startup timings
+  (UWSM env preload, compositor ready, session target, shell ready, and
+  tam-pane internal lua/init/start phases when logged) from the systemd
+  user journal.
+- now: Live resource snapshot of the active compositor, tamlinux-shell,
+  and portals (cgroup memory/peak/swap, PSS/RSS, CPU average, DRM GPU
+  VRAM/GTT deduplicated by drm-client-id, plus optional tam-meter power).
+- sample: Timed measurement window reporting delta CPU %, delta GPU GFX %,
+  context switches/s, PSS/VRAM medians, and optional APU power. Use --save
+  to record runs under ~/.local/state/tamlinux/session-bench/ for cross-
+  session comparison.
+- compare: Side-by-side comparison table across Hyprland and tam-pane from
+  journal session history and saved timed samples.
+
+Python 3 stdlib only. No root required.
+
+MATCHED COMPARISON
+
+Use the same machine, candidate, monitors, and idle workload. Alternate
+launches with tam-desktop hyprland and tam-desktop tam-pane. Record the
+UTC start time of the trial. In each desktop, collect an idle sample:
+
+    tam-session-bench sample --settle 30 --seconds 30 --label idle --save
+
+Run compare with --since set to the trial's ISO 8601 start time (including
+timezone) and --label idle. By default startup rows use the current boot.
+Use --boots if the trial crosses a reboot. Total startup runs from the
+UWSM session envelope to the shell's IPC-ready marker. Idle PSS attributes
+shared memory proportionally and is reported separately for the compositor
+and shell. The table gives the median, observed range, and sample count
+for startup timings and timed samples.

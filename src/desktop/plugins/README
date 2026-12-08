@@ -1,0 +1,23 @@
+DESKTOP WIDGET HELPERS
+
+tam-dock owns the native desktop widgets. This directory supplies the agent
+usage collectors, clock calendar helpers, keyboard layout data, and monitor
+helpers used by the dock. The fred.* names identify these resources and the
+corresponding widget settings.
+
+FROZEN OMARCHY-ERA REPOSITORIES
+
+The eight plugins were previously published as independent public repositories
+(greenermoose/*-fred-tamlinux). On 2026-10-09 their current work (the 2.0.0
+rewrites on the Tamlinux shell API) moved into Tamlinux with their full
+history. In Git:
+
+- branch fred.<name>/main          — the plugin's main history
+- branch fred.<name>/develop/2.0.0 — its development line
+- tags fred.<name>/<tag>           — its releases, namespaced to avoid
+  collisions between plugins (for example fred.clock/v1.3.3)
+
+The old repositories are frozen and then archived: their released 1.x versions
+target Omarchy, and their history, tags, releases, and branches remain there
+as the historical Omarchy suite. They are read-only reference, not active
+source.

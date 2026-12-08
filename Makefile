@@ -185,22 +185,81 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/smoke.lua build/tam-dock
 	$(LUAJIT) tests/control-routing.lua build/tam-dock
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock
+	$(MAKE) test-session
 
 .PHONY: test-legacy-rollback
 test-legacy-rollback: build/tam-dock
 	@test -n "$(LEGACY_PREFIX)" || { echo "Set LEGACY_PREFIX to a Quickshell-era payload" >&2; exit 1; }
 	$(LUAJIT) tests/rehearse.lua rollback build/tam-dock "$(LEGACY_PREFIX)"
 
-install: all
+# The graphical session (D303): session launcher and owner, shell host,
+# menus, fred.* plugin helpers, capture portal, session user units and the
+# commands that need a running tam-pane session. Installed paths match the
+# former tam-stem install, so one PREFIX holds both.
+SESSION_COMMANDS := $(patsubst %/Makefile,%,$(wildcard src/commands/*/Makefile))
+SESSION_TREES := session shell plugins
+SESSION_UNITS := $(wildcard src/desktop/systemd/user/*)
+TAR_COPY_EXCLUDES := --exclude=__pycache__ --exclude=*.pyc
+
+.PHONY: install-dock install-session check-session test-session
+install-dock: all
 	install -Dm644 data/dock-layout.json "$(DESTDIR)$(PREFIX)/share/tamlinux/shell/host/dock-layout.json"
 	install -Dm755 build/tam-dock "$(DESTDIR)$(PREFIX)/bin/tam-dock"
 	for name in $(CLIP_PROGRAMS); do \
 	  install -Dm755 build/tam-copy "$(DESTDIR)$(PREFIX)/bin/$$name" || exit; \
 	done
 
+install-session:
+	@set -e; for dir in $(SESSION_COMMANDS); do \
+	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)"; \
+	done
+	set -e; for tree in $(SESSION_TREES); do \
+	  mkdir -p "$(DESTDIR)$(PREFIX)/share/tamlinux/$$tree"; \
+	  tar --hard-dereference $(TAR_COPY_EXCLUDES) -C "src/desktop/$$tree" -cf - . \
+	    | tar --no-same-owner --same-permissions -C "$(DESTDIR)$(PREFIX)/share/tamlinux/$$tree" -xf -; \
+	done
+	install -Dm644 src/desktop/menu/default.jsonc "$(DESTDIR)$(PREFIX)/share/tamlinux/menu/default.jsonc"
+	install -Dm755 src/desktop/session/tam-pane-session "$(DESTDIR)$(PREFIX)/bin/tam-pane-session"
+	install -Dm755 src/desktop/session/tam-app "$(DESTDIR)$(PREFIX)/bin/tam-app"
+	install -Dm755 src/desktop/menu/tam-menu "$(DESTDIR)$(PREFIX)/bin/tam-menu"
+	install -Dm755 src/desktop/protocol-shadow "$(DESTDIR)$(PREFIX)/bin/tam-protocol-shadow"
+	mkdir -p "$(DESTDIR)$(PREFIX)/share/systemd/user"
+	set -e; for unit in $(SESSION_UNITS); do \
+	  target="$(DESTDIR)$(PREFIX)/share/systemd/user/$${unit##*/}"; \
+	  sed 's|@PREFIX@|$(PREFIX)|g' "$$unit" > "$$target"; \
+	  chmod 644 "$$target"; \
+	done
+	$(MAKE) -C src/desktop/capture-portal install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
+	  LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
+
+install: install-dock install-session
+
+# Removes exactly the files install-session would place, then the dock's.
+# The listing comes from a staged install in a fresh directory under build/,
+# which make clean removes.
 uninstall:
+	@set -e; mkdir -p build; stage=$$(mktemp -d "$(CURDIR)/build/uninstall.XXXXXX"); \
+	$(MAKE) -s install-session PREFIX="$(PREFIX)" DESTDIR="$$stage" >/dev/null; \
+	(cd "$$stage$(PREFIX)" && find . -type f) | while IFS= read -r file; do \
+	  rm -f "$(DESTDIR)$(PREFIX)/$${file#./}"; \
+	done; \
+	(cd "$$stage$(PREFIX)" && find . -mindepth 1 -type d | sort -r) | while IFS= read -r dir; do \
+	  rmdir "$(DESTDIR)$(PREFIX)/$${dir#./}" 2>/dev/null || true; \
+	done
 	rm -f "$(DESTDIR)$(PREFIX)/share/tamlinux/shell/host/dock-layout.json"
 	rm -f "$(DESTDIR)$(PREFIX)/bin/tam-dock" $(addprefix "$(DESTDIR)$(PREFIX)/bin/",$(CLIP_PROGRAMS))
+
+# Each session command's own check, then the session Lua suites. Tests that
+# exercise tam-stem commands find them in the sibling checkout (TAM_STEM_DIR).
+check-session:
+	@set -e; for dir in $(SESSION_COMMANDS); do \
+	  if grep -q -E '^check:|script\.mk' "$$dir/Makefile"; then \
+	    TAM_CHECK_ALL=1 $(MAKE) -s -C "$$dir" check; \
+	  fi; \
+	done
+
+test-session: check-session
+	$(LUAJIT) tests/run.lua $(wildcard tests/test_*.lua)
 
 clean:
 	rm -rf build

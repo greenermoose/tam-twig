@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+tam-pane msg dispatch freeze on >/dev/null || exit
+trap 'tam-pane msg dispatch freeze off >/dev/null 2>&1' EXIT
+
+position=$(slurp -p 2>/dev/null) || exit 0
+coordinates=${position%% *}
+pixel=$(tam-pane msg pixel "${coordinates%,*}" "${coordinates#*,}") || exit
+hex=$(sed -n 's/.*hex=\(#[0-9a-fA-F]\{6\}\)\([[:space:]].*\)\?$/\1/p' <<<"$pixel")
+[[ -n $hex ]] || exit 1
+
+printf '%s' "$hex" | tam-copy || exit
+tam-notification-send 'Color copied' "$hex"

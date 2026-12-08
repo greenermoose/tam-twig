@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# tam-monitor-internal — ported from Omarchy 4.0.4 for plan 18 R4.14.
+# Copyright (c) David Heinemeier Hansson
+#
+# Permission is hereby granted, free of charge, to any person obtaining
+# a copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to
+# the following conditions:
+#
+# The above copyright notice and this permission notice shall be
+# included in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+TOGGLE="internal-monitor-disable"
+TOGGLE_FLAG="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/toggles/hypr/$TOGGLE.lua"
+MIRROR_TOGGLE="internal-monitor-mirror"
+
+INTERNAL=$(tam-monitor-laptop)
+
+pane_internal_enabled() {
+  [[ -n $INTERNAL ]] || return 1
+  tam-pane msg monitors 2>/dev/null | awk -F'\t' -v target="$INTERNAL" '
+    $1 == "monitor" {
+      name = ""; en = 1
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "name=") == 1) name = substr($i, 6)
+        else if (index($i, "enabled=") == 1) en = substr($i, 9) + 0
+      }
+      if (name == target) { exit(en == 1 ? 0 : 1) }
+    }
+    END { exit 1 }
+  '
+}
+case "${1:-}" in
+  on)
+    [[ -n $INTERNAL ]] || { tam-notification-send -g 󰍹 "No laptop display found"; exit 1; }
+    tam-pane msg dispatch monitor enable "$INTERNAL" >/dev/null || exit 1
+    tam-notification-send -g 󰍹 "Laptop display enabled" || true
+    ;;
+  off)
+    [[ -n $INTERNAL ]] || { tam-notification-send -g 󰍹 "No laptop display found"; exit 1; }
+    if ! tam-monitor-external-active; then
+      tam-notification-send -g 󰍹 "Can't disable the only active display"
+      exit 1
+    fi
+    tam-pane msg dispatch monitor disable "$INTERNAL" >/dev/null || exit 1
+    tam-notification-send -g 󰍹 "Laptop display disabled" || true
+    ;;
+  toggle)
+    if pane_internal_enabled; then
+      exec "$0" off
+    else
+      exec "$0" on
+    fi
+    ;;
+  recover)
+    tam-monitor-external-active && exit 0
+    [[ -n $INTERNAL ]] && ! pane_internal_enabled && tam-pane msg dispatch monitor enable "$INTERNAL" >/dev/null 2>&1 || true
+    ;;
+  *)
+    echo "Usage: $(basename "$0") {on|off|toggle|recover}" >&2
+    exit 1
+    ;;
+esac
+exit 0

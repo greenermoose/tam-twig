@@ -1,0 +1,5 @@
+[Unit]
+Description=Tamlinux graphical session
+BindsTo=tam-pane-session.scope graphical-session.target
+After=tam-pane-session.scope graphical-session.target
+Wants=xdg-desktop-autostart.target

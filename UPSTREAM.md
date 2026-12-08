@@ -3,7 +3,14 @@
 This file lists every piece of code tam-idol takes from another project.
 An idea taken without its code goes in `ideas/`, not here.
 
-Nothing taken yet.
+## Session files and commands from tam-stem (D303)
+
+- **Project:** tam-stem (Tamlinux), moved here on 2026-12-08
+- **License:** GPL-3.0, as this repository
+- **What:** `src/desktop/` (session, shell host, menu, plugins, capture
+  portal, protocol-shadow, session user units) and the session commands
+  under `src/commands/`. Ported pieces keep their inline attribution and
+  license files, including `src/desktop/menu/LICENSE-omarchy`.
 
 ## How to record a piece
 

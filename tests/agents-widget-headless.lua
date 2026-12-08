@@ -6,7 +6,7 @@ local S = T.suite("agents-widget-headless")
 
 local function find_updater()
     local candidates = {
-        here .. "/../../tam-stem/src/desktop/plugins/fred.agents/bin/tam-agent-usage-update",
+        here .. "/../src/desktop/plugins/fred.agents/bin/tam-agent-usage-update",
         "/usr/share/tamlinux/plugins/fred.agents/bin/tam-agent-usage-update",
         "/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.agents/bin/tam-agent-usage-update",
     }
@@ -32,7 +32,7 @@ local function stage_prefix(runtime)
     P.write(collector_log, "")
     P.write(launch_log, "")
 
-    -- Stage the real tam-agent-usage-update helper from tam-stem.
+    -- Stage the real tam-agent-usage-update helper from this repository.
     local updater_src = find_updater()
     local updater_dst = plugin_bin .. "/tam-agent-usage-update"
     D.checked({ "cp", updater_src, updater_dst })

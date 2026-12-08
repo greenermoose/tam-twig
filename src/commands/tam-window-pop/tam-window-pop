@@ -1,0 +1,68 @@
+#!/bin/bash
+
+# tam-window-pop — toggle to pop-out a tile to stay fixed on a
+# display basis.
+#
+#   tam-window-pop [width height x y]
+#
+# Ported from Omarchy 4.0.4 (omarchy-hyprland-window-pop) for plan 18 R4.15i.
+# Unchanged.
+# Hyprland-only, copied verbatim; tam-pane will need its own (D263).
+# Copyright (c) David Heinemeier Hansson
+#
+# Permission is hereby granted, free of charge, to any person obtaining
+# a copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to
+# the following conditions:
+#
+# The above copyright notice and this permission notice shall be
+# included in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+width=${1:-1300}
+height=${2:-900}
+x=${3:-}
+y=${4:-}
+(( $# <= 4 )) && [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ ]] || exit 2
+(( ${#width} <= 5 && ${#height} <= 5 )) || exit 2
+(( 10#$width > 0 && 10#$width <= 16384 && 10#$height > 0 && 10#$height <= 16384 )) || exit 2
+if [[ -n $x || -n $y ]]; then
+  [[ $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ && ${#x} -le 7 && ${#y} -le 7 ]] || exit 2
+fi
+
+read -r wid pinned < <(tam-pane msg focused 2>/dev/null | awk -F'\t' '
+  $1 == "window" {
+    id = ""; p = 0
+    for (i = 2; i <= NF; i++) {
+      if (index($i, "id=") == 1) id = substr($i, 4)
+      else if (index($i, "pinned=") == 1) p = substr($i, 8) + 0
+    }
+    if (id != "") { print id, p; exit 0 }
+  }
+')
+[[ $wid =~ ^0x[0-9a-fA-F]+$ ]] || exit 1
+if [[ $pinned == "1" ]]; then
+  tam-pane msg dispatch pin off "$wid" >/dev/null
+  tam-pane msg dispatch float off "$wid" >/dev/null
+else
+  tam-pane msg dispatch float on "$wid" >/dev/null
+  tam-pane msg dispatch resize_exact "$width" "$height" "$wid" >/dev/null
+  if [[ -n $x && -n $y ]]; then
+    tam-pane msg dispatch move_exact "$x" "$y" "$wid" >/dev/null
+  else
+    tam-pane msg dispatch center "$wid" >/dev/null
+  fi
+  tam-pane msg dispatch pin on "$wid" >/dev/null
+  tam-pane msg dispatch raise "$wid" >/dev/null
+fi
+exit 0

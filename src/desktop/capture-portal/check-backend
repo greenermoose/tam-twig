@@ -1,0 +1,27 @@
+#!/usr/bin/env luajit
+local here = arg[0]:match("^(.*)/[^/]+$") or "."
+local S = dofile(here .. "/check-support.lua")
+local C, P, T = S.C, S.P, S.T
+local compositor, backend, client = assert(arg[1]), assert(arg[2]), assert(arg[3])
+S.run("private D-Bus backend", function(dir, env, start)
+  local bin = dir .. "/xdg-desktop-portal-tamlinux"
+  C.checked({ "cp", backend, bin })
+  local picker = dir .. "/tam-capture-portal-picker"
+  P.write(picker, "#!/usr/bin/env luajit\nprint(0)\n")
+  C.checked({ "chmod", "+x", picker })
+  local config = dir .. "/test.lua"
+  P.write(config, ('tp.on("startup", function() tp.capture{%q} end)\n'):format(bin))
+  local opts = { env = env, clear_env = true, timeout = 15 }
+  start("pipewire")
+  local pane = start(compositor, "-c", config)
+  T.ok(S.ready(function()
+    return S.is_socket(dir .. "/pipewire-0") and P.run({ "busctl", "--user", "status",
+      "org.freedesktop.impl.portal.desktop.tamlinux" }, opts).code == 0
+  end, 8, pane), "private backend did not become ready")
+  io.stdout:write(C.checked({ client }, opts))
+  local images = C.checked({ "find", dir, "-path", dir .. "/tam-portal-*/picture-*", "-type", "f", "-print" })
+  local argv = { "file" }
+  for file in images:gmatch("[^\n]+") do argv[#argv + 1] = file end
+  T.ok(#argv > 1, "backend did not produce a screenshot")
+  io.stdout:write(C.checked(argv))
+end)

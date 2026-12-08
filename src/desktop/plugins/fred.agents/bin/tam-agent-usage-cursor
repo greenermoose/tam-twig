@@ -1,0 +1,920 @@
+#!/usr/bin/python3
+# omarchy:summary=Print the Cursor usage record as JSON
+# omarchy:args=[--force] [--limits-only]
+# omarchy:hidden=true
+"""Collect Grok Build (Cursor) usage into one display-ready JSON record.
+
+Prompt and session counts come from local transcripts; live plan usage comes
+from Cursor's usage endpoints using this collector's own OAuth sign-in
+(`tam-agent-usage-cursor --login`), stored in the user's Secret Service keyring
+under service `tamlinux-cursor-usage`. It never reads or decrypts Cursor IDE's
+local login or OS keychain entry. Nothing sensitive is printed or written to
+disk: tokens exist only in the user's keyring and in-memory request headers.
+
+Sessions come from Cursor agent transcripts under
+~/.cursor/projects/*/agent-transcripts/<session>/<session>.jsonl. A subagent
+file in <session>/subagents/ is work delegated by that same chat, so it
+counts into the parent session's prompt totals, never as a session of its
+own. conversation-search.db adds older composer sessions read-only; DB rows
+that are just pointers to a transcript-derived session id are skipped so
+nothing is counted twice.
+
+Prompt = a transcript line with role "user" whose content has a text item.
+Session day = the first <timestamp> parsed from the top-level transcript
+file, else that file's mtime. Cursor writes timestamps as local wall-clock
+dates ("Friday, Sep 4, 2026, 10:19 AM (UTC-4)"), so they are used as local
+calendar days without any timezone conversion.
+"""
+
+import argparse
+import base64
+import datetime as _dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+AGENT_ID = "cursor"
+AGENT_NAME = "Grok Build"
+AUTH_HELP = "Run `tam-agent-usage-cursor --login` to sign in, or check cursor.com/dashboard."
+LOGIN_DEEP_CONTROL_URL = "https://cursor.com/loginDeepControl"
+AUTH_POLL_ENDPOINT = "https://api2.cursor.sh/auth/poll"
+OAUTH_TOKEN_ENDPOINT = "https://api2.cursor.sh/oauth/token"
+OAUTH_CLIENT_ID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
+USAGE_SUMMARY_ENDPOINT = "https://cursor.com/api/usage-summary"
+USAGE_ENDPOINT = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+KEYRING_SERVICE = "tamlinux-cursor-usage"
+KEYRING_USERNAME = "default"
+KEYRING_LABEL = "Tamlinux Grok Build Usage"
+TOKEN_REFRESH_MARGIN_SECONDS = 60
+# A panel that is opened and shut repeatedly must not re-probe the endpoint
+# each flick; the limits cache is reused inside this window much like the
+# Claude and Codex collectors reuse theirs.
+PROBE_MIN_INTERVAL_SECONDS = 15
+
+# A scan this recent is only reused to dedup concurrent collector runs (the
+# update command backgrounds one per agent while the panel refreshes on its
+# own); every periodic widget refresh lands a real rescan, however low
+# refreshIntervalSec is set. --limits-only promises only fresh limits, so it
+# may reuse a scan for up to 15 minutes; the live usage probe additionally
+# has its own reuse window in collect_limits().
+SCAN_REUSE_SECONDS = 20
+LIMITS_ONLY_REUSE_SECONDS = 900
+
+# Guard against pathological transcripts: a session jsonl larger than this is
+# skipped whole rather than parsed into memory.
+MAX_FILE_BYTES = 128 * 1024 * 1024
+
+# Pulls the wall-clock calendar date out of Cursor's printed timestamp. The
+# (UTC) suffix is display metadata about the same local time, so it is
+# dropped rather than applied.
+TIMESTAMP_RE = re.compile(r"<timestamp>(.*?)</timestamp>", re.DOTALL)
+TIMESTAMP_FORMATS = (
+    "%A, %b %d, %Y, %I:%M %p",
+    "%A, %B %d, %Y, %I:%M %p",
+    "%A, %d %b %Y, %I:%M %p",
+)
+
+
+def number(value):
+  try:
+    return int(value or 0)
+  except Exception:
+    return 0
+
+
+def local_day_from_ms(value):
+  if isinstance(value, (int, float)):
+    # conversation-search.db updated_at is milliseconds since the epoch.
+    if value > 10_000_000_000:
+      value = value / 1000
+    return datetime.fromtimestamp(value).strftime("%Y-%m-%d")
+  return datetime.now().strftime("%Y-%m-%d")
+
+
+def parse_timestamp(text):
+  if not text:
+    return None
+  match = TIMESTAMP_RE.search(text)
+  if not match:
+    return None
+  body = re.sub(r"\s*\(UTC[^)]*\)\s*", " ", match.group(1)).strip()
+  for fmt in TIMESTAMP_FORMATS:
+    try:
+      return datetime.strptime(body, fmt)
+    except Exception:
+      continue
+  return None
+
+
+def session_day(text, path):
+  """Day for a session: the first <timestamp> from its top-level file, else
+  the file mtime."""
+  dt = parse_timestamp(text)
+  if dt is not None:
+    return dt.strftime("%Y-%m-%d")
+  try:
+    return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+  except OSError:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def transcript_prompt_count(path):
+  """Count role==user lines with a text content item."""
+  count = 0
+  try:
+    with path.open(errors="replace") as handle:
+      for raw in handle:
+        try:
+          entry = json.loads(raw)
+        except Exception:
+          continue
+        if entry.get("type") == "turn_ended":
+          continue
+        if entry.get("role") != "user":
+          continue
+        content = entry.get("message", {}).get("content")
+        if not isinstance(content, list):
+          continue
+        for item in content:
+          if isinstance(item, dict) and item.get("type") == "text":
+            count += 1
+            break
+  except OSError:
+    pass
+  return count
+
+
+def file_head(path, limit=1 << 16):
+  try:
+    with path.open(errors="replace") as handle:
+      return handle.read(limit)
+  except OSError:
+    return ""
+
+
+def scan_transcripts():
+  """Aggregate Cursor agent transcripts into day buckets.
+
+  Each session dir contributes exactly one session (its directory name);
+  subagent files add their prompts to the parent. Returns:
+    (prompts_by_day, sessions_by_day) where both map day -> (int, set)."""
+  projects = Path.home() / ".cursor" / "projects"
+  prompts_by_day = {}
+  sessions_by_day = {}
+  if not projects.is_dir():
+    return prompts_by_day, sessions_by_day
+  for transcript_dir in sorted(projects.glob("*/agent-transcripts/*")):
+    if not transcript_dir.is_dir() or transcript_dir.name == "subagents":
+      continue
+    session_key = transcript_dir.name
+    top_files = sorted(transcript_dir.glob("*.jsonl"))
+    if not top_files:
+      continue
+    head_text = "".join(file_head(p) for p in top_files)
+    day = session_day(head_text, top_files[0])
+    prompts = sum(transcript_prompt_count(p) for p in top_files)
+    for path in sorted(transcript_dir.glob("subagents/*.jsonl")):
+      prompts += transcript_prompt_count(path)
+    prompts_by_day[day] = prompts_by_day.get(day, 0) + prompts
+    sessions_by_day.setdefault(day, set()).add(session_key)
+  return prompts_by_day, sessions_by_day
+
+
+def scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids):
+  """Best-effort older composer sessions from conversation-search.db.
+
+  Read-only and WAL-tolerant; any failure only skips the DB bonus and never
+  blocks or invalidates the transcript scan. DB rows whose id already names a
+  transcript session are skipped (same chat, already counted). Sessions whose
+  branches carry no usable message payload contribute their session count and
+  nothing else.
+  """
+  db = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "conversation-search.db"
+  if not db.is_file():
+    return
+  try:
+    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+  except sqlite3.Error:
+    return
+  try:
+    conn.execute("PRAGMA query_only = ON")
+    for row in conn.execute("SELECT id, branches, updated_at FROM conversations"):
+      try:
+        conversation_id, branches, updated_at = row
+        if conversation_id in all_session_ids:
+          continue
+        day = local_day_from_ms(updated_at)
+        prompts = 0
+        if isinstance(branches, str) and branches.strip():
+          try:
+            payload = json.loads(branches)
+          except Exception:
+            payload = None
+          messages = payload
+          if isinstance(payload, dict):
+            messages = (payload.get("messages") or payload.get("requests")
+                        or payload.get("branches"))
+          if isinstance(messages, list):
+            for message in messages:
+              if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+              content = message.get("content")
+              if isinstance(content, list):
+                for item in content:
+                  if isinstance(item, dict) and item.get("type") == "text":
+                    prompts += 1
+                    break
+              elif isinstance(content, str) and content.strip():
+                prompts += 1
+        prompts_by_day[day] = prompts_by_day.get(day, 0) + prompts
+        sessions_by_day.setdefault(day, set()).add(conversation_id)
+        all_session_ids.add(conversation_id)
+      except Exception:
+        continue
+  except sqlite3.Error:
+    return
+  finally:
+    try:
+      conn.close()
+    except Exception:
+      pass
+
+
+def cache_root():
+  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
+  root.mkdir(parents=True, exist_ok=True)
+  return root
+
+
+def scan_cache_paths():
+  projects = Path.home() / ".cursor" / "projects"
+  db = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "conversation-search.db"
+  digest = hashlib.sha1((str(Path.home()) + "\n" + str(projects) + "\n" + str(db)).encode("utf-8")).hexdigest()[:16]
+  root = cache_root()
+  return root / f"cursor-scan-{digest}.json", root / f"cursor-scan-{digest}.lock"
+
+
+def read_fresh_json(path, max_age_seconds):
+  if max_age_seconds <= 0 or not path.exists():
+    return None
+  try:
+    # A negative age means the mtime is in the future: the clock moved
+    # backwards since the write, so the cache's freshness cannot be trusted.
+    age = time.time() - path.stat().st_mtime
+    if 0 <= age <= max_age_seconds:
+      return json.loads(path.read_text(encoding="utf-8"))
+  except Exception:
+    return None
+  return None
+
+
+def write_json(path, payload):
+  # A temp name unique to this writer, not derived from the target: several
+  # collectors can run at once (the update command backgrounds one per agent,
+  # the panel refreshes on its own), and a shared temp path means the second
+  # replace finds the first one's file already moved away.
+  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+  tmp = Path(tmp_name)
+  try:
+    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    # mkstemp opens at 0600; nothing in the cache is sensitive, so open it
+    # up to the usual 0644.
+    tmp.chmod(0o644)
+    tmp.replace(path)
+  except BaseException:
+    tmp.unlink(missing_ok=True)
+    raise
+
+
+# The cache payload is a versioned envelope around the local-stats dict, so a
+# corrupted or foreign-shaped file is a cache miss (rescan + rewrite) instead
+# of a crash or a garbage record.
+def read_cached_stats(cache_file, max_age_seconds):
+  cached = read_fresh_json(cache_file, max_age_seconds)
+  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
+    return None
+  # today* fields only mean "today" on the day they were scanned. A cache
+  # from another local date (midnight passed, or the clock moved) is a miss,
+  # not merely old, whatever its mtime says.
+  if cached.get("scanDate") != datetime.now().strftime("%Y-%m-%d"):
+    return None
+  stats = cached.get("stats")
+  if not isinstance(stats, dict):
+    return None
+  for key in ("todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage"):
+    if key not in stats:
+      return None
+  return stats
+
+
+def write_cached_stats(cache_file, stats):
+  try:
+    write_json(cache_file, {"schemaVersion": 1, "scanDate": datetime.now().strftime("%Y-%m-%d"), "stats": stats})
+  except Exception as exc:
+    print(f"tam-agent-usage-cursor: could not write usage cache ({exc})", file=sys.stderr)
+
+
+def local_stats():
+  prompts_by_day, sessions_by_day = scan_transcripts()
+  all_session_ids = set()
+  for ids in sessions_by_day.values():
+    all_session_ids.update(ids)
+  scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids)
+
+  now = datetime.now()
+  today = now.strftime("%Y-%m-%d")
+  recent_dates = [(now - _dt.timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
+  active_dates = set(sessions_by_day.keys())
+  return {
+    "todayPrompts": prompts_by_day.get(today, 0),
+    "todaySessions": len(sessions_by_day.get(today, set())),
+    "todayTotalTokens": 0,
+    "todayTokensByModel": {},
+    "recentDays": [{"date": day, "messageCount": prompts_by_day.get(day, 0)} for day in recent_dates],
+    "totalPrompts": sum(prompts_by_day.values()),
+    "totalSessions": len(all_session_ids),
+    # Days with any recorded usage, for the all-time "N days" summary. The
+    # dates travel too: merging snapshots from several machines needs their
+    # union, which a count alone cannot give.
+    "activeDays": len(active_dates),
+    "activeDates": sorted(active_dates),
+    "modelUsage": {},
+  }
+
+
+def cached_local_stats(max_age):
+  """Local stats, with the cache as a pure optimization.
+
+  The cache must never take the collector down: any cache-layer failure
+  (unwritable cache root, lock errors, disk full) degrades to a direct scan
+  and a warning on stderr. The JSON record is the contract; the cache is not.
+  """
+  try:
+    return _cached_local_stats(max_age)
+  except Exception as exc:
+    print(f"tam-agent-usage-cursor: cache unavailable ({exc}); scanning directly", file=sys.stderr)
+    return local_stats()
+
+
+def _cached_local_stats(max_age):
+  cache_file, lock_file = scan_cache_paths()
+
+  cached = read_cached_stats(cache_file, max_age)
+  if cached is not None:
+    return cached
+
+  with lock_file.open("w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    cached = read_cached_stats(cache_file, max_age)
+    if cached is not None:
+      return cached
+    stats = local_stats()
+    write_cached_stats(cache_file, stats)
+    return stats
+
+
+# ---------------------------------------------------------------- live usage
+#
+# Live plan usage uses this collector's own sign-in (`--login`), stored in the
+# user's Secret Service keyring under service `tamlinux-cursor-usage`. We never
+# read or decrypt Cursor IDE's own encrypted tokens or keychain entries.
+
+
+def b64url_encode(raw):
+  return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def b64url_payload(token):
+  """Decode a JWT's unsigned JSON body without verifying it."""
+  try:
+    parts = str(token or "").split(".")
+    if len(parts) < 2:
+      return {}
+    segment = parts[1]
+    segment += "=" * (-len(segment) % 4)
+    payload = json.loads(base64.urlsafe_b64decode(segment))
+    return payload if isinstance(payload, dict) else {}
+  except Exception:
+    return {}
+
+
+def token_expires_at_ms(access_token):
+  exp = number(b64url_payload(access_token).get("exp")) * 1000
+  return exp if exp > 0 else 0
+
+
+def keyring_read():
+  """Read this collector's own OAuth tokens from Secret Service."""
+  tool = shutil.which("secret-tool")
+  if not tool:
+    return {}
+  try:
+    proc = subprocess.run(
+      [tool, "lookup", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
+      capture_output=True,
+      text=True,
+      timeout=5,
+    )
+  except Exception:
+    return {}
+  if proc.returncode != 0 or not proc.stdout.strip():
+    return {}
+  try:
+    data = json.loads(proc.stdout)
+    return data if isinstance(data, dict) else {}
+  except Exception:
+    return {}
+
+
+def keyring_write(payload):
+  """Store this collector's own OAuth tokens in Secret Service."""
+  tool = shutil.which("secret-tool")
+  if not tool:
+    raise RuntimeError("secret-tool not found in PATH")
+  proc = subprocess.run(
+    [tool, "store", f"--label={KEYRING_LABEL}", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
+    input=json.dumps(payload, separators=(",", ":")),
+    capture_output=True,
+    text=True,
+    timeout=5,
+  )
+  if proc.returncode != 0:
+    detail = (proc.stderr or "").strip() or f"exit status {proc.returncode}"
+    raise RuntimeError(f"secret-tool store failed: {detail}")
+
+
+def keyring_clear():
+  """Remove this collector's stored OAuth tokens from Secret Service."""
+  tool = shutil.which("secret-tool")
+  if not tool:
+    return False
+  try:
+    proc = subprocess.run(
+      [tool, "clear", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
+      capture_output=True,
+      text=True,
+      timeout=5,
+    )
+    return proc.returncode == 0
+  except Exception:
+    return False
+
+
+def refresh_access_token(refresh_token):
+  """Exchange a stored refresh token for a fresh access token."""
+  if not refresh_token:
+    return "", ""
+  body = json.dumps({
+    "grant_type": "refresh_token",
+    "client_id": OAUTH_CLIENT_ID,
+    "refresh_token": refresh_token,
+  }).encode("utf-8")
+  request = urllib.request.Request(
+    OAUTH_TOKEN_ENDPOINT,
+    method="POST",
+    data=body,
+    headers={
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+    },
+  )
+  try:
+    with urllib.request.urlopen(request, timeout=10) as response:
+      payload = json.loads(response.read().decode("utf-8", errors="replace"))
+  except Exception:
+    return "", ""
+  if not isinstance(payload, dict):
+    return "", ""
+  access = str(payload.get("access_token") or payload.get("accessToken") or "")
+  new_refresh = str(payload.get("refresh_token") or payload.get("refreshToken") or refresh_token)
+  return access, new_refresh
+
+
+def interactive_login(timeout_seconds=180):
+  """Run the PKCE loginDeepControl browser sign-in and store our own tokens."""
+  verifier = b64url_encode(secrets.token_bytes(32))
+  challenge = b64url_encode(hashlib.sha256(verifier.encode("ascii")).digest())
+  login_uuid = str(uuid.uuid4())
+  query = urllib.parse.urlencode({
+    "challenge": challenge,
+    "uuid": login_uuid,
+    "mode": "login",
+  })
+  login_url = f"{LOGIN_DEEP_CONTROL_URL}?{query}"
+  print(f"Open this URL in your browser to sign in to Grok Build (Cursor):\n  {login_url}", file=sys.stderr)
+  opener = shutil.which("xdg-open")
+  if opener:
+    try:
+      subprocess.Popen([opener, login_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+      pass
+
+  poll_query = urllib.parse.urlencode({"uuid": login_uuid, "verifier": verifier})
+  poll_url = f"{AUTH_POLL_ENDPOINT}?{poll_query}"
+  deadline = time.monotonic() + timeout_seconds
+  print("Waiting for sign-in confirmation...", file=sys.stderr)
+  while time.monotonic() < deadline:
+    request = urllib.request.Request(poll_url, headers={"Accept": "application/json"})
+    try:
+      with urllib.request.urlopen(request, timeout=10) as response:
+        payload = json.loads(response.read().decode("utf-8", errors="replace"))
+      if isinstance(payload, dict) and payload.get("accessToken"):
+        record = {
+          "accessToken": str(payload.get("accessToken") or ""),
+          "refreshToken": str(payload.get("refreshToken") or ""),
+        }
+        keyring_write(record)
+        print("Signed in and stored Grok Build usage credentials in the keyring.", file=sys.stderr)
+        return 0
+    except urllib.error.HTTPError as error:
+      if error.code not in (404, 428):
+        print(f"tam-agent-usage-cursor: auth poll failed with HTTP {error.code}", file=sys.stderr)
+        return 1
+    except Exception:
+      pass
+    time.sleep(2)
+  print("tam-agent-usage-cursor: timed out waiting for browser sign-in.", file=sys.stderr)
+  return 1
+
+
+def normalize_percent(value):
+  # Endpoints may report 0-100 percentages or 0..1 fractions; emit 0..1.
+  try:
+    n = float(value)
+  except Exception:
+    return -1
+  if n != n:
+    return -1
+  if n > 1:
+    n = n / 100.0
+  return min(max(n, 0.0), 1.0)
+
+
+def normalize_reset_at(value):
+  if value is None or str(value).strip() == "":
+    return ""
+  raw = str(value).strip()
+  try:
+    millis = float(raw)
+  except Exception:
+    return raw
+  millis = millis / 1000 if millis > 10_000_000_000 else millis
+  return datetime.fromtimestamp(millis, timezone.utc).isoformat()
+
+
+def parse_usage_payload(payload):
+  """Extract normalized limit windows and tier label from either usage endpoint."""
+  if not isinstance(payload, dict):
+    return [], ""
+  limits = []
+  tier = str(payload.get("membershipType") or "")
+  cycle_end = normalize_reset_at(payload.get("billingCycleEnd"))
+
+  # Shape A: https://cursor.com/api/usage-summary
+  individual = payload.get("individualUsage") or {}
+  plan = individual.get("plan") if isinstance(individual, dict) else None
+  if isinstance(plan, dict) and plan:
+    total_pct = normalize_percent(plan.get("totalPercentUsed"))
+    if total_pct < 0 and isinstance(plan.get("used"), (int, float)) and isinstance(plan.get("limit"), (int, float)) and plan["limit"] > 0:
+      total_pct = normalize_percent(float(plan["used"]) / float(plan["limit"]))
+    if total_pct >= 0:
+      limits.append({
+        "label": "Monthly (billing cycle)",
+        "percent": total_pct,
+        "resetsAt": cycle_end,
+      })
+    auto_pct = normalize_percent(plan.get("autoPercentUsed"))
+    if auto_pct >= 0:
+      limits.append({
+        "label": "Auto usage (billing cycle)",
+        "percent": auto_pct,
+        "resetsAt": cycle_end,
+      })
+    api_pct = normalize_percent(plan.get("apiPercentUsed"))
+    if api_pct >= 0 and (total_pct < 0 or api_pct > total_pct):
+      limits.append({
+        "label": "API usage (billing cycle)",
+        "percent": api_pct,
+        "resetsAt": cycle_end,
+      })
+
+  # Shape B: https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage
+  if not limits:
+    plan_usage = payload.get("planUsage") or {}
+    if isinstance(plan_usage, dict):
+      total_pct = normalize_percent(plan_usage.get("totalPercentUsed"))
+      if total_pct >= 0:
+        limits.append({
+          "label": "Monthly (billing cycle)",
+          "percent": total_pct,
+          "resetsAt": cycle_end,
+        })
+      auto_pct = normalize_percent(plan_usage.get("autoPercentUsed"))
+      if auto_pct >= 0:
+        limits.append({
+          "label": "Auto usage (billing cycle)",
+          "percent": auto_pct,
+          "resetsAt": cycle_end,
+        })
+      api_pct = normalize_percent(plan_usage.get("apiPercentUsed"))
+      if api_pct >= 0 and (total_pct < 0 or api_pct > total_pct):
+        limits.append({
+          "label": "API usage (billing cycle)",
+          "percent": api_pct,
+          "resetsAt": cycle_end,
+        })
+    spend = payload.get("spendLimitUsage") or {}
+    if isinstance(spend, dict) and isinstance(spend.get("percent"), (int, float)):
+      percent = normalize_percent(spend.get("percent"))
+      if percent >= 0:
+        limits.append({
+          "label": "Spend (billing cycle)",
+          "percent": percent,
+          "resetsAt": cycle_end,
+        })
+    for entry in payload.get("limits") or []:
+      if not isinstance(entry, dict):
+        continue
+      percent = normalize_percent(entry.get("percent"))
+      if percent < 0:
+        continue
+      limits.append({
+        "label": str(entry.get("label") or "Plan"),
+        "percent": percent,
+        "resetsAt": normalize_reset_at(entry.get("resetsAt")),
+      })
+
+  return limits, tier
+
+
+def probe_endpoint(url, access_token, method="GET", body=None, extra_headers=None):
+  headers = {
+    "Authorization": "Bearer " + access_token,
+    "Accept": "application/json",
+  }
+  if extra_headers:
+    headers.update(extra_headers)
+  request = urllib.request.Request(url, method=method, data=body, headers=headers)
+  try:
+    with urllib.request.urlopen(request, timeout=10) as response:
+      payload = json.loads(response.read().decode("utf-8", errors="replace"))
+  except urllib.error.HTTPError as error:
+    return {"ok": False, "status": error.code}
+  except Exception:
+    return {"ok": False, "transport": True}
+
+  limits, tier = parse_usage_payload(payload)
+  if not limits:
+    return {"ok": False, "empty": True}
+  return {"ok": True, "limits": limits, "tierLabel": tier}
+
+
+def probe_limits(access_token):
+  # Try cursor.com/api/usage-summary first, then fall back to api2.cursor.sh
+  # GetCurrentPeriodUsage (which accepts the Bearer JWT from auth/poll).
+  attempts = (
+    (USAGE_SUMMARY_ENDPOINT, "GET", None, None),
+    (USAGE_ENDPOINT, "POST", b"{}", {
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+    }),
+  )
+  last_err = {}
+  for url, method, body, extra in attempts:
+    res = probe_endpoint(url, access_token, method=method, body=body, extra_headers=extra)
+    if res["ok"]:
+      return res
+    last_err = res
+    if res.get("status") == 429:
+      break
+
+  if last_err.get("transport"):
+    return {
+      "ok": False,
+      "transport": True,
+      "helpText": "Couldn't reach Grok Build's usage endpoint. Retrying shortly. Local stats are still shown.",
+    }
+  status = last_err.get("status")
+  if status == 429:
+    help_text = "Grok Build's usage endpoint is rate limiting checks right now. Local stats are still shown."
+  elif status == 401:
+    help_text = "Stored Grok Build sign-in is no longer authorized. " + AUTH_HELP
+  elif status:
+    help_text = f"Grok Build's usage endpoint returned status {status}. Local stats are still shown."
+  else:
+    help_text = "Grok Build's usage endpoint returned no limits. Local stats are still shown."
+  return {"ok": False, "status": status, "helpText": help_text}
+
+
+# A cached percentage outlives the probe that measured it, but only until its
+# window rolls over: once a window has reset, the figure describes a period
+# that is over, and a stale 78% would misreport an allowance that is now
+# untouched. A window with no reset time, or one that will not parse, is kept
+# — an unreadable timestamp is no reason to throw away a real number.
+def usable_cached_limits(cached):
+  entries = cached.get("limits")
+  if not isinstance(entries, list):
+    return []
+  now = datetime.now(timezone.utc)
+  out = []
+  for entry in entries:
+    if not isinstance(entry, dict):
+      continue
+    raw = str(entry.get("resetsAt") or "")
+    if raw == "":
+      out.append(entry)
+      continue
+    try:
+      resets_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+      if resets_at.tzinfo is None:
+        resets_at = resets_at.replace(tzinfo=timezone.utc)
+    except Exception:
+      out.append(entry)
+      continue
+    if resets_at > now:
+      out.append(entry)
+  return out
+
+
+def cached_limits_updated_at(cached):
+  raw = str(cached.get("limitsUpdatedAt") or "")
+  if raw:
+    return raw
+  fetched_ms = number(cached.get("fetchedAtMs"))
+  if fetched_ms > 0:
+    return datetime.fromtimestamp(fetched_ms / 1000.0, timezone.utc).isoformat()
+  return ""
+
+
+def format_local_stamp(iso_str):
+  if not iso_str:
+    return ""
+  try:
+    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+      dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+  except Exception:
+    return ""
+
+
+def collect_limits(force):
+  result = {
+    "limits": [],
+    "tierLabel": "",
+    "usageStatusText": "",
+    "authHelpText": AUTH_HELP,
+    "limitsUpdatedAt": "",
+    "limitsStale": False,
+  }
+
+  probe_cache = cache_root() / "cursor-limits.json"
+  cached = read_fresh_json(probe_cache, float("inf")) or {}
+  fallback = usable_cached_limits(cached)
+  cached_updated = cached_limits_updated_at(cached)
+  cached_tier = str(cached.get("tierLabel") or "")
+
+  def with_stale(status_text, help_text, transport=False):
+    if transport:
+      result["retryAdvised"] = True
+    if fallback:
+      result["limits"] = fallback
+      result["limitsStale"] = True
+      result["limitsUpdatedAt"] = cached_updated
+      result["tierLabel"] = cached_tier
+      result["usageStatusText"] = "Last known Grok Build limits"
+      stamp = format_local_stamp(cached_updated)
+      suffix = f" Showing last known reading from {stamp}." if stamp else " Showing last known reading."
+      result["authHelpText"] = help_text + suffix
+    else:
+      result["usageStatusText"] = status_text
+      result["authHelpText"] = help_text
+    return result
+
+  creds = keyring_read()
+  access_token = str(creds.get("accessToken") or "")
+  refresh_token = str(creds.get("refreshToken") or "")
+  if not access_token and not refresh_token:
+    return with_stale("Sign in for Grok Build limits", AUTH_HELP)
+
+  # Reuse a very recent live probe unless --force was requested.
+  fetched_at = number(cached.get("fetchedAtMs")) / 1000.0
+  if fallback and not force and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS:
+    result["limits"] = fallback
+    result["limitsUpdatedAt"] = cached_updated
+    result["tierLabel"] = cached_tier
+    return result
+
+  # Proactively refresh if access token is missing or near expiry.
+  expires_ms = token_expires_at_ms(access_token)
+  now_ms = time.time() * 1000.0
+  if (not access_token or (expires_ms > 0 and expires_ms <= now_ms + TOKEN_REFRESH_MARGIN_SECONDS * 1000)) and refresh_token:
+    new_access, new_refresh = refresh_access_token(refresh_token)
+    if new_access:
+      access_token = new_access
+      refresh_token = new_refresh
+      try:
+        keyring_write({"accessToken": access_token, "refreshToken": refresh_token})
+      except Exception:
+        pass
+
+  if not access_token:
+    return with_stale("Sign-in expired", "Stored Grok Build sign-in expired. " + AUTH_HELP)
+
+  probe = probe_limits(access_token)
+  if not probe["ok"] and probe.get("status") == 401 and refresh_token:
+    new_access, new_refresh = refresh_access_token(refresh_token)
+    if new_access:
+      access_token = new_access
+      refresh_token = new_refresh
+      try:
+        keyring_write({"accessToken": access_token, "refreshToken": refresh_token})
+      except Exception:
+        pass
+      probe = probe_limits(access_token)
+
+  if probe["ok"]:
+    updated_iso = datetime.now(timezone.utc).isoformat()
+    tier = probe.get("tierLabel") or cached_tier
+    result["limits"] = probe["limits"]
+    result["limitsUpdatedAt"] = updated_iso
+    result["tierLabel"] = tier
+    write_json(probe_cache, {
+      "fetchedAtMs": round(time.time() * 1000),
+      "limitsUpdatedAt": updated_iso,
+      "tierLabel": tier,
+      "limits": probe["limits"],
+    })
+    return result
+
+  return with_stale(
+    "Grok Build limits unavailable",
+    probe["helpText"],
+    transport=bool(probe.get("transport")),
+  )
+
+
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--force", action="store_true")
+  parser.add_argument("--limits-only", action="store_true")
+  parser.add_argument("--login", action="store_true", help="Sign in to Grok Build (Cursor) via browser and store tokens in the keyring")
+  parser.add_argument("--logout", action="store_true", help="Clear stored Grok Build usage tokens from the keyring")
+  args = parser.parse_args()
+
+  if args.logout:
+    keyring_clear()
+    print("Cleared stored Grok Build usage credentials.", file=sys.stderr)
+    return
+
+  if args.login:
+    sys.exit(interactive_login())
+
+  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
+  stats = cached_local_stats(max_age)
+  limits = collect_limits(args.force)
+
+  record = {
+    "schemaVersion": 1,
+    "id": AGENT_ID,
+    "name": AGENT_NAME,
+    "updatedAt": datetime.now(timezone.utc).isoformat(),
+    "ready": True,
+    "hasLocalStats": True,
+    "tierLabel": limits.get("tierLabel") or "",
+    "usageStatusText": limits["usageStatusText"],
+    "authHelpText": limits["authHelpText"],
+    "limits": limits["limits"],
+    "limitsUpdatedAt": limits["limitsUpdatedAt"],
+    "limitsStale": limits["limitsStale"],
+    # Grok Build exposes no local token ledger (the live plan usage covers the
+    # billing cycle instead); the prompt-mode panel uses this to show prompt
+    # charts where Claude/Codex/Muse show token charts.
+    "tokensAvailable": False,
+    "hasPromptStats": True,
+    "scope": "device",
+  }
+  if limits.get("retryAdvised"):
+    record["retryAdvised"] = True
+  record.update(stats)
+  print(json.dumps(record, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+  main()

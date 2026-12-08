@@ -1,0 +1,96 @@
+#!/bin/bash
+
+# tam-toggle-nightlight — toggle the night light screen temperature
+# (Meta + CTRL + N, Trigger → Toggle → Nightlight).
+#
+#   tam-toggle-nightlight [--status]
+#
+# --status prints {"enabled":…,"temperature":…} as JSON and changes nothing.
+#
+# Ported from Omarchy 4.0.4 (omarchy-toggle-nightlight) for plan 18 0.2.3.
+#
+# Copyright (c) David Heinemeier Hansson
+#
+# Permission is hereby granted, free of charge, to any person obtaining
+# a copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to
+# the following conditions:
+#
+# The above copyright notice and this permission notice shall be
+# included in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+ON_TEMP=4000
+OFF_TEMP=6500
+IDENTITY_TEMP=6000
+
+SELF_DIR="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "$0")")"
+
+resolve_tam_cmd() {
+  local name="$1"
+  if [[ -n ${TAMLINUX_BIN:-} && ${TAMLINUX_BIN} == /* && -x "${TAMLINUX_BIN}/${name}" ]]; then
+    printf '%s\n' "${TAMLINUX_BIN}/${name}"
+    return 0
+  fi
+  if [[ -n $SELF_DIR && -x "${SELF_DIR}/${name}" ]]; then
+    printf '%s\n' "${SELF_DIR}/${name}"
+    return 0
+  fi
+  printf '%s\n' "$name"
+}
+
+TAM_PANE_CMD="$(resolve_tam_cmd tam-pane)"
+TAM_SHELL_CMD="$(resolve_tam_cmd tam-shell)"
+
+current_temp() {
+  local output
+
+  output=$("$TAM_PANE_CMD" msg gamma 2>/dev/null) || { echo "$OFF_TEMP"; return; }
+  awk -F'\t' '
+    $1 == "gamma" {
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "temperature=") == 1) {
+          print substr($i, 13)
+          exit 0
+        }
+      }
+    }
+  ' <<<"$output"
+}
+
+status_json() {
+  local temp enabled
+
+  temp=$(current_temp)
+  if [[ -n $temp ]] && (( temp < IDENTITY_TEMP )); then
+    enabled=true
+  else
+    enabled=false
+  fi
+
+  jq -cn --argjson enabled "$enabled" --arg temp "$temp" \
+    '{enabled:$enabled, temperature:(($temp | tonumber?) // null)}'
+}
+
+if [[ ${1:-} == "--status" ]]; then
+  status_json
+  exit 0
+fi
+
+CURRENT_TEMP=$(current_temp)
+if [[ -z $CURRENT_TEMP || $CURRENT_TEMP == "$OFF_TEMP" ]]; then
+  "$TAM_PANE_CMD" msg dispatch gamma "$ON_TEMP" >/dev/null 2>&1 || exit 1
+else
+  "$TAM_PANE_CMD" msg dispatch gamma reset >/dev/null 2>&1 || exit 1
+fi
+"$TAM_SHELL_CMD" -q nightlight refresh || true

@@ -1,0 +1,146 @@
+--- Evaluate the session defaults with a recording harness, never a live one.
+local H = require("harness")
+
+local ROOT = H.ROOT
+local DESKTOP = ROOT .. "/src/desktop"
+local SESSION = DESKTOP .. "/session"
+local LUAJIT = os.getenv("LUAJIT") or "luajit"
+
+local T = H.suite("test_session_defaults")
+
+local function stage_pane_session()
+  local tmp = H.tmpdir("pane-session-env")
+  local bin = tmp .. "/package/bin"
+  local session = tmp .. "/package/share/tamlinux/session"
+  local config = tmp .. "/config/tamlinux/session/tam-pane.lua"
+  H.mkdirp(bin)
+  H.mkdirp(session)
+  H.mkdirp(tmp .. "/config/tamlinux/session")
+  H.mkdirp(tmp .. "/home")
+  H.write(config, "")
+  local pane = bin .. "/tam-pane"
+  H.write(pane, "#!/bin/sh\nexit 0\n")
+  H.chmod("755", pane)
+  local theme_init = bin .. "/tam-theme-init"
+  H.write(theme_init, "#!/bin/sh\nexit 0\n")
+  H.chmod("755", theme_init)
+  H.write(session .. "/session-owner.py",
+    'import json, os\nprint(json.dumps(dict(os.environ)))\n')
+  local start = bin .. "/tam-pane-session"
+  H.write(start, H.read(SESSION .. "/tam-pane-session"))
+  H.chmod("755", start)
+  return tmp, start
+end
+
+T("editor default uses tam-launch-editor and preserves personal choices", function()
+  local tmp, start = stage_pane_session()
+  for _, c in ipairs({
+    { nil, "tam-launch-editor --inline" },
+    { "", "tam-launch-editor --inline" },
+    { "micro", "micro" },
+    { "/personal/editor --wait", "/personal/editor --wait" },
+  }) do
+    local old, expected = c[1], c[2]
+    local env = {
+      HOME = tmp .. "/home",
+      PATH = "/usr/bin:/bin",
+      XDG_CONFIG_HOME = tmp .. "/config",
+    }
+    if old ~= nil then env.EDITOR = old end
+    local r = H.run({ start }, { env = env, timeout = 10 })
+    H.eq(r.code, 0, r.err)
+    local got = H.json_decode(r.out)
+    H.eq(got.EDITOR, expected, "editor=" .. tostring(old))
+  end
+end)
+
+T("tam pane session sets desktop defaults, keeps user roots, and clears stale sockets", function()
+  local tmp, start = stage_pane_session()
+  local env = {
+    HOME = tmp .. "/home",
+    PATH = "/usr/bin:/bin",
+    XDG_CONFIG_HOME = tmp .. "/config",
+    XDG_STATE_HOME = tmp .. "/state",
+    TAMLINUX_MENU_EXTENSION = "/personal-menu",
+    WAYLAND_DISPLAY = "wayland-stale",
+    WAYLAND_SOCKET = "99",
+    DISPLAY = ":99",
+    TAM_PANE_SOCKET = "/tmp/stale-pane.sock",
+    HYPRLAND_INSTANCE_SIGNATURE = "stale-hypr",
+  }
+  local r = H.run({ start }, { env = env, timeout = 10 })
+  H.eq(r.code, 0, r.err)
+  local got = H.json_decode(r.out)
+  H.eq(got.XDG_CONFIG_HOME, tmp .. "/config")
+  H.eq(got.TAMLINUX_MENU_EXTENSION, "/personal-menu")
+  H.eq(got.TAMLINUX_SESSION, "1")
+  H.eq(got.XDG_CURRENT_DESKTOP, "tam-pane")
+  H.eq(got.XDG_SESSION_DESKTOP, "tam-pane")
+  H.eq(got.XDG_SESSION_TYPE, "wayland")
+  H.eq(got.TERMINAL, "tam-launch-terminal")
+  H.eq(got.TAMLINUX_STAY_AWAKE_FILE, tmp .. "/state/tamlinux/stay-awake")
+  H.eq(got.WAYLAND_DISPLAY, nil)
+  H.eq(got.WAYLAND_SOCKET, nil)
+  H.eq(got.DISPLAY, nil)
+  H.eq(got.TAM_PANE_SOCKET, nil)
+  H.eq(got.HYPRLAND_INSTANCE_SIGNATURE, nil)
+end)
+
+T("tam pane session defaults evaluate in sandbox contract", function()
+  local temp = H.tmpdir("pane-session")
+  local home = temp
+  local share_lua = SESSION .. "/tam-pane.lua"
+  local user_lua = home .. "/user-tam-pane.lua"
+  H.write(user_lua, "local code, err = tp.read_file(" .. string.format("%q", share_lua) .. ")\n"
+    .. "assert(code, err)\n"
+    .. "assert(load(code, " .. string.format("%q", "@" .. share_lua) .. ', "t"))()\n')
+  local harness = home .. "/harness.lua"
+  H.write(harness, [==[
+local real_open = io.open
+io = nil; os = nil; package = nil; debug = nil; dofile = nil; loadfile = nil
+local hooks = {}
+tp = {
+  home = "",
+  config_dir = "",
+  read_file = function(path)
+    local f, err = real_open(path, "rb")
+    if not f then return nil, err end
+    local data = f:read("*a"); f:close(); return data
+  end,
+  include = function(path, opt)
+    local f, err = real_open(path, "rb")
+    if not f then if opt then return false end error(err) end
+    local data = f:read("*a"); f:close()
+    assert(load(data, "@" .. path, "t"))(); return true
+  end,
+  config = function(t) print("CONFIG\t" .. tostring(t.terminal or "") .. "\t" .. tostring(t.cursor_theme or "")) end,
+  dsp = setmetatable({}, { __index = function(_, k) return function(v) return k .. ":" .. tostring(v or "") end end }),
+  clear_binds = function() end,
+  rule = function() end,
+  monitor = function() end,
+  mouse_bind = function(k, a) print("MOUSE\t" .. k .. "=" .. tostring(a)) end,
+  bind = function(k, a) print("BIND\t" .. k .. "=" .. tostring(a)) end,
+  on = function(ev, fn) hooks[ev] = fn end,
+  spawn = function(cmd) print("SPAWN\t" .. cmd) end,
+  capture = function(cmd)
+    if type(cmd) == "table" then print("CAPTURE\t" .. table.concat(cmd, " "))
+    else print("CAPTURE\t" .. tostring(cmd)) end
+  end,
+}
+local Entry, err = tp.read_file(arg[1])
+assert(Entry, err)
+assert(load(Entry, "@" .. arg[1], "t"))()
+if hooks.startup then hooks.startup() end
+]==])
+  local r = H.run({ LUAJIT, harness, user_lua }, { timeout = 10 })
+  H.eq(r.code, 0, r.err)
+  H.contains(r.out, "CONFIG\t/usr/bin/tamlinux/tam-launch-terminal --tam-last\tAdwaita")
+  H.contains(r.out, "BIND\tMeta+Return=spawn:/usr/bin/tamlinux/tam-launch-terminal --tam-last")
+  H.contains(r.out, "SPAWN\t/usr/bin/python3 -I /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.py ready")
+  H.contains(r.out, "CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux")
+  local ci = r.out:find("CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux", 1, true)
+  local si = r.out:find("SPAWN\t/usr/bin/python3 -I /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.py ready", 1, true)
+  H.not_nil(ci)
+  H.not_nil(si)
+  H.less(ci, si)
+end)

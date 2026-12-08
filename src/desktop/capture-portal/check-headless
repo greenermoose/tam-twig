@@ -1,0 +1,19 @@
+#!/usr/bin/env luajit
+local here = arg[0]:match("^(.*)/[^/]+$") or "."
+local S = dofile(here .. "/check-support.lua")
+local C, P, T = S.C, S.P, S.T
+local compositor, probe = assert(arg[1], "set TAM_PANE to the compositor binary"), assert(arg[2])
+S.run("compositor authorization", function(dir, env, start)
+  local helper = C.checked({ "realpath", here .. "/check-authorized.lua" }):gsub("\n+$", "")
+  local absolute_probe = C.checked({ "realpath", probe }):gsub("\n+$", "")
+  local config = dir .. "/test.lua"
+  P.write(config, ('tp.on("startup", function() tp.capture{"luajit", %q, %q, %q} end)\n')
+    :format(helper, absolute_probe, dir))
+  local pane = start(compositor, "-c", config)
+  local ok = S.ready(function() return S.H.isfile(dir .. "/passed") end, 5, pane)
+  if not ok and S.H.isfile(dir .. "/authorized") then io.stderr:write(P.read(dir .. "/authorized")) end
+  T.ok(ok, "authorized screen probe did not pass")
+  env.WAYLAND_DISPLAY = "wayland-0"
+  io.stdout:write(C.checked({ absolute_probe }, { env = env, clear_env = true, timeout = 5 }))
+  io.stdout:write(P.read(dir .. "/authorized"))
+end)

@@ -1,0 +1,21 @@
+TAM-DESKTOP-TEST
+
+Acceptance checks for the running Tamlinux graphical session.
+
+Run tam-desktop-test from a terminal in tam-pane. The battery exercises the
+native Start menu, tags, keybinding explorer, terminal, editor, clipboard
+and window controls. It uses a vacant staging tag and restores the preceding
+tag view, focus and plain-text primary selection. Close the Start menu
+before running. If the chosen staging tag is busy, select another with
+--workspace N. The default is tag 9.
+
+Use --dry-run to produce a plan without changing the desktop. Use --phases
+to run a subset of phases 0 through 6, --no-watch to omit notifications, and
+--output-dir to choose where to write events.jsonl and summary.md.
+
+Press Meta + Shift + Escape or run tam-desktop-test --stop from another
+terminal to stop at the next checkpoint. Ctrl + C also stops the run.
+Only processes and windows created by the battery are closed during cleanup.
+
+Check physical pointer movement, application dragging, hotplug, and sleep
+in the separate hardware acceptance trial.

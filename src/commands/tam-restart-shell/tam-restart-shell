@@ -1,0 +1,5 @@
+#!/bin/bash
+# Restart the managed native dock only when it is already running.
+if systemctl --user is-active --quiet tamlinux-dock.service; then
+  exec systemctl --user restart tamlinux-dock.service
+fi

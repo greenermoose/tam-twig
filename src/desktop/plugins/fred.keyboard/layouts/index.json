@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "description": "Registry of transcribed keyboard layouts maintained in this repository. Consulted before falling back to the OS-supplied XKB geometries. See README to contribute one.",
+  "layouts": [
+    {
+      "id": "lenovo-calliope",
+      "file": "lenovo-calliope.json",
+      "name": "Lenovo Calliope (space-saving full-size)",
+      "match": {
+        "vendor": "17ef",
+        "product": "608c",
+        "namePattern": "Calliope"
+      },
+      "source": "field-observed",
+      "contributor": "greenermoose",
+      "verified": "2026-09-19",
+      "notes": "Transcribed from the physical keycaps. Differs from pc104: Insert in the function row, ScrLk before PrtSc, Home/End on the number row, double-height Delete, an Fn key that emits nothing, and no right Super."
+    },
+    {
+      "id": "hp-15-f233wm-us",
+      "file": "hp-15-f233wm-us.json",
+      "name": "HP 15-f233wm (US)",
+      "match": {
+        "systemVendor": "HP",
+        "systemSku": "L0T33UA#ABA",
+        "bus": "0011",
+        "namePattern": "AT Translated Set 2 keyboard"
+      },
+      "source": "reference-transcribed",
+      "contributor": "greenermoose",
+      "verified": "2026-11-01",
+      "notes": "US model reference: compact function/navigation row, integrated number pad, stacked half-height arrows, no right Windows or Menu key. Physical confirmation pending."
+    }
+  ],
+  "osGeometries": {
+    "description": "XKB geometry names available from the OS at /usr/share/X11/xkb/geometry. Discovered when no library layout matches; the renderer uses the bundled stand-in file. Presence is checked at runtime, not assumed.",
+    "preferred": [
+      "pc104",
+      "pc105",
+      "pc104alt",
+      "pc101",
+      "pc102"
+    ],
+    "vendorFiles": [
+      "thinkpad",
+      "dell",
+      "hp",
+      "chicony",
+      "keytronic",
+      "microsoft",
+      "sony",
+      "steelseries",
+      "typematrix",
+      "kinesis",
+      "hhk",
+      "teck",
+      "macintosh"
+    ],
+    "regional": [
+      "jp106",
+      "kr106",
+      "abnt2"
+    ]
+  },
+  "standIn": "pc104-standin.json",
+  "fallback": "pc104"
+}

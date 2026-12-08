@@ -14,7 +14,9 @@ local function sources()
         return prefix .. "/share/tamlinux/shell", prefix .. "/bin/tam-shell", prefix .. "/bin/tam-menu",
             prefix .. "/share/tamlinux/menu/default.jsonc"
     end
-    local sibling = "../tam-stem"
+    -- The session host, tam-shell and tam-menu live in this repository (D303);
+    -- a rollback rehearsal still reads an older sibling checkout.
+    local sibling = mode == "rollback" and "../tam-stem" or "."
     if mode == "rollback" and not isfile(sibling .. "/src/desktop/shell/host/dock_start.lua")
         and not isfile(sibling .. "/src/desktop/shell/host/dock_start.py") then
         sibling = "../tamlinux"
@@ -44,7 +46,7 @@ S.test("start, switch controls and restore the session", function()
     local dock_py = isfile(host .. "/dock_start.py")
     local have_host = (dock_lua or (rollback and dock_py)) and executable(shell_bin) and executable(menu_bin)
     if rollback and (not have_host or not isfile(host .. "/session_start.py")) then T.skip("host scripts unavailable") end
-    T.ok(have_host, "tam-stem host scripts unavailable")
+    T.ok(have_host, "session host scripts unavailable")
     T.with_tempdir(function(dir)
         local env = D.env()
         local private_bin, config = dir .. "/bin", dir .. "/config/tamlinux/shell"

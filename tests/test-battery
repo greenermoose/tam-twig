@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Run watchable acceptance checks in a native Tamlinux Wayland session."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from typing import Any
+
+class EmergencyStopError(RuntimeError):
+    """The user requested that the current battery stop."""
+
+
+def runtime_state_paths() -> tuple[Path, Path]:
+    directory = Path(os.environ["XDG_RUNTIME_DIR"])
+    return directory / "tamlinux-desktop-test.lock", directory / "tamlinux-desktop-test.stop"
+
+
+def pane_rows(command: str, kind: str) -> list[dict[str, str]]:
+    return [parsed[1] for row in _tam_pane_msg(command).splitlines()
+            if (parsed := _parse_tsv_line(row)) and parsed[0] == kind]
+
+
+def using_tam_pane(env: dict[str, str] | None = None) -> bool:
+    """Return True when running in a tam-pane session."""
+    e = env if env is not None else os.environ
+    return bool(e.get("TAM_PANE_SOCKET"))
+
+
+def _parse_tsv_line(line: str) -> tuple[str, dict[str, str]] | None:
+    parts = line.split("\t")
+    if not parts or not parts[0]:
+        return None
+    fields: dict[str, str] = {}
+    for item in parts[1:]:
+        if "=" in item:
+            k, _, v = item.partition("=")
+            if k:
+                fields[k] = v
+    return parts[0], fields
+
+
+def _mask_first_tag(mask: int) -> int:
+    for tag in range(1, 10):
+        if mask & (1 << (tag - 1)):
+            return tag
+    return 1
+
+
+def _parse_pane_active_workspace(text: str) -> int:
+    for line in text.splitlines():
+        parsed = _parse_tsv_line(line)
+        if parsed and parsed[0] == "tag" and parsed[1].get("focused") == "1":
+            return _mask_first_tag(int(parsed[1].get("view", "1") or 1))
+    return 1
+
+
+def _parse_pane_windows(text: str) -> list[dict[str, Any]]:
+    windows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        parsed = _parse_tsv_line(line)
+        if not parsed or parsed[0] != "window":
+            continue
+        f = parsed[1]
+        wid = f.get("id", "")
+        tags = int(f.get("tags", "1") or 1)
+        windows.append({
+            "address": f"pane:{wid}" if wid else "",
+            "class": f.get("app_id", ""),
+            "title": f.get("title", ""),
+            "pid": int(f.get("pid", "0") or 0),
+            "focused": f.get("focused") == "1",
+            "at": [int(f.get("x", "0") or 0), int(f.get("y", "0") or 0)],
+            "size": [int(f.get("w", "0") or 0), int(f.get("h", "0") or 0)],
+            "workspace": {"id": _mask_first_tag(tags)},
+        })
+    return windows
+
+
+def _tam_pane_msg(*args: str) -> str:
+    return subprocess.check_output(["tam-pane", "msg", *args], text=True, timeout=2)
+
+
+def query_active_workspace() -> int:
+    return _parse_pane_active_workspace(_tam_pane_msg("tags"))
+
+
+def query_clients() -> list[dict[str, Any]]:
+    return _parse_pane_windows(_tam_pane_msg("windows"))
+
+
+def query_active_window() -> dict[str, Any]:
+    return next((window for window in query_clients() if window["focused"]), {})
+
+
+def run_command(*argv: str, **options):
+    return subprocess.run(argv, capture_output=True, timeout=3, check=True, **options)
+
+
+class TelemetryLogger:
+    """Manages telemetry recording to events.jsonl, journal.log, and summary.md."""
+
+    def __init__(self, output_dir: Path) -> None:
+        self.output_dir = output_dir
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.events_path = self.output_dir / "events.jsonl"
+        self.summary_path = self.output_dir / "summary.md"
+        self._events_file = self.events_path.open("a", encoding="utf-8")
+        self.assertions: list[dict[str, Any]] = []
+
+    def log_event(self, kind: str, **payload: Any) -> None:
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "kind": kind,
+            **payload,
+        }
+        line = json.dumps(record, default=str)
+        self._events_file.write(line + "\n")
+        self._events_file.flush()
+
+    def record_assertion(
+        self, phase: str, name: str, passed: bool, details: str = ""
+    ) -> None:
+        rec = {
+            "phase": phase,
+            "name": name,
+            "passed": bool(passed),
+            "details": details,
+        }
+        self.assertions.append(rec)
+        self.log_event("assertion", **rec)
+
+    def close(self) -> None:
+        self._events_file.close()
+
+    def write_summary(
+        self,
+        duration_s: float,
+        aborted_reason: str | None = None,
+        human_notes: str = "",
+    ) -> None:
+        passed_count = sum(1 for a in self.assertions if a["passed"])
+        total_count = len(self.assertions)
+        status_text = (
+            "ABORTED"
+            if aborted_reason
+            else ("PASS" if passed_count == total_count else "FAIL")
+        )
+
+        md = [
+            f"# Tamlinux Desktop Test Battery — Run Summary",
+            f"",
+            f"- **Timestamp**: {datetime.now(timezone.utc).isoformat()}",
+            f"- **Result**: **{status_text}** ({passed_count}/{total_count} assertions passed)",
+            f"- **Duration**: {duration_s:.2f} seconds",
+        ]
+        if aborted_reason:
+            md.append(f"- **Emergency Stop Triggered**: {aborted_reason}")
+        md.extend([
+            f"",
+            f"## Machine Assertions",
+            f"",
+            f"| Phase | Check | Status | Details |",
+            f"| :--- | :--- | :---: | :--- |",
+        ])
+        for a in self.assertions:
+            icon = "✅ PASS" if a["passed"] else "❌ FAIL"
+            details = a["details"].replace("\n", " ")
+            md.append(f"| {a['phase']} | {a['name']} | {icon} | {details} |")
+
+        md.extend([
+            f"",
+            f"## Human Visual Observations",
+            f"",
+            human_notes.strip() or "_No visual observations recorded yet._",
+            f"",
+        ])
+        self.summary_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+
+
+class DesktopTestRunner:
+    """Orchestrates the 6 test phases with watchable pacing and safety cleanup."""
+
+    def __init__(
+        self,
+        speed: float = 1.0,
+        staging_workspace: int = 9,
+        output_dir: Path | None = None,
+        watch: bool = True,
+        dry_run: bool = False,
+    ) -> None:
+        self.speed = max(0.1, float(speed))
+        self.staging_workspace = 9 if staging_workspace == 10 else staging_workspace
+        self.watch = bool(watch)
+        self.dry_run = bool(dry_run)
+        if output_dir is None:
+            state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+            directory = state / "tamlinux/desktop-test"
+            directory.mkdir(parents=True, exist_ok=True)
+            output_dir = Path(tempfile.mkdtemp(prefix="run-", dir=directory))
+        self.output_dir = output_dir
+        self.telemetry = TelemetryLogger(self.output_dir)
+        self.start_monotonic = time.monotonic()
+        self.aborted_reason: str | None = None
+
+        self.initial_views: dict[str, int] = {}
+        self.initial_monitor = ""
+        self.initial_window_address = ""
+        self.initial_primary: bytes | None = None
+        self.primary_changed = False
+        self.menu_opened = False
+        self.children: list[subprocess.Popen] = []
+
+    def step_pace(self) -> float:
+        """Intra-workspace step delay in seconds (~0.1s at speed 1.0)."""
+        return 0.10 / self.speed
+
+    def ws_pace(self) -> float:
+        """Workspace transition delay in seconds (~0.5s at speed 1.0)."""
+        return 0.50 / self.speed
+
+    def notify(self, message: str) -> None:
+        """Display an on-screen notification or OSD step banner."""
+        if not self.watch:
+            return
+        try:
+            subprocess.run(
+                [
+                    "notify-send",
+                    "-t",
+                    "1500",
+                    "-a",
+                    "tam-desktop-test",
+                    "Desktop Test Battery",
+                    message,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1,
+            )
+        except Exception:
+            pass
+
+    def check_abort(self) -> None:
+        if self.aborted_reason:
+            raise EmergencyStopError(self.aborted_reason)
+        _, stop_path = runtime_state_paths()
+        if stop_path.exists():
+            raise EmergencyStopError("Emergency stop requested")
+
+    def wait_for(self, read, description):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            self.check_abort()
+            result = read()
+            if result:
+                return result
+            time.sleep(min(self.step_pace(), 0.1))
+        raise RuntimeError(description)
+
+    def snapshot_initial_state(self) -> None:
+        tags = pane_rows("tags", "tag")
+        self.initial_views = {row["monitor"]: int(row["view"]) for row in tags}
+        self.initial_monitor = next(row["monitor"] for row in tags if row["focused"] == "1")
+        self.initial_window_address = query_active_window().get("address", "")
+
+    def focus_window(self, address: str, *, abortable: bool = True) -> None:
+        for _ in range(len(query_clients()) + 1):
+            if abortable:
+                self.check_abort()
+            if query_active_window().get("address") == address:
+                return
+            _tam_pane_msg("dispatch", "focus", "next")
+        raise RuntimeError(f"Could not focus window {address}")
+
+    def restore_initial_state(self) -> None:
+        errors = []
+
+        def restore(action, *args, **kwargs):
+            try:
+                action(*args, **kwargs)
+            except Exception as error:
+                errors.append(str(error))
+
+        for child in reversed(self.children):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        if self.menu_opened:
+            restore(run_command, "tam-shell", "menu", "close")
+        if self.primary_changed:
+            if self.initial_primary is None:
+                restore(run_command, "tam-copy", "--primary", "--clear")
+            else:
+                restore(run_command, "tam-copy", "--primary", input=self.initial_primary)
+        if self.initial_views and self.staging_changed:
+            def restore_views():
+                active = {row["monitor"]: int(row["view"]) for row in pane_rows("tags", "tag")}
+                for monitor, view in self.initial_views.items():
+                    if active.get(monitor) == view:
+                        continue
+                    first = _mask_first_tag(view)
+                    _tam_pane_msg("dispatch", "tag", "view", str(first), monitor)
+                    for tag in range(first + 1, 10):
+                        if view & (1 << (tag - 1)):
+                            _tam_pane_msg("dispatch", "tag", "toggle_view", str(tag), monitor)
+                restored = {row["monitor"]: int(row["view"]) for row in pane_rows("tags", "tag")}
+                if restored != self.initial_views:
+                    raise RuntimeError("Initial tag views could not be restored")
+
+            restore(restore_views)
+            restore(_tam_pane_msg, "dispatch", "monitor", "focus", self.initial_monitor)
+        if self.staging_changed and self.initial_window_address:
+            restore(self.focus_window, self.initial_window_address, abortable=False)
+        self.telemetry.record_assertion("Phase 6", "Restore desktop state", not errors,
+                                        "; ".join(errors))
+
+    def select_staging_tag(self) -> None:
+        mask = 1 << (self.staging_workspace - 1)
+        if any(int(row["occupied"]) & mask for row in pane_rows("tags", "tag")):
+            raise RuntimeError(f"Workspace {self.staging_workspace} is occupied")
+        self.staging_changed = True
+        _tam_pane_msg("dispatch", "tag", "view", str(self.staging_workspace), self.initial_monitor)
+        self.wait_for(lambda: query_active_workspace() == self.staging_workspace,
+                      "Staging workspace did not become active")
+
+    def launch(self, app_id, *argv):
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.children.append(child)
+
+        def window():
+            if child.poll() is not None:
+                raise RuntimeError(f"{argv[0]} exited with status {child.returncode}")
+            return next((w for w in query_clients()
+                         if w["pid"] == child.pid and w["class"] == app_id
+                         and w["workspace"]["id"] == self.staging_workspace), None)
+
+        return self.wait_for(window, f"{argv[0]} did not map its test window")
+
+    def run_phase_1(self) -> None:
+        status = run_command("tam-shell", "menu", "status", text=True).stdout
+        if "owner=tam-dock" not in status:
+            raise RuntimeError("The native dock did not report menu status")
+        self.menu_opened = True
+        run_command("tam-shell", "menu", "summon", "root")
+        run_command("tam-shell", "menu", "close")
+        self.menu_opened = False
+
+    def run_phase_2(self) -> None:
+        self.select_staging_tag()
+
+    def run_phase_3(self) -> None:
+        self.launch("org.tamlinux.keys", "tam-keys")
+
+    def run_phase_4(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tam-desktop-edit-") as scratch:
+            note = Path(scratch) / "check.txt"
+            note.write_text("Northern Torch desktop test\n", encoding="utf-8")
+            run_command("tam-edit", "--dump-syntax", str(note))
+            child_count = len(self.children)
+            try:
+                self.launch("tam-last", "tam-last", "-e", "tam-edit", str(note))
+            finally:
+                if len(self.children) > child_count:
+                    child = self.children[-1]
+                    if child.poll() is None:
+                        child.terminate()
+                        child.wait(timeout=2)
+
+        selection = subprocess.run(
+            ["tam-paste", "--primary", "--list-types"], capture_output=True, timeout=3,
+        )
+        if selection.returncode == 0:
+            types = selection.stdout.decode().splitlines()
+            text_types = {"text/plain", "text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "STRING"}
+            if not types or set(types) - text_types:
+                raise RuntimeError("Primary selection contains data other than plain text")
+            self.initial_primary = run_command("tam-paste", "--primary", "--no-newline").stdout
+        elif selection.returncode != 1 or selection.stderr.strip():
+            raise RuntimeError(selection.stderr.decode(errors="replace").strip()
+                               or "Could not inspect primary selection")
+        payload = b"Northern Torch desktop test"
+        self.primary_changed = True
+        run_command("tam-copy", "--primary", input=payload)
+        actual = run_command("tam-paste", "--primary", "--no-newline").stdout
+        if actual != payload:
+            raise RuntimeError("Native primary selection did not round-trip")
+
+    def run_phase_5(self) -> None:
+        windows = [self.launch("tam-last", "tam-last", "-e", "/bin/bash", "--noprofile", "--norc") for _ in range(2)]
+        for window in windows:
+            self.focus_window(window["address"])
+        for window in reversed(windows):
+            _tam_pane_msg("dispatch", "close", window["address"].removeprefix("pane:"))
+            self.wait_for(lambda: all(w["address"] != window["address"] for w in query_clients()),
+                          "The test terminal did not close")
+
+    def run(self, phases: Sequence[int] | None = None) -> bool:
+        selected = list(phases if phases is not None else range(7))
+        names = ("Read the native desktop state", "Open and close the native Start menu",
+                 "Select the staging tag", "Map the keybinding explorer",
+                 "Open the editor and round-trip native primary selection",
+                 "Focus and close two tiled test terminals", "Restore the desktop")
+        self.staging_changed = False
+        lock = None
+        stop_path = None
+        handlers = {}
+        self.start_monotonic = time.monotonic()
+
+        def stop(signum, _frame):
+            self.aborted_reason = f"Received {signal.Signals(signum).name}"
+
+        try:
+            if self.dry_run:
+                for phase in selected:
+                    self.telemetry.record_assertion(f"Phase {phase}", names[phase] + " (dry-run)", True)
+            else:
+                if not using_tam_pane() or not os.environ.get("XDG_RUNTIME_DIR"):
+                    raise RuntimeError("Run the physical battery from a tam-pane session")
+                lock_path, stop_path = runtime_state_paths()
+                lock = lock_path.open("a")
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                stop_path.unlink(missing_ok=True)
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGUSR1):
+                    handlers[sig] = signal.signal(sig, stop)
+                self.snapshot_initial_state()
+                if 2 not in selected and any(phase in selected for phase in (3, 4, 5)):
+                    self.select_staging_tag()
+                for phase in selected:
+                    self.check_abort()
+                    self.notify(f"Phase {phase}: {names[phase]}")
+                    if 1 <= phase <= 5:
+                        getattr(self, f"run_phase_{phase}")()
+                    if phase != 6:
+                        self.telemetry.record_assertion(f"Phase {phase}", names[phase], True)
+        except Exception as error:
+            self.aborted_reason = str(error)
+            print(f"tam-desktop-test: {error}", file=sys.stderr)
+        finally:
+            if handlers:
+                try:
+                    self.restore_initial_state()
+                finally:
+                    stop_path.unlink(missing_ok=True)
+                    for sig, handler in handlers.items():
+                        signal.signal(sig, handler)
+            if lock is not None:
+                lock.close()
+            self.telemetry.write_summary(time.monotonic() - self.start_monotonic, self.aborted_reason)
+            self.telemetry.close()
+        print(f"Summary: {self.telemetry.summary_path}")
+        return not self.aborted_reason and all(a["passed"] for a in self.telemetry.assertions)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Physical Desktop Test Battery for Tamlinux (tam-desktop-test)"
+    )
+    parser.add_argument(
+        "--stop",
+        action="store_true",
+        help="Emergency stop any active desktop test run immediately",
+    )
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="Speed multiplier (default: 1.0; 2.0 = twice as fast)",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=int,
+        default=9,
+        help="Isolated staging workspace for window tests (default: 9; legacy 10 means 9)",
+    )
+    parser.add_argument(
+        "--phases",
+        type=str,
+        default="all",
+        help="Comma-separated phase numbers to run (default: 'all' -> 0,1,2,3,4,5,6)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Plan and log test steps without changing the desktop",
+    )
+    parser.add_argument(
+        "--no-watch",
+        action="store_true",
+        help="Disable on-screen notification step banners",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Directory to save events.jsonl and summary.md",
+    )
+    args = parser.parse_args()
+
+    if args.stop:
+        if not os.environ.get("XDG_RUNTIME_DIR"):
+            parser.error("--stop requires XDG_RUNTIME_DIR")
+        _, stop_path = runtime_state_paths()
+        stop_path.touch()
+        print("Emergency stop requested.")
+        return 0
+
+    phases: list[int] | None = None
+    if not 1 <= args.workspace <= 10:
+        parser.error("--workspace must be a tag from 1 to 9 (legacy 10 means 9)")
+    if not math.isfinite(args.speed) or args.speed <= 0:
+        parser.error("--speed must be finite and positive")
+    if args.phases != "all":
+        try:
+            phases = [int(p) for p in args.phases.split(",")]
+        except ValueError:
+            parser.error("--phases must list phase numbers from 0 to 6")
+        if any(p not in range(7) for p in phases) or phases != sorted(set(phases)):
+            parser.error("--phases must list distinct phase numbers from 0 to 6 in order")
+
+    runner = DesktopTestRunner(
+        speed=args.speed,
+        staging_workspace=args.workspace,
+        output_dir=args.output_dir,
+        watch=not args.no_watch,
+        dry_run=args.dry_run,
+    )
+    ok = runner.run(phases=phases)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

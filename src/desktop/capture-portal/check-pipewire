@@ -1,0 +1,10 @@
+#!/usr/bin/env luajit
+local here = arg[0]:match("^(.*)/[^/]+$") or "."
+local S = dofile(here .. "/check-support.lua")
+local probe = assert(arg[1], "expected PipeWire stream probe")
+S.run("private PipeWire", function(dir, env, start)
+  local server = start("pipewire")
+  S.T.ok(S.ready(function() return S.is_socket(dir .. "/pipewire-0") end, 5, server),
+    "private PipeWire socket did not appear")
+  io.stdout:write(S.C.checked({ probe }, { env = env, clear_env = true, timeout = 8 }))
+end)

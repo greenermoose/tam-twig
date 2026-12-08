@@ -1,0 +1,612 @@
+#!/usr/bin/python3
+# tamlinux:summary=Print the Muse usage record as JSON
+# tamlinux:args=[--force] [--limits-only]
+"""Collect Muse Code usage into one display-ready JSON record.
+
+Local stats come from Muse session logs under
+$XDG_DATA_HOME/muse/sessions/*/*/*/*/session.jsonl; live subscription limits
+come from `muse usage --json`, with a fallback to recent quota-exhaustion
+events recorded in session logs when the server omits allowance data on an
+exhausted window.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+AGENT_ID = "muse"
+AGENT_NAME = "Muse"
+AUTH_HELP = "Run `muse login` to authenticate."
+
+SCAN_REUSE_SECONDS = 20
+LIMITS_ONLY_REUSE_SECONDS = 900
+PROBE_MIN_INTERVAL_SECONDS = 15
+MAX_FILE_BYTES = 128 * 1024 * 1024
+
+QUOTA_RESET_RE = re.compile(
+  r"(?:quota\s+exhausted|rate_limit_error).*?resets\s+at\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:?[0-9]{2}))",
+  re.IGNORECASE,
+)
+
+
+def number(value):
+  try:
+    return int(value or 0)
+  except Exception:
+    return 0
+
+
+def normalize_percent(value):
+  try:
+    n = float(value)
+  except Exception:
+    return -1.0
+  if n != n:
+    return -1.0
+  if n > 1.0:
+    n = n / 100.0
+  return min(max(n, 0.0), 1.0)
+
+
+def parse_iso_utc(raw):
+  text = str(raw or "").strip()
+  if not text:
+    return None
+  try:
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+      dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+  except Exception:
+    return None
+
+
+def normalize_reset_at(value):
+  if value is None or str(value).strip() == "":
+    return ""
+  if isinstance(value, (int, float)):
+    ts = float(value)
+    if ts > 10_000_000_000_000:
+      ts = ts / 1_000_000.0
+    elif ts > 10_000_000_000:
+      ts = ts / 1000.0
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+  raw = str(value).strip()
+  try:
+    ts = float(raw)
+    if ts > 10_000_000_000_000:
+      ts = ts / 1_000_000.0
+    elif ts > 10_000_000_000:
+      ts = ts / 1000.0
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+  except Exception:
+    pass
+  dt = parse_iso_utc(raw)
+  return dt.isoformat() if dt else raw
+
+
+def local_day_from_us(recorded_at, fallback_mtime):
+  if isinstance(recorded_at, (int, float)) and recorded_at > 0:
+    ts = float(recorded_at)
+    if ts > 10_000_000_000_000:
+      ts = ts / 1_000_000.0
+    elif ts > 10_000_000_000:
+      ts = ts / 1000.0
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+  return datetime.fromtimestamp(fallback_mtime).strftime("%Y-%m-%d")
+
+
+def runtime_env():
+  home = str(Path.home())
+  path_parts = [
+    os.environ.get("PATH", ""),
+    f"{home}/.local/bin",
+    f"{home}/.npm-global/bin",
+    f"{home}/.local/share/mise/shims",
+  ]
+  env = os.environ.copy()
+  env["PATH"] = os.pathsep.join(part for part in path_parts if part)
+  return env
+
+
+def muse_data_dir():
+  return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "muse"
+
+
+def cache_root():
+  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
+  root.mkdir(parents=True, exist_ok=True)
+  return root
+
+
+def scan_cache_paths():
+  sessions_dir = muse_data_dir() / "sessions"
+  digest = hashlib.sha1((str(Path.home()) + "\n" + str(sessions_dir)).encode("utf-8")).hexdigest()[:16]
+  root = cache_root()
+  return root / f"muse-scan-{digest}.json", root / f"muse-scan-{digest}.lock"
+
+
+def read_fresh_json(path, max_age_seconds):
+  if max_age_seconds <= 0 or not path.exists():
+    return None
+  try:
+    age = time.time() - path.stat().st_mtime
+    if 0 <= age <= max_age_seconds:
+      return json.loads(path.read_text(encoding="utf-8"))
+  except Exception:
+    return None
+  return None
+
+
+def write_json(path, payload):
+  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+  tmp = Path(tmp_name)
+  try:
+    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    tmp.chmod(0o644)
+    tmp.replace(path)
+  except BaseException:
+    tmp.unlink(missing_ok=True)
+    raise
+
+
+def scan_muse_sessions():
+  """Scan Muse session logs for token usage, prompt counts, and quota exhaustion."""
+  now = datetime.now()
+  today = now.strftime("%Y-%m-%d")
+  recent_dates = [(now - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
+  recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
+  today_tokens_by_model = {}
+  model_usage = {}
+  today_sessions = set()
+  total_sessions = set()
+  active_days = set()
+  today_prompts = 0
+  total_prompts = 0
+  today_total_tokens = 0
+  latest_completed_us = 0
+  latest_exhausted_us = 0
+  latest_exhausted_reset = ""
+
+  sessions_root = muse_data_dir() / "sessions"
+  if not sessions_root.is_dir():
+    return {
+      "todayPrompts": 0,
+      "todaySessions": 0,
+      "todayTotalTokens": 0,
+      "todayTokensByModel": {},
+      "recentDays": [recent[day] for day in recent_dates],
+      "totalPrompts": 0,
+      "totalSessions": 0,
+      "activeDays": 0,
+      "activeDates": [],
+      "modelUsage": {},
+      "_latestCompletedUs": 0,
+      "_latestExhaustedUs": 0,
+      "_latestExhaustedReset": "",
+    }
+
+  cutoff = time.time() - 30 * 24 * 60 * 60
+  files = []
+  for path in sessions_root.rglob("session.jsonl"):
+    try:
+      st = path.stat()
+      if st.st_mtime >= cutoff and st.st_size <= MAX_FILE_BYTES:
+        files.append((path, st.st_mtime))
+    except OSError:
+      continue
+
+  for path, mtime in sorted(files):
+    session_key = path.parent.name
+    try:
+      with path.open(errors="replace") as handle:
+        for raw in handle:
+          if (
+            "model_completed" not in raw
+            and "runtime.user_intent.accepted" not in raw
+            and "model_failure_terminal_intent" not in raw
+          ):
+            continue
+          try:
+            entry = json.loads(raw)
+          except Exception:
+            continue
+          if not isinstance(entry, dict):
+            continue
+          pt = entry.get("payload_type")
+          rec_us = number(entry.get("recorded_at"))
+          day = local_day_from_us(rec_us, mtime)
+
+          if pt == "runtime.user_intent.accepted":
+            total_prompts += 1
+            total_sessions.add(session_key)
+            active_days.add(day)
+            if day == today:
+              today_prompts += 1
+              today_sessions.add(session_key)
+            continue
+
+          if pt != "runtime.session":
+            continue
+          payload = entry.get("payload")
+          if not isinstance(payload, dict):
+            continue
+          event = payload.get("event")
+          if not isinstance(event, dict):
+            continue
+          kind = event.get("kind")
+
+          if kind == "model_completed":
+            usage = event.get("usage")
+            if not isinstance(usage, dict):
+              continue
+            cache_read = number(usage.get("cache_read_tokens") or usage.get("cached_tokens"))
+            cache_write = number(usage.get("cache_write_tokens"))
+            input_tokens = max(0, number(usage.get("input_tokens")) - cache_read - cache_write)
+            output_tokens = number(usage.get("output_tokens"))
+            total = input_tokens + output_tokens + cache_read + cache_write
+            if total <= 0:
+              continue
+            if rec_us > latest_completed_us:
+              latest_completed_us = rec_us
+            model = str(event.get("model") or "muse")
+            total_sessions.add(session_key)
+            active_days.add(day)
+            bucket = model_usage.setdefault(model, {
+              "inputTokens": 0,
+              "outputTokens": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0,
+            })
+            bucket["inputTokens"] += input_tokens
+            bucket["outputTokens"] += output_tokens
+            bucket["cacheReadInputTokens"] += cache_read
+            bucket["cacheCreationInputTokens"] += cache_write
+            if day in recent:
+              recent[day]["messageCount"] += total
+            if day == today:
+              today_sessions.add(session_key)
+              today_total_tokens += total
+              today_tokens_by_model[model] = today_tokens_by_model.get(model, 0) + total
+          elif kind == "model_failure_terminal_intent":
+            reason = str(event.get("reason") or "")
+            match = QUOTA_RESET_RE.search(reason)
+            if match and rec_us >= latest_exhausted_us:
+              latest_exhausted_us = rec_us
+              latest_exhausted_reset = normalize_reset_at(match.group(1))
+    except OSError:
+      continue
+
+  return {
+    "todayPrompts": today_prompts,
+    "todaySessions": len(today_sessions),
+    "todayTotalTokens": today_total_tokens,
+    "todayTokensByModel": today_tokens_by_model,
+    "recentDays": [recent[day] for day in recent_dates],
+    "totalPrompts": total_prompts,
+    "totalSessions": len(total_sessions),
+    "activeDays": len(active_days),
+    "activeDates": sorted(active_days),
+    "modelUsage": model_usage,
+    "_latestCompletedUs": latest_completed_us,
+    "_latestExhaustedUs": latest_exhausted_us,
+    "_latestExhaustedReset": latest_exhausted_reset,
+  }
+
+
+def read_cached_stats(cache_file, max_age_seconds):
+  cached = read_fresh_json(cache_file, max_age_seconds)
+  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
+    return None
+  if cached.get("scanDate") != datetime.now().strftime("%Y-%m-%d"):
+    return None
+  stats = cached.get("stats")
+  if not isinstance(stats, dict):
+    return None
+  required = ("todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage")
+  if not all(k in stats for k in required):
+    return None
+  return stats
+
+
+def write_cached_stats(cache_file, stats):
+  try:
+    write_json(cache_file, {"schemaVersion": 1, "scanDate": datetime.now().strftime("%Y-%m-%d"), "stats": stats})
+  except Exception as exc:
+    print(f"tam-agent-usage-muse: could not write usage cache ({exc})", file=sys.stderr)
+
+
+def cached_local_stats(max_age):
+  try:
+    cache_file, lock_file = scan_cache_paths()
+    cached = read_cached_stats(cache_file, max_age)
+    if cached is not None:
+      return cached
+    with lock_file.open("w") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX)
+      cached = read_cached_stats(cache_file, max_age)
+      if cached is not None:
+        return cached
+      stats = scan_muse_sessions()
+      write_cached_stats(cache_file, stats)
+      return stats
+  except Exception as exc:
+    print(f"tam-agent-usage-muse: cache unavailable ({exc}); scanning directly", file=sys.stderr)
+    return scan_muse_sessions()
+
+
+# ---------------------------------------------------------------- live limits
+
+
+def parse_window_entry(entry, default_label="Allowance"):
+  if not isinstance(entry, dict):
+    return None
+  raw_pct = None
+  for key in ("usedPercent", "used_percent", "percentUsed", "percent_used", "percent"):
+    if entry.get(key) is not None:
+      raw_pct = entry.get(key)
+      break
+  if raw_pct is None:
+    for key in ("remainingPercent", "remaining_percent"):
+      if entry.get(key) is not None:
+        rem = normalize_percent(entry.get(key))
+        if rem >= 0:
+          raw_pct = 1.0 - rem
+        break
+  if raw_pct is None and entry.get("used") is not None and entry.get("limit"):
+    try:
+      raw_pct = float(entry["used"]) / float(entry["limit"])
+    except Exception:
+      raw_pct = None
+  pct = normalize_percent(raw_pct)
+  if pct < 0:
+    return None
+  label = str(entry.get("label") or entry.get("title") or entry.get("name") or "").strip()
+  if not label:
+    mins = number(entry.get("windowDurationMins") or entry.get("window_duration_mins"))
+    if mins == 10080:
+      label = "Weekly (7-day)"
+    elif mins and mins % 60 == 0:
+      label = f"{mins // 60}h window"
+    elif mins:
+      label = f"{mins}m window"
+    else:
+      label = default_label
+  reset = (
+    entry.get("resetsAt")
+    or entry.get("resets_at")
+    or entry.get("resetAt")
+    or entry.get("reset_at")
+    or entry.get("windowResetsAt")
+    or entry.get("window_resets_at")
+  )
+  return {
+    "label": label,
+    "percent": pct,
+    "resetsAt": normalize_reset_at(reset),
+  }
+
+
+def parse_allowance(allowance):
+  """Normalize `muse usage --json` allowance shapes into limit windows."""
+  if not isinstance(allowance, dict):
+    return [], ""
+  tier = str(allowance.get("plan") or allowance.get("planType") or allowance.get("tier") or "")
+  limits = []
+  windows = allowance.get("windows") or allowance.get("limits")
+  if isinstance(windows, list):
+    for item in windows:
+      w = parse_window_entry(item)
+      if w:
+        limits.append(w)
+  if not limits:
+    for key, label in (("primary", "Session"), ("secondary", "Weekly"), ("session", "Session"), ("weekly", "Weekly"), ("monthly", "Monthly")):
+      sub = allowance.get(key)
+      if isinstance(sub, dict):
+        w = parse_window_entry(sub, default_label=label)
+        if w:
+          limits.append(w)
+  if not limits:
+    w = parse_window_entry(allowance, default_label="Allowance")
+    if w:
+      limits.append(w)
+  return limits, tier
+
+
+def usable_cached_limits(cached):
+  entries = cached.get("limits")
+  if not isinstance(entries, list):
+    return []
+  now = datetime.now(timezone.utc)
+  out = []
+  for entry in entries:
+    if not isinstance(entry, dict):
+      continue
+    raw = str(entry.get("resetsAt") or "")
+    if not raw:
+      out.append(entry)
+      continue
+    dt = parse_iso_utc(raw)
+    if dt is None or dt > now:
+      out.append(entry)
+  return out
+
+
+def format_local_stamp(iso_str):
+  dt = parse_iso_utc(iso_str)
+  return dt.astimezone().strftime("%Y-%m-%d %H:%M %Z") if dt else ""
+
+
+def probe_muse_usage():
+  env = runtime_env()
+  muse = shutil.which("muse", path=env.get("PATH"))
+  if not muse:
+    return {"ok": False, "retry": False, "helpText": "muse not found in PATH."}
+  try:
+    proc = subprocess.run(
+      [muse, "usage", "--json"],
+      capture_output=True,
+      text=True,
+      timeout=10,
+      env=env,
+    )
+  except subprocess.TimeoutExpired:
+    return {"ok": False, "retry": True, "helpText": "Timed out waiting for `muse usage --json`."}
+  except Exception as exc:
+    return {"ok": False, "retry": True, "helpText": f"Could not run muse: {exc}"}
+
+  out = (proc.stdout or "").strip()
+  if not out:
+    err = (proc.stderr or "").strip()
+    return {"ok": False, "retry": proc.returncode != 0, "helpText": err or AUTH_HELP}
+  try:
+    payload = json.loads(out)
+  except Exception:
+    return {"ok": False, "retry": False, "helpText": "Invalid JSON from `muse usage --json`."}
+  if not isinstance(payload, dict):
+    return {"ok": False, "retry": False, "helpText": "Unexpected response from `muse usage --json`."}
+
+  allowance = payload.get("allowance")
+  if isinstance(allowance, dict):
+    limits, tier = parse_allowance(allowance)
+    if limits:
+      return {"ok": True, "limits": limits, "tierLabel": tier}
+
+  reason = str(payload.get("reason") or "")
+  hint = str(payload.get("hint") or "")
+  return {
+    "ok": False,
+    "retry": False,
+    "reason": reason,
+    "helpText": hint or AUTH_HELP,
+  }
+
+
+def exhausted_fallback_limit(stats):
+  reset_iso = str(stats.get("_latestExhaustedReset") or "")
+  exhausted_us = number(stats.get("_latestExhaustedUs"))
+  completed_us = number(stats.get("_latestCompletedUs"))
+  if not reset_iso or exhausted_us <= 0 or exhausted_us < completed_us:
+    return None
+  reset_dt = parse_iso_utc(reset_iso)
+  if reset_dt is None or reset_dt <= datetime.now(timezone.utc):
+    return None
+  return {
+    "label": "Allowance",
+    "percent": 1.0,
+    "resetsAt": reset_dt.isoformat(),
+  }
+
+
+def collect_limits(stats, force):
+  result = {
+    "limits": [],
+    "tierLabel": "",
+    "usageStatusText": "",
+    "authHelpText": "",
+    "limitsUpdatedAt": "",
+    "limitsStale": False,
+    "retryAdvised": False,
+  }
+
+  probe_cache = cache_root() / "muse-limits.json"
+  cached = read_fresh_json(probe_cache, float("inf")) or {}
+  fallback = usable_cached_limits(cached)
+  cached_updated = str(cached.get("limitsUpdatedAt") or "")
+  cached_tier = str(cached.get("tierLabel") or "")
+
+  fetched_at = number(cached.get("fetchedAtMs")) / 1000.0
+  if fallback and not force and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS:
+    result["limits"] = fallback
+    result["limitsUpdatedAt"] = cached_updated
+    result["tierLabel"] = cached_tier
+    return result
+
+  probe = probe_muse_usage()
+  if probe["ok"]:
+    updated_iso = datetime.now(timezone.utc).isoformat()
+    tier = probe.get("tierLabel") or cached_tier
+    result["limits"] = probe["limits"]
+    result["limitsUpdatedAt"] = updated_iso
+    result["tierLabel"] = tier
+    write_json(probe_cache, {
+      "fetchedAtMs": round(time.time() * 1000),
+      "limitsUpdatedAt": updated_iso,
+      "tierLabel": tier,
+      "limits": probe["limits"],
+    })
+    return result
+
+  # When out of Muse tokens, `muse usage --json` returns allowance=null
+  # (reason="server_sent_no_usage"). Fall back to the recorded quota
+  # exhaustion event in session.jsonl if its reset time is still in the future.
+  exhausted = exhausted_fallback_limit(stats)
+  if exhausted is not None:
+    result["limits"] = [exhausted]
+    result["limitsUpdatedAt"] = datetime.now(timezone.utc).isoformat()
+    result["tierLabel"] = cached_tier
+    return result
+
+  if probe.get("retry"):
+    result["retryAdvised"] = True
+  if fallback:
+    result["limits"] = fallback
+    result["limitsStale"] = True
+    result["limitsUpdatedAt"] = cached_updated
+    result["tierLabel"] = cached_tier
+    result["usageStatusText"] = "Last known Muse limits"
+    stamp = format_local_stamp(cached_updated)
+    suffix = f" Showing last known reading from {stamp}." if stamp else ""
+    result["authHelpText"] = (probe.get("helpText") or AUTH_HELP) + suffix
+  elif probe.get("reason") != "server_sent_no_usage":
+    result["usageStatusText"] = "Muse limits unavailable"
+    result["authHelpText"] = probe.get("helpText") or AUTH_HELP
+  return result
+
+
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--force", action="store_true")
+  parser.add_argument("--limits-only", action="store_true")
+  args = parser.parse_args()
+
+  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
+  stats = cached_local_stats(max_age)
+  limits = collect_limits(stats, args.force)
+
+  public_stats = {k: v for k, v in stats.items() if not k.startswith("_")}
+  record = {
+    "schemaVersion": 1,
+    "id": AGENT_ID,
+    "name": AGENT_NAME,
+    "updatedAt": datetime.now(timezone.utc).isoformat(),
+    "ready": True,
+    "hasLocalStats": True,
+    "tokensAvailable": True,
+    "hasPromptStats": True,
+    "tierLabel": limits.get("tierLabel") or "",
+    "usageStatusText": limits["usageStatusText"],
+    "authHelpText": limits["authHelpText"],
+    "limits": limits["limits"],
+    "limitsUpdatedAt": limits["limitsUpdatedAt"],
+    "limitsStale": limits["limitsStale"],
+  }
+  if limits.get("retryAdvised"):
+    record["retryAdvised"] = True
+  record.update(public_stats)
+  print(json.dumps(record, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+  main()

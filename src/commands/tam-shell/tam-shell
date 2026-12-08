@@ -1,0 +1,129 @@
+#!/bin/bash
+
+# tam-shell — send an IPC call to the running Tamlinux dock.
+#
+#   tam-shell [-q] <target> <method> [args...]
+#   tam-shell notifications dismissOne
+#
+# -q: quiet best-effort mode; succeed even when the host, target, or method
+# is missing.
+#
+# Derived from Omarchy 4.0.4 (historical source attribution).
+# Implementation and integration are maintained by Tamlinux.
+#
+# Copyright (c) David Heinemeier Hansson
+#
+# Permission is hereby granted, free of charge, to any person obtaining
+# a copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to
+# the following conditions:
+#
+# The above copyright notice and this permission notice shall be
+# included in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+QUIET=0
+if [[ ${1:-} == "-q" ]]; then
+  QUIET=1
+  shift
+fi
+
+fail() {
+  (( QUIET )) && exit 0
+  echo "$1" >&2
+  exit 1
+}
+
+if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
+  echo "Usage: tam-shell [-q] <target> <method> [args...]"
+  exit 0
+fi
+(( $# >= 2 )) || fail "Usage: tam-shell [-q] <target> <method> [args...]"
+
+# Recover WAYLAND_DISPLAY for callers outside the session (ssh, TTY) before
+# dispatching to tam-dock.
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+  socket=$(ls -t "${XDG_RUNTIME_DIR:-/run/user/$UID}"/wayland-[0-9]* 2>/dev/null | grep -v '\.lock$' | head -n1)
+  [[ -n $socket ]] && export WAYLAND_DISPLAY=${socket##*/}
+fi
+
+call_dock() {
+  local dock_bin=${TAMLINUX_DOCK:-tam-dock}
+  if [[ $dock_bin == */* ]]; then
+    [[ -x $dock_bin ]] || fail "Tamlinux dock not found: $dock_bin"
+  else
+    command -v "$dock_bin" >/dev/null 2>&1 || fail "Tamlinux dock not found: $dock_bin"
+  fi
+  local output="" dock_status=0
+  output=$(timeout --kill-after=1s "${TAMLINUX_SHELL_IPC_TIMEOUT:-2s}" "$dock_bin" "$@" 2>/dev/null)
+  dock_status=$?
+  if (( dock_status == 124 || dock_status == 137 )); then
+    fail "Tamlinux dock is not responding"
+  elif (( dock_status != 0 )); then
+    fail "Tamlinux dock is not running"
+  fi
+  if (( !QUIET )) && [[ -n $output ]]; then
+    echo "$output"
+  fi
+  exit 0
+}
+
+case "$1" in
+  menu)
+    case "$2" in
+      toggle | summon)
+        call_dock menu "$2" "${3:-root}"
+        ;;
+      open)
+        (( $# >= 3 )) || fail "Too few arguments provided"
+        call_dock menu open "$3"
+        ;;
+      close | refresh | ping | status)
+        call_dock menu "$2"
+        ;;
+      *)
+        fail "Function not found."
+        ;;
+    esac
+    ;;
+  clipboard)
+    case "$2" in
+      toggle | summon | hide | clear | status)
+        call_dock clipboard "$2"
+        ;;
+      *)
+        fail "Function not found."
+        ;;
+    esac
+    ;;
+  tamlinux.panels)
+    case "$2" in
+      summon | hide | toggle)
+        (( $# >= 3 )) || fail "Too few arguments provided"
+        call_dock shell "$2" "$3"
+        ;;
+      *)
+        fail "Function not found."
+        ;;
+    esac
+    ;;
+  tamlinux-shell)
+    case "$2" in
+      toggle | summon | hide | call | togglePanelAt | toggleBar | setBar | setBarPosition | toggleBarTransparency | refreshIndicators)
+        call_dock shell "${@:2}"
+        ;;
+    esac
+    ;;
+esac
+
+fail "Function not found."

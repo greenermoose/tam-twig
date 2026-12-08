@@ -1,0 +1,59 @@
+PACKAGED DESKTOP HELPERS
+
+tam-shell sends bounded menu, bar and panel IPC calls to the running
+tam-dock. Use -q for best-effort calls. TAMLINUX_DOCK selects an executable
+for development trials and TAMLINUX_SHELL_IPC_TIMEOUT overrides the
+two-second IPC deadline.
+
+The command package also delivers this direct desktop dependency chain:
+
+  Command: tam-shell
+  Behavior: IPC to an already running shell; does not launch it
+  Dependencies: tam-dock, coreutils, grep
+
+  Command: tam-menu-select
+  Behavior: Show options and return the chosen label
+  Dependencies: tam-shell, Perl (Encode/JSON::PP), coreutils
+
+  Command: tam-menu-timezone
+  Behavior: Select and apply a system timezone, then confirm
+  Dependencies: tam-menu-select, tam-notification-send, systemd timedated and
+  host polkit
+
+  Command: tam-agent
+  Behavior: Read the default agent or launch/pick it
+  Dependencies: tam-menu, tam-cmd-present, tam-launch-tui, selected agent
+
+  Command: tam-default-agent
+  Behavior: Read/select a retained default, installing through Mise when
+  needed
+  Dependencies: tam-agent, tam-cmd-present, presentation terminal, coreutils,
+  grep, Mise
+
+  Command: tam-audio-input-set-default
+  Behavior: Select a microphone default and move existing capture streams
+  Dependencies: wpctl, pactl, awk; independent sound servers
+
+  Command: tam-cmd-present
+  Behavior: Test command availability on PATH
+  Dependencies: Bash
+
+  Command: tam-launch-tui
+  Behavior: Launch discrete command arguments in a terminal
+  Dependencies: coreutils, util-linux, tam-app, xdg-terminal-exec,
+  selected terminal
+
+The agent launcher uses
+the user's ${XDG_CONFIG_HOME:-$HOME/.config}/tamlinux/defaults/agent; it picks
+no agent automatically. Agent-specific software and optional launch adapters
+must be declared when those choices are enabled. The default-agent setter is
+now owned and packaged. OpenClaw and Hermes support were retired on
+2026-10-12; existing selections are preserved on disk but cannot launch
+through tam-agent.
+
+Each command has a Makefile check/install interface and an MIT license. Run
+make check here for installed-command integration checks across the chain.
+Python 3 and Perl are needed for those checks. Tests record IPC, terminal and
+timedated boundaries; they do not launch agents, open windows, change the
+system timezone or establish clean-host desktop acceptance. Every component
+supports make install PREFIX=/path/to/package and DESTDIR staging.

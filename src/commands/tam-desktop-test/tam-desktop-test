@@ -1,0 +1,41 @@
+#!/usr/bin/env luajit
+local ffi = require("ffi")
+
+ffi.cdef[[
+char *realpath(const char *path, char *resolved_path);
+int execv(const char *path, char *const argv[]);
+]]
+
+local function readable(path)
+    local file = io.open(path, "r")
+    if not file then return false end
+    file:close()
+    return true
+end
+
+local resolved = ffi.new("char[4096]")
+local directory
+if ffi.C.realpath(arg[0], resolved) ~= nil then
+    directory = ffi.string(resolved):match("^(.*)/[^/]+$")
+end
+
+local override = os.getenv("TAMLINUX_DESKTOP_TEST")
+local data = os.getenv("XDG_DATA_HOME") or ((os.getenv("HOME") or "") .. "/.local/share")
+local candidates = {
+    override or "",
+    directory and directory .. "/../../../tests/test-battery" or "",
+    directory and directory .. "/../share/tamlinux/desktop/test-battery" or "",
+    data .. "/tamlinux/desktop/test-battery",
+}
+for _, battery in ipairs(candidates) do
+    if readable(battery) then
+        local argv = ffi.new("char *[?]", #arg + 2)
+        argv[0] = ffi.cast("char *", battery)
+        for i = 1, #arg do argv[i] = ffi.cast("char *", arg[i]) end
+        ffi.C.execv(battery, argv)
+        io.stderr:write("tam-desktop-test: could not start ", battery, "\n")
+        os.exit(1)
+    end
+end
+io.stderr:write("tam-desktop-test: could not find the desktop test battery\n")
+os.exit(1)

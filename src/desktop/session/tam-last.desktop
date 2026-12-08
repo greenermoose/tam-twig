@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tamlinux Terminal
+Exec=/usr/bin/tamlinux/tam-last
+TryExec=/usr/bin/tamlinux/tam-last
+Terminal=false
+Categories=System;TerminalEmulator;
+X-TerminalArgExec=-e

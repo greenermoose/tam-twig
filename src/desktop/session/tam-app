@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start a graphical app in a scope bound to the Tamlinux graphical session.
+set -eu
+[ "${1:-}" != -- ] || shift
+if [ "$#" -eq 0 ]; then
+  echo 'Usage: tam-app -- COMMAND [ARG...]' >&2
+  exit 2
+fi
+if [ -z "${TAM_PANE_SOCKET:-}" ]; then
+  exec "$@"
+fi
+exec /usr/bin/systemd-run --user --scope --quiet --collect --slice=app.slice \
+  --property=PartOf=tam-pane-session.target --property=Requisite=tam-pane-session.target \
+  --property=After=tam-pane-session.target -- "$@"

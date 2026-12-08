@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""tam-macro — Tamlinux text-expansion macro CLI and injection engine.
+
+Subcommands:
+  run <KEY>                          Injects the text macro for KEY into the active window.
+  sync                               Generates ~/.config/tamlinux/hypr/macros.lua and reloads Hyprland.
+  list [--json]                      Lists all configured macros.
+  add <KEY> <TEXT> [--desc <DESC>]   Adds or updates a macro.
+  remove <KEY>                       Removes a macro by key.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.util
+import fcntl
+from functools import lru_cache
+import re
+import shlex
+from contextlib import contextmanager
+import json
+import os
+import pwd
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "0.5.0"
+MAX_MACRO_TEXT = 10000
+
+KEY_TO_XKB: dict[str, str] = {
+    "/": "slash",
+    ".": "period",
+    ",": "comma",
+    "-": "minus",
+    "=": "equal",
+    ";": "semicolon",
+    "'": "apostrophe",
+    "[": "bracketleft",
+    "]": "bracketright",
+    "\\": "backslash",
+    "`": "grave",
+    " ": "space",
+    "+": "plus",
+    "*": "asterisk",
+    ":": "colon",
+    "<": "less",
+    ">": "greater",
+    "?": "question",
+    "!": "exclam",
+    "@": "at",
+    "#": "numbersign",
+    "$": "dollar",
+    "%": "percent",
+    "^": "asciicircum",
+    "&": "ampersand",
+    "(": "parenleft",
+    ")": "parenright",
+    "_": "underscore",
+    "{": "braceleft",
+    "}": "braceright",
+    "|": "bar",
+    "~": "asciitilde",
+    '"': "quotedbl",
+}
+
+
+@lru_cache(maxsize=1024)
+def to_xkb_keysym(key: str) -> str:
+    """Resolve names case-insensitively, then emit XKB's canonical spelling."""
+    if not isinstance(key, str):
+        raise ValueError("Key must be text")
+    clean = KEY_TO_XKB.get(key, key.strip())
+    aliases = {"ENTER": "Return", "ESC": "Escape", "PAGEUP": "Prior",
+               "PAGE_UP": "Prior", "PAGEDOWN": "Next", "PAGE_DOWN": "Next"}
+    clean = aliases.get(clean.upper(), clean)
+    if re.fullmatch(r"code:[0-9]{1,3}", clean.lower()):
+        code = int(clean.split(":")[1])
+        if 9 <= code <= 255:
+            return f"code:{code}"
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", clean):
+        raise ValueError("Unknown key: " + key)
+    lib = ctypes.CDLL(os.environ.get("TAMLINUX_XKBCOMMON") or ctypes.util.find_library("xkbcommon") or "libxkbcommon.so.0")
+    lib.xkb_keysym_from_name.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    lib.xkb_keysym_from_name.restype = ctypes.c_uint32
+    lib.xkb_keysym_get_name.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
+    symbol = lib.xkb_keysym_from_name(clean.encode("ascii"), 1)
+    if not symbol:
+        raise ValueError("Unknown key: " + key)
+    name = ctypes.create_string_buffer(128)
+    lib.xkb_keysym_get_name(symbol, name, len(name))
+    canonical = name.value.decode("ascii")
+    if canonical.startswith(("Shift_", "Control_", "Alt_", "Meta_", "Super_", "Hyper_")):
+        raise ValueError("Choose a key other than a modifier")
+    return canonical
+
+
+def key_identity(key: str) -> str:
+    return to_xkb_keysym(key).upper()
+
+
+def validate_macros(data) -> list[dict]:
+    if not isinstance(data, list) or len(data) > 512:
+        raise ValueError("Expected a list of at most 512 macros")
+    out, seen = [], set()
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid macro record")
+        key = key_identity(item.get("key", ""))
+        if key in seen:
+            raise ValueError("Duplicate macro key: " + key)
+        seen.add(key)
+        text = item.get("text", "")
+        desc = item.get("description", "")
+        if not isinstance(text, str) or not text or len(text) > MAX_MACRO_TEXT or "\0" in text:
+            raise ValueError("Macro text must contain 1–10,000 characters, without NUL")
+        if not isinstance(desc, str) or len(desc) > 512 or "\0" in desc:
+            raise ValueError("Description must contain at most 512 characters, without NUL")
+        out.append({"key": key, "text": text, "description": desc.strip()})
+    return out
+
+
+def get_config_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        base = Path(xdg)
+    else:
+        home = os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir
+        base = Path(home) / ".config"
+    return base / "tamlinux"
+
+
+def get_macros_file() -> Path:
+    override = os.environ.get("TAMLINUX_MACROS_FILE")
+    if override:
+        return Path(override)
+    return get_config_dir() / "macros.json"
+
+
+def get_hypr_macros_file() -> Path:
+    override = os.environ.get("TAMLINUX_HYPR_MACROS_FILE")
+    if override:
+        return Path(override)
+    return get_config_dir() / "hypr" / "macros.lua"
+
+
+def get_pane_macros_file() -> Path:
+    override = os.environ.get("TAMLINUX_PANE_MACROS_FILE")
+    if override:
+        return Path(override)
+    return get_config_dir() / "tam-pane" / "macros.lua"
+
+
+def using_tam_pane() -> bool:
+    return bool(os.environ.get("TAM_PANE_SOCKET") and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+
+def load_macros(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return validate_macros(json.loads(path.read_text(encoding="utf-8")))
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as temp:
+        try:
+            temp.write(text)
+            temp.flush()
+            os.fsync(temp.fileno())
+            temp.close()
+            os.replace(temp.name, path)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
+
+
+def save_macros(path: Path, macros: list[dict]) -> None:
+    atomic_write(path, json.dumps(validate_macros(macros), ensure_ascii=False, indent=2) + "\n")
+
+
+@contextmanager
+def locked(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another macro operation is still running; try again") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def lua_string(text: str) -> str:
+    # JSON Unicode escapes are not Lua escapes. Encode control bytes as decimal.
+    out = []
+    for ch in text:
+        if ch in ('"', "\\"):
+            out.append("\\" + ch)
+        elif ord(ch) < 32 or ord(ch) == 127:
+            out.append("\\" + f"{ord(ch):03d}")
+        else:
+            out.append(ch)
+    return '"' + ''.join(out) + '"'
+
+
+def generated_lua(macros: list[dict], previous: str = "") -> str:
+    # Carry retired keys forward so repeated reloads cannot revive old macros.
+    # Recognize legacy SUPER chords when cleaning older macros.lua files (D217).
+    keys = set(re.findall(r'(?:META|SUPER) \+ ALT \+ ([A-Za-z0-9_:]+)', previous))
+    keys.update(to_xkb_keysym(m["key"]) for m in macros)
+    lines = ["-- Generated by tam-macro. Meta + Alt assignments take precedence.",
+             "-- Remove previous assignments before adding this exact set."]
+    keys.update(key.upper() for key in list(keys) if not key.startswith("code:"))
+    for key in sorted(keys):
+        lines.append(f'hl.unbind({lua_string("META + ALT + " + key)})')
+        lines.append(f'hl.unbind({lua_string("SUPER + ALT + " + key)})')
+    for m in macros:
+        key = to_xkb_keysym(m["key"])
+        # Preserve the invoked path (e.g. /usr/bin/tamlinux/tam-macro) rather
+        # than resolving symlinks into a versioned directory that may be pruned.
+        entry = os.environ.get("TAMLINUX_MACRO_ENTRY") or os.path.abspath(__file__)
+        if not os.path.isabs(entry):
+            raise ValueError("Macro entry point must be an absolute path")
+        command = shlex.join([entry, "run", key])
+        description = "Macro: " + (m["description"] or m["key"])
+        lines.append(f'hl.bind({lua_string("META + ALT + " + key)}, '
+                     f'function() run_macro({lua_string(command)}) end, '
+                     f'{{ release = true, description = {lua_string(description)} }})')
+    # Queue outside the compositor callback and wait on real modifier state.
+    # Never sleep or run clipboard tools in Hyprland's event loop.
+    prelude = r'''local function run_macro(command)
+  local function cancelled(message)
+    hl.exec_cmd("notify-send 'Text macro' '" .. message .. "'")
+  end
+  local target = hl.get_active_window()
+  if not target then cancelled("No application window is focused"); return end
+  local address = target.address
+  if not address or not address:match("^0x%x+$") or address == "0x0" then
+    cancelled("No application window is focused"); return
+  end
+  local attempts = 0
+  local function ready()
+    local current = hl.get_active_window()
+    if not current or current.address ~= address then
+      cancelled("Focus changed; macro cancelled"); return
+    end
+    for _, key in ipairs({"Super_L", "Super_R", "Alt_L", "Alt_R", "Control_L", "Control_R", "Shift_L", "Shift_R"}) do
+      if hl.is_key_down(key) then
+        attempts = attempts + 1
+        if attempts < 100 then
+          hl.timer(ready, { timeout = 20, type = "oneshot" })
+        else
+          cancelled("Keys held too long; macro cancelled")
+        end
+        return
+      end
+    end
+    hl.exec_cmd(command .. " --target " .. address)
+  end
+  ready()
+end
+'''
+    return prelude + "\n".join(lines) + "\n"
+
+
+def generated_pane_lua(macros: list[dict]) -> str:
+    lines = [
+        "-- Generated by tam-macro for tam-pane. Meta+Alt assignments take precedence.",
+    ]
+    entry = os.environ.get("TAMLINUX_MACRO_ENTRY") or os.path.abspath(__file__)
+    if not os.path.isabs(entry):
+        raise ValueError("Macro entry point must be an absolute path")
+    for m in macros:
+        key = to_xkb_keysym(m["key"])
+        command = shlex.join([entry, "run", key])
+        description = "Macro: " + (m["description"] or m["key"])
+        lines.append(
+            f'tp.bind({lua_string("Meta+Alt+" + key)}, '
+            f'tp.dsp.spawn({lua_string(command)}, true), '
+            f'{{ release = true, desc = {lua_string(description)} }})'
+        )
+    return "\n".join(lines) + "\n"
+
+
+def checked_hypr(*args: str) -> str:
+    result = subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=5, check=True)
+    return result.stdout.strip()
+
+
+def checked_pane(*args: str) -> str:
+    result = subprocess.run(["tam-pane", "msg", *args], capture_output=True, text=True, timeout=5, check=True)
+    return result.stdout.strip()
+
+
+def reload_config() -> None:
+    if os.environ.get("TAMLINUX_MACRO_SKIP_RELOAD"):
+        return
+    if using_tam_pane():
+        checked_pane("reload")
+        return
+    answer = checked_hypr("reload")
+    if answer.lower() != "ok":
+        raise ValueError("Hyprland reload failed: " + answer)
+    errors = checked_hypr("configerrors")
+    if errors:
+        raise ValueError("Hyprland configuration errors: " + errors[:1000])
+
+
+def commit_macros(macros: list[dict], *, save: bool = True) -> None:
+    macros = validate_macros(macros)
+    json_file, lua_file, pane_lua_file = get_macros_file(), get_hypr_macros_file(), get_pane_macros_file()
+    paths = [lua_file, pane_lua_file, json_file] if save else [lua_file, pane_lua_file]
+    old = {p: p.read_text(encoding="utf-8") if p.exists() else None for p in paths}
+    try:
+        atomic_write(lua_file, generated_lua(macros, old[lua_file] or ""))
+        atomic_write(pane_lua_file, generated_pane_lua(macros))
+        if save:
+            save_macros(json_file, macros)
+        reload_config()
+    except Exception as original:
+        recovery_errors = []
+        for path, content in old.items():
+            try:
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write(path, content)
+            except Exception as error:
+                recovery_errors.append(f"could not restore {path}: {error}")
+        try:
+            if not os.environ.get("TAMLINUX_MACRO_SKIP_RELOAD") and not using_tam_pane():
+                # A failed reload may have registered some new bindings. Remove
+                # those before loading the restored file, including renamed keys.
+                keys = {to_xkb_keysym(m["key"]) for m in macros}
+                keys.update(k.upper() for k in list(keys) if not k.startswith("code:"))
+                cleanup_parts = []
+                for k in sorted(keys):
+                    cleanup_parts.append("hl.unbind(" + lua_string("META + ALT + " + k) + ")")
+                    cleanup_parts.append("hl.unbind(" + lua_string("SUPER + ALT + " + k) + ")")
+                cleanup = "; ".join(cleanup_parts)
+                if cleanup:
+                    checked_hypr("eval", cleanup)
+        except Exception as error:
+            recovery_errors.append(f"could not remove partial bindings: {error}")
+        try:
+            reload_config()
+        except Exception as error:
+            recovery_errors.append(f"could not reload restored bindings: {error}")
+        if recovery_errors:
+            raise ValueError(f"{original}; recovery failed: {'; '.join(recovery_errors)}") from original
+        raise
+
+
+def run_sync(pane_only: bool = False) -> None:
+    with locked(get_macros_file().with_suffix(".lock")):
+        macros = load_macros(get_macros_file())
+        if not pane_only:
+            commit_macros(macros, save=False)
+            return
+        path = get_pane_macros_file()
+        content = generated_pane_lua(macros)
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            atomic_write(path, content)
+
+
+def parse_pane_focused(output: str) -> dict:
+    for line in output.splitlines():
+        if not line.startswith("window\t"):
+            continue
+        fields: dict[str, str] = {}
+        for part in line.split("\t")[1:]:
+            if "=" in part:
+                k, v = part.split("=", 1)
+                fields[k] = v
+        return {
+            "address": fields.get("id", ""),
+            "class": fields.get("app_id", ""),
+            "title": fields.get("title", ""),
+            "tags": [],
+        }
+    return {}
+
+
+def active_window() -> dict:
+    if using_tam_pane():
+        return parse_pane_focused(checked_pane("focused"))
+    data = json.loads(checked_hypr("activewindow", "-j"))
+    if not isinstance(data, dict):
+        raise ValueError("Could not determine the focused window")
+    return data
+
+
+def window_is_terminal(window: dict) -> bool:
+    cls = str(window.get("class", "")).lower()
+    return ("terminal" in [str(t).rstrip("*") for t in window.get("tags", [])]
+            or cls in ("foot", "org.codeberg.dnkl.foot", "kitty", "alacritty", "wezterm", "tam-last")
+            or cls.startswith(("org.tamlinux.", "tui.")))
+
+
+def active_window_is_terminal() -> bool:
+    return window_is_terminal(active_window())
+
+
+def inject_text(text: str, expected_address: str | None = None) -> None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        raise ValueError("Macros need a running desktop session")
+    # Do not queue: a queued request could paste into a different window.
+    with locked(Path(runtime) / "tamlinux-macro.lock"):
+        target = active_window()
+        address = target.get("address", "")
+        if not re.fullmatch(r"0x[0-9a-fA-F]+", address) or address == "0x0":
+            raise ValueError("Focus an application text field before running a macro")
+        if expected_address is not None and address != expected_address:
+            raise ValueError("Focus changed before the macro started; nothing pasted")
+        subprocess.run(["tam-copy", "--type", "text/plain;charset=utf-8"],
+                       input=text.encode("utf-8"), check=True, timeout=3)
+        if active_window().get("address") != address:
+            raise ValueError("Focus changed; macro was copied but not pasted")
+        if using_tam_pane():
+            chord = "Ctrl+Shift+v" if window_is_terminal(target) else "Ctrl+v"
+            checked_pane("dispatch", "send_key_if_focused", address, chord)
+            time.sleep(0.2)
+            return
+        mods, key = ("CTRL SHIFT", "V") if window_is_terminal(target) else ("CTRL", "V")
+        def send(state):
+            expression = ('hl.dsp.send_key_state({ mods = ' + lua_string(mods)
+                          + ', key = ' + lua_string(key) + ', state = ' + lua_string(state)
+                          + ', window = ' + lua_string("address:" + address) + ' })')
+            answer = checked_hypr("dispatch", expression)
+            if answer.lower() != "ok":
+                raise ValueError("Paste dispatch failed: " + answer)
+        # Native explicit modifiers avoid merging held Meta/Alt into the paste.
+        # Always release the same target, even on timeout or a focus change.
+        try:
+            send("down")
+        except Exception as original:
+            try:
+                send("up")
+            except Exception as error:
+                raise ValueError(f"Paste dispatch failed: {original}; key release also failed: {error}") from original
+            raise
+        else:
+            send("up")
+        # Allow clients to request the selection before another macro replaces it.
+        # Clipboard ownership stays with tam-copy; no racing restoration timer.
+        time.sleep(0.2)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="tam-macro",
+        description="Tamlinux text-expansion macro CLI and injection engine.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+
+    subparsers = parser.add_subparsers(dest="subcommand", help="Subcommand to execute")
+
+    run_parser = subparsers.add_parser("run", help="Inject macro text for key")
+    run_parser.add_argument("key", help="Key name (e.g. M, RETURN, F1)")
+    run_parser.add_argument("--target", help="Cancel if this triggering window is no longer active")
+
+    subparsers.add_parser("replace", help="Read {macros, expected} JSON from stdin and save atomically")
+
+    sync_parser = subparsers.add_parser("sync", help="Regenerate macro bindings")
+    sync_parser.add_argument("--pane-only", action="store_true",
+                             help="Prepare tam-pane bindings before session startup")
+
+    list_parser = subparsers.add_parser("list", help="List macros")
+    list_parser.add_argument("--json", action="store_true", help="Output JSON format")
+
+    add_parser = subparsers.add_parser("add", help="Add or update a macro")
+    add_parser.add_argument("key", help="Key name (e.g. M, 1, RETURN)")
+    add_parser.add_argument("text", help="Text phrase to inject")
+    add_parser.add_argument("--desc", default="", help="Optional description")
+
+    remove_parser = subparsers.add_parser("remove", help="Remove a macro")
+    remove_parser.add_argument("key", help="Key name to remove")
+
+    args = parser.parse_args()
+
+    if not args.subcommand:
+        parser.print_help(sys.stderr)
+        sys.exit(1)
+
+    macros_file = get_macros_file()
+
+    if args.subcommand == "run":
+        target_key = key_identity(args.key)
+        with locked(macros_file.with_suffix(".lock")):
+            macro = next((m for m in load_macros(macros_file) if m["key"] == target_key), None)
+        if not macro:
+            raise ValueError("No macro found for key: " + args.key)
+        inject_text(macro["text"], args.target)
+
+    elif args.subcommand == "replace":
+        request = json.loads(sys.stdin.read(6_000_001))
+        with locked(macros_file.with_suffix(".lock")):
+            if validate_macros(request["expected"]) != load_macros(macros_file):
+                raise ValueError("Macros changed in another window. Reopen the editor and try again.")
+            commit_macros(request["macros"])
+        print(json.dumps(load_macros(macros_file), ensure_ascii=False))
+
+    elif args.subcommand == "sync":
+        run_sync(args.pane_only)
+
+    elif args.subcommand == "list":
+        macros = load_macros(macros_file)
+        if args.json:
+            print(json.dumps(macros, indent=2))
+        else:
+            if not macros:
+                print("No macros configured.")
+            else:
+                for m in macros:
+                    desc = f" ({m['description']})" if m.get("description") else ""
+                    preview = m["text"].replace("\n", "\\n")
+                    if len(preview) > 50:
+                        preview = preview[:47] + "..."
+                    print(f"Meta + Alt + {m['key']}{desc}: \"{preview}\"")
+
+    elif args.subcommand == "add":
+        key = key_identity(args.key)
+        with locked(macros_file.with_suffix(".lock")):
+            macros = load_macros(macros_file)
+            macros = [m for m in macros if m["key"] != key]
+            macros.append({"key": key, "text": args.text, "description": args.desc})
+            commit_macros(macros)
+
+    elif args.subcommand == "remove":
+        key = key_identity(args.key)
+        with locked(macros_file.with_suffix(".lock")):
+            macros = load_macros(macros_file)
+            new_macros = [m for m in macros if m["key"] != key]
+            if len(new_macros) == len(macros):
+                raise ValueError(f"no macro found for key '{args.key}'")
+            commit_macros(new_macros)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+        sys.stderr.write(f"tam-macro: {error}\n")
+        sys.exit(1)

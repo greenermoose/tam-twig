@@ -9,7 +9,7 @@
 static char *locate_test_layouts_dir(void)
 {
 	static const char *const candidates[] = {
-		"../tam-stem/src/desktop/plugins/fred.keyboard/layouts",
+		"src/desktop/plugins/fred.keyboard/layouts",
 		"/usr/share/tamlinux/plugins/fred.keyboard/layouts",
 		"/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.keyboard/layouts",
 		NULL

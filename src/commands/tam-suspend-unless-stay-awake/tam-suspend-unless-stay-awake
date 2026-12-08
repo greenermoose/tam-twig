@@ -1,0 +1,116 @@
+#!/bin/bash
+
+# Suspend the system, unless the Stay Awake switch is engaged.
+#
+# tam-toggle-idle and the Tamlinux shell write the same Stay Awake marker.
+# The compositor runs this helper only for automatic sleep.
+
+# suspend-then-hibernate: suspend to RAM now, arm the RTC wake alarm, and after
+# the native host's HibernateDelaySec wake just long enough to hibernate to its configured swap.
+# Timeout, swap, RTC and hibernation support are native host policy. If the hibernate
+# stage fails, systemd goes back to suspend rather than waking the desktop. A
+# host that cannot hibernate at all gets a plain suspend.
+
+STATE_FILE="${TAMLINUX_STAY_AWAKE_FILE:-}"
+# Match the shell's selection for absent or invalid overrides.
+if [[ $STATE_FILE != /* || $STATE_FILE == / || $STATE_FILE == */ ]]; then
+  STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/stay-awake"
+fi
+readonly fault_g_log_tag="fault-g-preflight"
+
+render_hibernate_preflight() {
+  local trigger=$1
+  local attempt_id captured_at image_size_bytes
+
+  attempt_id="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+  captured_at="$(date --iso-8601=seconds)"
+  image_size_bytes="$(cat /sys/power/image_size 2>/dev/null || printf 'unavailable')"
+
+  # Fault G can fail before the hibernation image reaches disk. Capture the
+  # RAM/swap state at the idle trigger so a later ENOMEM can be compared with
+  # successful attempts. Keep this event-driven: no sampler runs while awake.
+  {
+    printf 'section=summary captured_at=%s image_size_bytes=%s\n' \
+      "$captured_at" "$image_size_bytes"
+    printf 'section=free_m begin\n'
+    free -m 2>&1
+    printf 'section=free_m end\n'
+    printf 'section=zramctl begin\n'
+    zramctl --bytes /dev/zram0 2>&1
+    printf 'section=zramctl end\n'
+    printf 'section=swapon_bytes begin\n'
+    swapon --show --bytes 2>&1
+    printf 'section=swapon_bytes end\n'
+    printf 'section=meminfo begin\n'
+    grep -E '^(MemTotal|MemFree|SwapCached|Active|Inactive|AnonPages|Shmem|Unevictable|Mlocked|SReclaimable|SUnreclaim|KernelStack|PageTables|VmallocUsed|GPUActive)' /proc/meminfo 2>&1
+    printf 'section=meminfo end\n'
+    # The image must fit in about half of RAM, and pages in tmpfs and zram
+    # stay in RAM through hibernation: zram outranks disk swap, so reclaim
+    # only recompresses them. Large tmpfs files swapped into zram can make
+    # preallocation fail ("Image allocation is N pages short"). Record what
+    # pins RAM: zram's raw counters (huge_pages are stored uncompressed),
+    # every tmpfs mount, and the largest entries in /tmp.
+    printf 'section=zram_mm_stat begin\n'
+    printf 'orig_data_size compr_data_size mem_used_total mem_limit mem_used_max same_pages pages_compacted huge_pages huge_pages_since\n'
+    cat /sys/block/zram0/mm_stat 2>&1
+    printf 'section=zram_mm_stat end\n'
+    printf 'section=tmpfs_bytes begin\n'
+    df -B1 --output=target,used,size -t tmpfs 2>&1
+    printf 'section=tmpfs_bytes end\n'
+    printf 'section=tmp_top_bytes begin\n'
+    timeout 10 du -x -B1 -d1 /tmp 2>/dev/null | sort -rn | head -n 11
+    printf 'section=tmp_top_bytes end\n'
+  } | sed "s/^/attempt=$attempt_id trigger=$trigger /"
+}
+
+capture_hibernate_preflight() {
+  render_hibernate_preflight idle-suspend | logger -t "$fault_g_log_tag" -p user.info
+}
+
+case "${1:-}" in
+  --capture-only)
+    # Safe validation path: print a capture without logging or sleeping.
+    render_hibernate_preflight manual-test
+    exit 0
+    ;;
+  "")
+    ;;
+  *)
+    printf 'usage: %s [--capture-only]\n' "${0##*/}" >&2
+    exit 2
+    ;;
+esac
+
+idle_allowed() {
+  [[ -f $STATE_FILE ]] && return 1
+  local mode flags
+  for mode in BlockInhibited BlockWeakInhibited; do
+    if ! flags="$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+      org.freedesktop.login1.Manager "$mode")"; then
+      return 1
+    fi
+    if [[ $flags =~ ^s\ \"([a-z:-]*)\"$ ]]; then
+      [[ :${BASH_REMATCH[1]}: == *:idle:* ]] && return 1
+    else
+      printf 'Unexpected logind inhibitor property %s\n' "$mode" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+idle_allowed || exit 0
+
+# Hibernate only when logind reports that it is available. A machine with
+# zram alone can still use ordinary suspend.
+can="$(busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager CanSuspendThenHibernate 2>/dev/null)"
+sleep_action=suspend
+if [[ $can == 's "yes"' ]]; then
+  capture_hibernate_preflight || true
+  sleep_action=suspend-then-hibernate
+fi
+idle_allowed || exit 0
+tam-system-sleep-lock || exit $?
+idle_allowed || exit 0
+exec systemctl --check-inhibitors=yes "$sleep_action"

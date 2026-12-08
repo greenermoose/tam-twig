@@ -1,0 +1,1606 @@
+#!/usr/bin/python3 -I
+"""
+Multi-monitor workspace engine for Tamlinux.
+Supports:
+  - Tamlinux mode: standard 1-5 workspace presentation on all displays.
+  - Mac mode: per-monitor independent workspaces (odd on left, even on right).
+  - Windows mode: synchronized workspace sets anchored to fixed topology slots.
+"""
+
+import fcntl
+import importlib.util
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+MONITOR_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+POSITION_RE = re.compile(r"^(-?\d{1,6})x(-?\d{1,6})$")
+CONFIG_LINE_RE = re.compile(
+    r"^(?:export\s+)?(TAMLINUX_DESKTOP_LEFT_MONITOR|TAMLINUX_DESKTOP_RIGHT_MONITOR|left_monitor|right_monitor|topology|topology_size|TAMLINUX_DESKTOP_TOPOLOGY|unused_monitor_timeout|TAMLINUX_DESKTOP_UNUSED_MONITOR_TIMEOUT)\s*=\s*(.*)$"
+)
+VALID_MODES = ("tamlinux", "mac", "windows")
+ALLOWED_STATE_FILES = ("desktop-mode", "desktop-current", "desktop-monitors", "desktop-intent")
+MAX_MONITORS = 16
+MAX_MONITOR_RECORDS = 64
+MAX_HYPRCTL_OUTPUT = 262144
+DEFAULT_TOPOLOGY_SIZE = 3
+# Commands that move workspaces run one at a time: every bar, keybinding and
+# panel calls this helper, and interleaved batches move the wrong workspace.
+SET_COMMANDS = ("toggle", "tamlinux", "mac", "windows", "switch", "move", "move-silent", "realign", "reconcile", "apply-intent", "retry-intent")
+LOCK_TIMEOUT = 3.0
+BUSY_EXIT = 75
+INTENT_ATTEMPTS = 3
+INTENT_DEADLINE = 3.0
+
+# Observational correlation only; this is not the pending desktop intent.
+# CLOCK_MONOTONIC matches the journal's boot-relative monotonic clock and
+# excludes suspend. Wall time is UTC Unix nanoseconds, sampled at emission.
+_TIMELINE = None
+_IPC_DEADLINE = None
+
+
+def timeline_event(event: str, **fields) -> None:
+    record = {"component": "fred.workspaces", "severity": "info",
+              "event": event, "wall_ns": time.time_ns(),
+              "monotonic_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC),
+              "pid": os.getpid()}
+    if _TIMELINE is not None:
+        record.update(_TIMELINE)
+    record.update(fields)
+    # All fields come from bounded topology records or fixed action words;
+    # never include compositor output, exception strings or window titles.
+    line = "tam-desktop-mode event " + json.dumps(record, separators=(",", ":")) + "\n"
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass  # A closed diagnostic sink must not prevent a desktop action.
+
+
+@contextmanager
+def timeline_action(action: str, **fields):
+    global _TIMELINE
+    previous = _TIMELINE
+    _TIMELINE = {"sequence": f"{os.getpid()}-{time.monotonic_ns()}",
+                 "action": action, **fields}
+    result = {"result": "failure"}
+    timeline_event("start")
+    try:
+        yield result
+    finally:
+        timeline_event("end", severity="info" if result["result"] in
+                       ("complete", "aligned", "deferred") else "warning", **result)
+        _TIMELINE = previous
+
+
+_BACKEND = None
+
+
+class _LuaBackend:
+    def __init__(self, backend_path: str):
+        self.backend_path = backend_path
+
+    def run(self, operation: str, payload: object = None, *, timeout: float | None = None) -> subprocess.CompletedProcess:
+        argv = ["/usr/bin/luajit", "-E", self.backend_path]
+        if timeout is not None:
+            argv.extend(["--timeout", f"{max(0.05, float(timeout)):.3f}"])
+        argv.append(operation)
+        if operation == "batch":
+            argv.append(json.dumps(payload, separators=(",", ":")))
+        elif payload is not None:
+            if isinstance(payload, (list, tuple)):
+                for item in payload:
+                    if isinstance(item, bool):
+                        if operation in ("move-window", "move-window-fallback"):
+                            argv.append("follow" if item else "stay")
+                        elif operation in ("dpms", "dpms-fallback"):
+                            argv.append("on" if item else "off")
+                        else:
+                            argv.append("true" if item else "false")
+                    else:
+                        argv.append(str(item))
+            else:
+                argv.append(str(payload))
+        proc_timeout = (float(timeout) + 2.0) if timeout is not None else 10.0
+        return subprocess.run(argv, capture_output=True, text=True, timeout=proc_timeout, check=False)
+
+
+def load_backend():
+    """Locate the shell's Lua compositor backend. Missing module fails closed."""
+    global _BACKEND
+    if _BACKEND is not None:
+        return _BACKEND
+    root = os.environ.get("TAMLINUX_COMPOSITOR_COMMANDS", "")
+    if not root or not os.path.isabs(root):
+        raise SystemExit("compositor commands unavailable")
+    backend_path = os.path.join(root, "compositor_backend.lua")
+    commands_path = os.path.join(root, "compositor_commands.lua")
+    for path in (backend_path, commands_path):
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise SystemExit("compositor commands unavailable")
+    _BACKEND = _LuaBackend(backend_path)
+    return _BACKEND
+
+
+@contextmanager
+def compositor_budget(enabled=True):
+    global _IPC_DEADLINE
+    if not enabled:
+        yield
+        return
+    previous = _IPC_DEADLINE
+    candidate = time.monotonic() + INTENT_DEADLINE
+    _IPC_DEADLINE = min(previous, candidate) if previous is not None else candidate
+    try:
+        yield
+    finally:
+        _IPC_DEADLINE = previous
+
+
+def run_named(operation: str, payload: object = None) -> subprocess.CompletedProcess:
+    try:
+        backend = load_backend()
+        if _IPC_DEADLINE is None:
+            return backend.run(operation, payload)
+        remaining = _IPC_DEADLINE - time.monotonic()
+        if remaining <= 0:
+            return subprocess.CompletedProcess([], 124, "", "desktop action deadline\n")
+        return backend.run(operation, payload, timeout=remaining)
+    except SystemExit:
+        return subprocess.CompletedProcess([], 1, "", "compositor commands unavailable\n")
+    except ValueError as exc:
+        return subprocess.CompletedProcess([], 1, "", f"{exc}\n")
+
+
+def is_tam_pane() -> bool:
+    return bool(os.environ.get("TAM_PANE_SOCKET")) and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+
+
+def tam_pane_desktop_mode() -> tuple[str, int]:
+    """Return (mode_char, output_count) from tam-pane `desktop` IPC, or ('', 0)."""
+    if not is_tam_pane():
+        return "", 0
+    res = run_named("desktop-state")
+    if res.returncode != 0 or not res.stdout:
+        return "", 0
+    first = res.stdout.splitlines()[0] if res.stdout.splitlines() else ""
+    parts = first.split("\t")
+    if len(parts) < 4 or parts[0] != "desktop":
+        return "", 0
+    try:
+        return parts[1], int(parts[3])
+    except ValueError:
+        return "", 0
+
+
+def ensure_tam_pane_independent() -> None:
+    """When running under tam-pane with 2+ outputs, ensure native mode is O
+    (independent per-output tags) so per-output tag placement and split-set
+    realignment are not overridden by tam-pane's Set or Mirror mode."""
+    if not is_tam_pane():
+        return
+    for _ in range(3):
+        mode, outputs = tam_pane_desktop_mode()
+        if outputs < 2 or mode in ("", "-", "O"):
+            return
+        res = run_named("desktop-cycle")
+        if res.returncode != 0:
+            return
+
+
+def get_state_dir_fd(create: bool = True) -> int:
+    state_dir = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    target_dir = os.path.join(state_dir, "tamlinux")
+    if create:
+        os.makedirs(target_dir, mode=0o700, exist_ok=True)
+    dir_fd = os.open(target_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(st.st_mode):
+        os.close(dir_fd)
+        raise RuntimeError("State path is not a directory")
+    if st.st_uid != os.getuid():
+        os.close(dir_fd)
+        raise RuntimeError("State directory owner mismatch")
+    return dir_fd
+
+
+def atomic_write_state(filename: str, content: str) -> None:
+    if filename not in ALLOWED_STATE_FILES:
+        raise ValueError(f"Disallowed state filename: {filename}")
+    dir_fd = get_state_dir_fd()
+    temp_name = f".{filename}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+    temp_fd = -1
+    try:
+        temp_fd = os.open(
+            temp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        data = content.encode("utf-8")[:8192]
+        os.write(temp_fd, data)
+        os.fsync(temp_fd)
+        os.close(temp_fd)
+        temp_fd = -1
+        os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except Exception:
+        if temp_fd >= 0:
+            try:
+                os.close(temp_fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(temp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(dir_fd)
+
+
+def acquire_command_lock(timeout: float = LOCK_TIMEOUT) -> int | None:
+    """Hold desktop-mode.lock for this process; None if another holder outlasts TIMEOUT."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    try:
+        if runtime and os.path.isabs(runtime):
+            target_dir = os.path.join(runtime, "tamlinux")
+            os.makedirs(target_dir, mode=0o700, exist_ok=True)
+            dir_fd = os.open(target_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            st = os.fstat(dir_fd)
+            if st.st_uid != os.getuid():
+                os.close(dir_fd)
+                return None
+        else:
+            dir_fd = get_state_dir_fd()
+        try:
+            fd = os.open("desktop-mode.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    except (OSError, RuntimeError):
+        return None
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(0.05)
+        except OSError:
+            os.close(fd)
+            return None
+
+
+def read_state_file(filename: str) -> str:
+    if filename not in ALLOWED_STATE_FILES:
+        return ""
+    dir_fd = -1
+    fd = -1
+    try:
+        dir_fd = get_state_dir_fd(create=False)
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 8192:
+            return ""
+        data = os.read(fd, 8192).decode("utf-8", errors="replace").strip()
+        return data
+    except OSError:
+        return ""
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
+@contextmanager
+def intent_lock():
+    """Short state-only lock, independent of slow compositor commands."""
+    dir_fd = get_state_dir_fd()
+    try:
+        fd = os.open("desktop-intent.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError("Invalid desktop intent lock")
+        deadline = time.monotonic() + 0.25
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Desktop intent state busy; request not accepted")
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_desktop_intent() -> dict | None:
+    try:
+        value = json.loads(read_state_file("desktop-intent"))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(value, dict) or value.get("version") != 1:
+        return None
+    for key, lower, upper in (("generation", 1, 2**63 - 1), ("desktop", 1, 10)):
+        number = value.get(key)
+        if isinstance(number, bool) or not isinstance(number, int) or not lower <= number <= upper:
+            return None
+    origin = value.get("origin")
+    if not isinstance(origin, str) or (origin and not MONITOR_RE.fullmatch(origin)):
+        return None
+    if not isinstance(value.get("complete"), bool):
+        return None
+    outputs = value.get("outputs", {})
+    if not isinstance(outputs, dict) or len(outputs) > MAX_MONITORS:
+        return None
+    for name, item in outputs.items():
+        if not MONITOR_RE.fullmatch(name) or not isinstance(item, dict):
+            return None
+        if set(item) != {"expected", "observed", "attempts", "deadline_ns", "result"}:
+            return None
+        for key, upper in (("expected", 160), ("observed", 2**31),
+                           ("attempts", INTENT_ATTEMPTS), ("deadline_ns", 2**63 - 1)):
+            if type(item[key]) is not int or not 0 <= item[key] <= upper:
+                return None
+        if item["result"] not in ("pending", "missing", "aligned", "expired"):
+            return None
+    value["outputs"] = outputs
+    return value
+
+
+def publish_desktop_intent(desktop: int, origin: str, expected_generation: int | None = None) -> dict:
+    """Accept intent before waiting for the command lock; never queue old batches."""
+    if not 1 <= desktop <= 10 or (origin and not MONITOR_RE.fullmatch(origin)):
+        raise ValueError("Invalid desktop intent")
+    with intent_lock():
+        previous = read_desktop_intent()
+        if expected_generation is not None and (previous["generation"] if previous else 0) != expected_generation:
+            return previous  # An explicit request won the race with a follow event.
+        generation = previous["generation"] + 1 if previous else 1
+        if generation >= 2**63:
+            raise RuntimeError("Desktop intent generation exhausted")
+        intent = {"version": 1, "generation": generation, "desktop": desktop,
+                  "origin": origin, "complete": False, "outputs": {}}
+        atomic_write_state("desktop-intent", json.dumps(intent, separators=(",", ":")) + "\n")
+    timeline_event("intent-accepted", generation=generation, requested=desktop, origin=origin or None)
+    return intent
+
+
+def intent_is_current(generation: int) -> bool:
+    latest = read_desktop_intent()
+    return latest is not None and latest["generation"] == generation
+
+
+def save_output_progress(intent: dict, outputs: dict) -> bool:
+    with intent_lock():
+        latest = read_desktop_intent()
+        if latest is None or latest["generation"] != intent["generation"]:
+            return False
+        latest["outputs"] = outputs
+        latest["complete"] = False
+        atomic_write_state("desktop-intent", json.dumps(latest, separators=(",", ":")) + "\n")
+    return True
+
+
+def finish_desktop_intent(intent: dict, complete: bool) -> bool:
+    # A newer request can arrive during any IPC call. Only its own result may
+    # update observed desktop-current or mark the persistent request complete.
+    with intent_lock():
+        latest = read_desktop_intent()
+        if latest is None or latest["generation"] != intent["generation"]:
+            return False
+        if latest["complete"] == complete and (not complete or
+                read_state_file("desktop-current") == str(latest["desktop"])):
+            return True
+        latest["complete"] = complete
+        atomic_write_state("desktop-intent", json.dumps(latest, separators=(",", ":")) + "\n")
+        if complete:
+            atomic_write_state("desktop-current", str(latest["desktop"]) + "\n")
+    return True
+
+
+def load_config_file() -> tuple[str, str]:
+    left, right, _, _ = load_full_config()
+    return left, right
+
+
+def load_full_config() -> tuple[str, str, int, str]:
+    config_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    config_file = os.path.join(config_dir, "tamlinux", "desktop-mode.conf")
+    fd = -1
+    left = ""
+    right = ""
+    topology_size = 0
+    topology_str = ""
+    try:
+        fd = os.open(config_file, os.O_RDONLY)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 16384:
+            return "", "", 0, ""
+        content = os.read(fd, 16384).decode("utf-8", errors="replace")
+    except OSError:
+        return "", "", 0, ""
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    lines = content.splitlines()
+    if len(lines) > 200:
+        lines = lines[:200]
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = CONFIG_LINE_RE.match(line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+            val = val[1:-1].strip()
+        if key in ("TAMLINUX_DESKTOP_LEFT_MONITOR", "left_monitor") and MONITOR_RE.match(val):
+            left = val
+        elif key in ("TAMLINUX_DESKTOP_RIGHT_MONITOR", "right_monitor") and MONITOR_RE.match(val):
+            right = val
+        elif key in ("topology", "TAMLINUX_DESKTOP_TOPOLOGY"):
+            topology_str = val
+        elif key == "topology_size":
+            try:
+                size_num = int(val)
+                if 1 <= size_num <= MAX_MONITORS:
+                    topology_size = size_num
+            except ValueError:
+                pass
+    return left, right, topology_size, topology_str
+
+
+def load_unused_monitor_timeout() -> int:
+    env_timeout = os.environ.get("TAMLINUX_DESKTOP_UNUSED_MONITOR_TIMEOUT")
+    if env_timeout:
+        try:
+            return max(0, int(env_timeout))
+        except ValueError:
+            pass
+    config_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    config_file = os.path.join(config_dir, "tamlinux", "desktop-mode.conf")
+    try:
+        fd = os.open(config_file, os.O_RDONLY)
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 16384:
+                content = os.read(fd, 16384).decode("utf-8", errors="replace")
+                for line in content.splitlines()[:200]:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    m = CONFIG_LINE_RE.match(line)
+                    if m and m.group(1) in ("unused_monitor_timeout", "TAMLINUX_DESKTOP_UNUSED_MONITOR_TIMEOUT"):
+                        val = m.group(2).strip().strip("'\"")
+                        return max(0, int(val))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+    return 300
+
+
+def load_monitors_lua() -> list[dict]:
+    config_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    # Read the same mutable layout as the session entry and Monitors panel.
+    candidates = [os.path.join(config_dir, "tamlinux", "hypr", "monitors.lua")]
+    if is_tam_pane():
+        candidates.insert(0, os.path.join(config_dir, "tamlinux", "tam-pane", "monitors.lua"))
+    content = ""
+    for lua_file in candidates:
+        fd = -1
+        try:
+            fd = os.open(lua_file, os.O_RDONLY | os.O_NOFOLLOW)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 32768:
+                continue
+            content = os.read(fd, 32768).decode("utf-8", errors="replace")
+            break
+        except OSError:
+            continue
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    if not content:
+        return []
+
+    lines = [l for l in content.splitlines() if not l.strip().startswith("--")]
+    clean_content = "\n".join(lines)
+    monitors: list[dict] = []
+    seen: set[str] = set()
+    for block in re.findall(r"(?:hl|tp)\.monitor\s*(?:\(\s*)?\{([^}]+)\}(?:\s*\))?", clean_content):
+        out = re.search(r'output\s*=\s*"([^"]+)"', block)
+        mode = re.search(r'mode\s*=\s*"([^"]+)"', block)
+        pos = re.search(r'position\s*=\s*"([^"]+)"', block)
+        scale = re.search(r'scale\s*=\s*([0-9.]+|"[^"]+")', block)
+        if out and out.group(1):
+            name = out.group(1).strip()
+            if not MONITOR_RE.fullmatch(name) or name in seen:
+                continue
+            seen.add(name)
+            scale_val = 1.0
+            if scale:
+                s_str = scale.group(1).strip('"\'')
+                try:
+                    scale_val = float(s_str)
+                except ValueError:
+                    scale_val = 1.0
+            pos_str = pos.group(1).strip() if pos else "auto"
+            x, y = 0, 0
+            m_pos = POSITION_RE.fullmatch(pos_str)
+            if m_pos:
+                x, y = int(m_pos.group(1)), int(m_pos.group(2))
+            mode_str = mode.group(1).strip() if mode else "preferred"
+            monitors.append({
+                "output": name,
+                "mode": mode_str,
+                "position": pos_str,
+                "scale": scale_val,
+                "x": x,
+                "y": y,
+            })
+    return monitors
+
+
+def load_canonical_topology() -> list[dict]:
+    lua_monitors = load_monitors_lua()
+    if lua_monitors:
+        lua_monitors.sort(key=lambda m: (m["x"], m["y"], m["output"]))
+        return lua_monitors
+
+    env_topo = os.environ.get("TAMLINUX_DESKTOP_TOPOLOGY", "")
+    topo_str = env_topo
+    if not topo_str:
+        _, _, _, cfg_topo = load_full_config()
+        topo_str = cfg_topo
+    if topo_str:
+        names = [n.strip() for n in topo_str.split(",") if MONITOR_RE.match(n.strip())]
+        if names:
+            return [
+                {"output": name}
+                for name in names
+            ]
+
+    try:
+        raw = read_state_file("desktop-monitors")
+        if raw:
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("topology"), list):
+                names = [n for n in data["topology"] if isinstance(n, str) and MONITOR_RE.match(n)]
+                if names:
+                    return [
+                        {"output": name}
+                        for name in names
+                    ]
+    except Exception:
+        pass
+
+    return []
+
+
+
+
+def ordered_monitors(data: object) -> list[str]:
+    """Return active, non-mirrored monitor names in deterministic desk order."""
+    if not isinstance(data, list):
+        return []
+
+    valid: list[tuple[float, float, str]] = []
+    seen: set[str] = set()
+    for monitor in data[:MAX_MONITOR_RECORDS]:
+        if not isinstance(monitor, dict) or monitor.get("disabled") is True:
+            continue
+        mirror_of = monitor.get("mirrorOf")
+        if mirror_of not in (None, "", "none"):
+            continue
+        name = str(monitor.get("name", ""))
+        x = monitor.get("x")
+        y = monitor.get("y", 0)
+        if not MONITOR_RE.fullmatch(name):
+            continue
+        if name in seen:
+            continue
+        if not isinstance(x, (int, float)) or isinstance(x, bool):
+            continue
+        if not isinstance(y, (int, float)) or isinstance(y, bool):
+            continue
+        seen.add(name)
+        valid.append((float(x), float(y), name))
+
+    valid.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[2] for item in valid[:MAX_MONITORS]]
+
+
+def workspace_for_slot(desktop: int, slot: int, topology_size: int) -> int:
+    if desktop < 1 or slot < 0 or topology_size < 1 or slot >= topology_size:
+        raise ValueError("Invalid desktop monitor-set coordinates")
+    return (desktop - 1) * topology_size + slot + 1
+
+
+def workspace_for_monitor(desktop: int, monitor_index: int, set_size: int) -> int:
+    """Legacy compatibility alias."""
+    return workspace_for_slot(desktop, monitor_index, set_size)
+
+
+def workspace_ids(desktop: int, set_size: int) -> list[int]:
+    return [workspace_for_slot(desktop, index, set_size) for index in range(set_size)]
+
+
+def desktop_for_workspace(workspace: int, set_size: int) -> int:
+    if workspace < 1 or set_size < 1:
+        raise ValueError("Workspace and set size must be positive")
+    return ((workspace - 1) // set_size) + 1
+
+
+def discover_monitors() -> list[str]:
+    try:
+        res = run_named("monitors")
+        if res.returncode != 0 or not res.stdout or len(res.stdout) > MAX_HYPRCTL_OUTPUT:
+            return []
+        return ordered_monitors(json.loads(res.stdout))
+    except (json.JSONDecodeError, OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def write_desktop_monitors_state(
+    active_monitors: list[str],
+    left: str,
+    right: str,
+    active_slots: dict[str, int],
+    topology_size: int,
+    canonical_names: list[str],
+) -> None:
+    try:
+        degraded = len(active_monitors) < topology_size
+        payload = json.dumps(
+            {
+                "version": 2,
+                "monitors": active_monitors,
+                "topology": canonical_names,
+                "topology_size": topology_size,
+                "slots": active_slots,
+                "left": left,
+                "right": right,
+                "count": len(active_monitors),
+                "degraded": degraded,
+            },
+            separators=(",", ":"),
+        ) + "\n"
+        existing = read_state_file("desktop-monitors")
+        if existing != payload.strip():
+            atomic_write_state("desktop-monitors", payload)
+    except Exception:
+        pass
+
+
+def resolve_topology() -> tuple[list[str], str, str, dict[str, int], int, list[str]]:
+    cfg_left, cfg_right, cfg_size, _ = load_full_config()
+
+    env_left = os.environ.get("TAMLINUX_DESKTOP_LEFT_MONITOR", "")
+    left = env_left if env_left and MONITOR_RE.match(env_left) else cfg_left
+
+    env_right = os.environ.get("TAMLINUX_DESKTOP_RIGHT_MONITOR", "")
+    right = env_right if env_right and MONITOR_RE.match(env_right) else cfg_right
+
+    canonical = load_canonical_topology()
+    canonical_names = [m["output"] for m in canonical]
+
+    active_monitors = discover_monitors()
+    if not active_monitors:
+        topo_len = max(len(canonical_names), cfg_size or DEFAULT_TOPOLOGY_SIZE)
+        return [], "", "", {}, topo_len, canonical_names
+
+    if left not in active_monitors:
+        left = active_monitors[0]
+    if right not in active_monitors:
+        right = active_monitors[-1]
+
+    topology_size = max(len(canonical_names), cfg_size or 0)
+    if topology_size == 0:
+        topology_size = max(len(active_monitors), DEFAULT_TOPOLOGY_SIZE)
+
+    active_slots: dict[str, int] = {}
+    for mon in active_monitors:
+        if mon in canonical_names:
+            active_slots[mon] = canonical_names.index(mon)
+
+    used_slots = set(active_slots.values())
+    for mon in active_monitors:
+        if mon not in active_slots:
+            for s in range(max(topology_size, len(active_monitors))):
+                if s not in used_slots:
+                    active_slots[mon] = s
+                    used_slots.add(s)
+                    break
+
+    if used_slots:
+        topology_size = max(topology_size, max(used_slots) + 1)
+
+    if not canonical_names:
+        canonical_names = list(active_monitors)
+
+    write_desktop_monitors_state(
+        active_monitors, left, right, active_slots, topology_size, canonical_names
+    )
+    return active_monitors, left, right, active_slots, topology_size, canonical_names
+
+
+def resolve_monitors() -> tuple[list[str], str, str]:
+    monitors, left, right, _, _, _ = resolve_topology()
+    return monitors, left, right
+
+
+def ensure_contiguous_layout(active_monitors: list[str], canonical_info: list[dict] | None = None) -> None:
+    if len(active_monitors) <= 1 or is_tam_pane():
+        return
+    if canonical_info is None:
+        canonical_info = load_canonical_topology()
+
+    # Connector names fix workspace slots, but carry no physical geometry.
+    # Auto positions and Lua expressions remain under compositor control.
+    if not canonical_info or not all(POSITION_RE.fullmatch(m.get("position", "")) for m in canonical_info):
+        return
+
+    canonical_map = {m["output"]: m for m in canonical_info}
+    live_details: dict[str, dict] = {}
+    try:
+        res = run_named("monitors")
+        if res.returncode == 0 and res.stdout:
+            data = json.loads(res.stdout)
+            if isinstance(data, list):
+                for m in data:
+                    name = str(m.get("name", ""))
+                    if MONITOR_RE.fullmatch(name) and not m.get("disabled"):
+                        live_details[name] = m
+    except Exception:
+        return
+
+    # If all canonical monitors are present, verify and restore canonical positions
+    if len(active_monitors) >= len(canonical_info) and canonical_map and all(m in live_details for m in canonical_map):
+        for name, c in canonical_map.items():
+            live = live_details.get(name)
+            if not live:
+                continue
+            cur_x = live.get("x", 0)
+            cur_y = live.get("y", 0)
+            c_pos = c.get("position", "")
+            m_pos = POSITION_RE.fullmatch(c_pos)
+            if m_pos:
+                can_x, can_y = int(m_pos.group(1)), int(m_pos.group(2))
+                if cur_x != can_x or cur_y != can_y:
+                    mode = c.get("mode", f"{live.get('width', 1920)}x{live.get('height', 1080)}@{round(live.get('refreshRate', 60))}")
+                    scale = c.get("scale", live.get("scale", 1.0))
+                    run_named("monitor-rule", [name, mode, c_pos, scale])
+        return
+
+    # Intermediate monitors missing: compress gaps
+    active_sorted = [m for m in canonical_info if m["output"] in active_monitors]
+    for mon in active_monitors:
+        if mon not in canonical_map and mon not in [m["output"] for m in active_sorted]:
+            active_sorted.append({"output": mon, "mode": "preferred", "position": "auto", "scale": 1.0, "x": 9999, "y": 0})
+
+    if len(active_sorted) <= 1:
+        return
+
+    current_x = 0
+    for idx, c in enumerate(active_sorted):
+        name = c["output"]
+        live = live_details.get(name)
+        if not live:
+            continue
+        width = live.get("width", 1920)
+        height = live.get("height", 1080)
+        scale = live.get("scale", 1.0) or 1.0
+        refresh = round(live.get("refreshRate", 60.0))
+        cur_x = live.get("x", 0)
+        cur_y = live.get("y", 0)
+        logical_w = int(round(width / scale))
+
+        if idx == 0:
+            current_x = cur_x + logical_w
+        else:
+            if cur_x > current_x:
+                new_pos = f"{current_x}x{cur_y}"
+                mode = c.get("mode") or f"{width}x{height}@{refresh}"
+                run_named("monitor-rule", [name, mode, new_pos, scale])
+                current_x += logical_w
+            else:
+                current_x = max(current_x, cur_x + logical_w)
+
+
+def current_mode() -> str:
+    raw = read_state_file("desktop-mode")
+    if raw in VALID_MODES:
+        return raw
+    return "mac"
+
+
+def notify_mode(mode: str, monitor_count: int) -> None:
+    labels = {
+        "tamlinux": ("Tamlinux Desktop mode", "Both bars show 1–5; odd workspaces open left and even workspaces open right."),
+        "mac": ("Mac Desktop mode", "Number keys switch one monitor; odd workspaces on left, even on right."),
+        "windows": (
+            "Windows Desktop mode",
+            f"Number keys switch all {max(1, monitor_count)} active monitor(s) as one set.",
+        ),
+    }
+    label, detail = labels.get(mode, ("", ""))
+    if not label:
+        return
+    try:
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": os.environ.get("HOME", ""),
+        }
+        for k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"):
+            if k in os.environ:
+                env[k] = os.environ[k]
+        subprocess.run(
+            ["/usr/bin/notify-send", "--app-name=Desktop Mode", "--icon=video-display", label, detail],
+            capture_output=True,
+            env=env,
+            timeout=2.0,
+        )
+    except Exception:
+        pass
+
+
+def set_mode(mode: str, monitors: list[str], topology_size: int = DEFAULT_TOPOLOGY_SIZE) -> None:
+    if mode not in VALID_MODES:
+        prog = os.path.basename(sys.argv[0])
+        sys.stderr.write(
+            f"Usage: {prog} {{toggle|tamlinux|mac|windows|status|indicator|switch NUMBER|move NUMBER|move-silent NUMBER|realign MONITOR NUMBER|monitors|preferences|reconcile}}\n"
+        )
+        sys.exit(2)
+    atomic_write_state("desktop-mode", mode + "\n")
+    with intent_lock():
+        atomic_write_state("desktop-intent", "")
+    if mode == "windows":
+        workspace = 1
+        try:
+            res = run_named("active-workspace")
+            if res.returncode == 0 and res.stdout:
+                data = json.loads(res.stdout)
+                ws = int(data.get("id", 1))
+                if ws > 0:
+                    workspace = ws
+        except Exception:
+            pass
+        desktop = desktop_for_workspace(workspace, max(1, topology_size))
+        atomic_write_state("desktop-current", str(desktop) + "\n")
+    notify_mode(mode, len(monitors))
+
+
+def monitor_snapshot() -> tuple[dict[str, int], str]:
+    active: dict[str, int] = {}
+    focused = ""
+    try:
+        res = run_named("monitors")
+        if res.returncode == 0 and res.stdout and len(res.stdout) <= MAX_HYPRCTL_OUTPUT:
+            monitors = json.loads(res.stdout)
+            if not isinstance(monitors, list):
+                return {}, ""
+            for m in monitors[:MAX_MONITOR_RECORDS]:
+                if not isinstance(m, dict):
+                    continue
+                name = str(m.get("name", ""))
+                workspace = m.get("activeWorkspace")
+                if not MONITOR_RE.fullmatch(name) or not isinstance(workspace, dict):
+                    continue
+                workspace_id = workspace.get("id")
+                if isinstance(workspace_id, int) and workspace_id > 0:
+                    active[name] = workspace_id
+                if m.get("focused"):
+                    focused = name
+    except Exception:
+        pass
+    return active, focused
+
+
+def focused_monitor() -> str:
+    return monitor_snapshot()[1]
+
+
+def normalize_number(raw: str) -> int:
+    try:
+        num = int(raw)
+    except (ValueError, TypeError):
+        sys.exit(2)
+    if num == 0:
+        num = 10
+    if 1 <= num <= 10:
+        return num
+    sys.exit(2)
+
+
+def dispatch_ok(result: subprocess.CompletedProcess) -> bool:
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    return result.returncode == 0 and "error" not in output.lower()
+
+
+def _named_ok(operation: str, payload: object = None) -> tuple[bool, bool]:
+    """Return (accepted, succeeded). A rejected command is not a fallback case."""
+    try:
+        result = run_named(operation, payload)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True, False
+    return True, dispatch_ok(result)
+
+
+def dispatch_batch(steps: list[tuple]) -> bool:
+    if not steps:
+        return True
+    _accepted, ok = _named_ok("batch", steps)
+    return ok
+
+
+def dispatch_focus_monitor(monitor: str) -> bool:
+    if not MONITOR_RE.fullmatch(monitor):
+        return False
+    _accepted, ok = _named_ok("focus-output", monitor)
+    if ok:
+        return True
+    _accepted, ok = _named_ok("focus-output-fallback", monitor)
+    return ok
+
+
+def dispatch_focus_workspace(workspace: int) -> bool:
+    _accepted, ok = _named_ok("focus-workspace", workspace)
+    if ok:
+        return True
+    _accepted, ok = _named_ok("focus-workspace-fallback", workspace)
+    return ok
+
+
+def dispatch_move_window(workspace: int, follow: bool) -> bool:
+    word = "follow" if follow else "stay"
+    _accepted, ok = _named_ok("move-window", [workspace, word])
+    if ok:
+        return True
+    _accepted, ok = _named_ok("move-window-fallback", [workspace, word])
+    return ok
+
+
+def existing_workspaces() -> dict[int, str]:
+    """Workspace id -> output for every existing normal workspace; {} if unknown."""
+    try:
+        res = run_named("workspaces")
+        if res.returncode != 0 or not res.stdout or len(res.stdout) > MAX_HYPRCTL_OUTPUT:
+            return {}
+        data = json.loads(res.stdout)
+    except (json.JSONDecodeError, OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    found: dict[int, str] = {}
+    for workspace in data:
+        if not isinstance(workspace, dict):
+            continue
+        number, monitor = workspace.get("id"), workspace.get("monitor")
+        if (isinstance(number, int) and not isinstance(number, bool) and number > 0
+                and isinstance(monitor, str) and MONITOR_RE.fullmatch(monitor)):
+            found[number] = monitor
+    return found
+
+
+def placement_steps(assignments: list[tuple[str, int]], existing: dict[int, str]) -> list[tuple]:
+    # Move workspaces by name: a bare "move the focused workspace" step moves
+    # whatever another batch focused in between (2026-10-19 VT-switch
+    # incident). A missing workspace is created by focusing it on its output.
+    steps: list[tuple] = []
+    for monitor, workspace in assignments:
+        if workspace in existing and existing[workspace] != monitor:
+            steps.append(("move-workspace-to", (workspace, monitor)))
+    for monitor, workspace in assignments:
+        steps.append(("focus-output", monitor))
+        steps.append(("focus-workspace", workspace))
+    return steps
+
+
+def place_workspace(workspace: int, monitor: str) -> bool:
+    if not MONITOR_RE.fullmatch(monitor):
+        return False
+    existing = existing_workspaces()
+    if dispatch_batch(placement_steps([(monitor, workspace)], existing)):
+        return True
+    # String dispatchers, still naming the workspace.
+    if workspace in existing and existing[workspace] != monitor:
+        _accepted, moved = _named_ok("move-workspace-fallback", [workspace, monitor])
+        if not moved:
+            return False
+    return dispatch_focus_monitor(monitor) and dispatch_focus_workspace(workspace)
+
+
+def switch_mac(workspace: int, monitors: list[str], left_monitor: str, right_monitor: str) -> bool:
+    ensure_tam_pane_independent()
+    if len(monitors) <= 1 or left_monitor == right_monitor:
+        return dispatch_focus_workspace(workspace)
+
+    monitor = left_monitor if (workspace % 2 == 1) else right_monitor
+    if monitor not in monitors:
+        return dispatch_focus_workspace(workspace)
+    return place_workspace(workspace, monitor) and dispatch_focus_workspace(workspace)
+
+
+def windows_assignments(
+    desktop: int,
+    monitors: list[str],
+    slots: dict[str, int] | None = None,
+    topology_size: int | None = None,
+) -> list[tuple[str, int]]:
+    """(output, workspace) for every active output on DESKTOP in Windows mode."""
+    if slots is None or topology_size is None:
+        canonical = load_canonical_topology()
+        canonical_names = [m["output"] for m in canonical]
+        # If monitors match canonical topology, anchor to canonical slots
+        if canonical_names and any(m in canonical_names for m in monitors):
+            topology_size = max(len(canonical_names), DEFAULT_TOPOLOGY_SIZE)
+            slots = {m: canonical_names.index(m) for m in monitors if m in canonical_names}
+            # Unmapped monitors get remaining slots
+            used = set(slots.values())
+            for m in monitors:
+                if m not in slots:
+                    for s in range(topology_size):
+                        if s not in used:
+                            slots[m] = s
+                            used.add(s)
+                            break
+        else:
+            topology_size = max(1, len(monitors))
+            slots = {m: idx for idx, m in enumerate(monitors)}
+
+    assignments = []
+    for mon in monitors:
+        slot = slots.get(mon, 0)
+        ws = workspace_for_slot(desktop, slot, topology_size)
+        assignments.append((mon, ws))
+    return assignments
+
+
+def switch_windows(
+    desktop: int,
+    monitors: list[str],
+    slots: dict[str, int] | None = None,
+    topology_size: int | None = None,
+    intent: dict | None = None,
+    target: str | None = None,
+) -> bool:
+    original_monitor = focused_monitor()
+    if _TIMELINE is not None:
+        _TIMELINE["origin"] = original_monitor or None
+    if not monitors:
+        if intent is not None:
+            timeline_event("placement-observed", result="partial", reason="no-outputs")
+            return False
+        switched = dispatch_focus_workspace(desktop)
+        if switched and intent is None:
+            atomic_write_state("desktop-current", str(desktop) + "\n")
+        return switched
+
+    ensure_tam_pane_independent()
+
+    # Include absent canonical outputs: a surviving set's snapshot cannot
+    # establish their completion. New connectors use the resolved slots.
+    targets = [target] if target else list(monitors)
+    if intent is not None and target is None:
+        for item in load_canonical_topology():
+            name = item["output"]
+            if name not in targets and len(targets) < MAX_MONITORS:
+                targets.append(name)
+        if slots is not None:
+            slots = dict(slots)
+            for index, item in enumerate(load_canonical_topology()):
+                slots.setdefault(item["output"], index)
+    assignments = windows_assignments(desktop, targets, slots, topology_size)
+    timeline_event("placement-start", requested=desktop,
+                   assignments=dict(assignments), origin=original_monitor or None)
+    active, observed_focus = monitor_snapshot()
+    if original_monitor not in active and observed_focus in active:
+        timeline_event("origin-adopted", previous=original_monitor or None, origin=observed_focus)
+        original_monitor = observed_focus
+    assignments.sort(key=lambda item: item[0] != original_monitor)
+    outcomes = dict(intent.get("outputs", {})) if intent else {}
+    for mon, ws in assignments:
+        item = dict(outcomes.get(mon, {"attempts": 0, "deadline_ns": 0}))
+        now = time.monotonic_ns()
+        item.update(expected=ws, observed=active.get(mon, 0))
+        if active.get(mon) == ws:
+            item["result"] = "aligned"
+        elif mon not in active:
+            item["result"] = "missing"
+        else:
+            if item.get("result") in ("aligned", "missing") and (item["attempts"] or item["deadline_ns"]):
+                # Placed (or absent) when last observed and displaced since: a
+                # new compositor event, such as the HP returning from an HPD
+                # drop hours later on another workspace. It gets a fresh bounded
+                # budget. A pending or expired placement keeps its spent one, so
+                # duplicate events cannot renew retries of a rejection.
+                timeline_event("retry-renewed", output=mon, previous=item["result"],
+                               expected=ws, observed=item["observed"])
+                item["attempts"] = 0
+                item["deadline_ns"] = 0
+            if not item["deadline_ns"]:
+                item["deadline_ns"] = now + int(INTENT_DEADLINE * 1e9)
+            item["result"] = "pending"
+            if item["attempts"] < INTENT_ATTEMPTS and time.monotonic_ns() < item["deadline_ns"]:
+                if intent is not None and not intent_is_current(intent["generation"]):
+                    timeline_event("superseded", generation=intent["generation"])
+                    return False
+                # Persist before IPC: a killed worker must not replenish its
+                # budget. Each output is independent of another's rejection.
+                item["attempts"] += 1
+                outcomes[mon] = item
+                if intent is not None and not save_output_progress(intent, outcomes):
+                    return False
+                dispatch_batch([("select-output-workspace", (ws, mon))])
+                active, _ = monitor_snapshot()
+                item["observed"] = active.get(mon, 0)
+                if item["observed"] == ws:
+                    item["result"] = "aligned"
+                elif mon not in active:
+                    item["result"] = "missing"
+            if (item["result"] == "pending" and
+                    (item["attempts"] >= INTENT_ATTEMPTS or time.monotonic_ns() >= item["deadline_ns"])):
+                item["result"] = "expired"
+                timeline_event("retry-expired", severity="warning", output=mon,
+                               expected=ws, observed=item["observed"], attempts=item["attempts"])
+        outcomes[mon] = item
+    if intent is not None and not save_output_progress(intent, outcomes):
+        timeline_event("superseded", generation=intent["generation"])
+        return False
+    active, focused = monitor_snapshot()
+    unmatched = [mon for mon, ws in assignments if active.get(mon) != ws]
+    switched = not unmatched and bool(focused) and focused in active
+    if original_monitor in active:
+        switched = switched and focused == original_monitor
+
+    if switched and intent is None and target is None:
+        atomic_write_state("desktop-current", str(desktop) + "\n")
+    timeline_event("placement-observed", requested=desktop, focused=focused or None,
+                   outputs={mon: {"expected": ws, "observed": active.get(mon),
+                                  "result": "aligned" if active.get(mon) == ws else "incomplete"}
+                            for mon, ws in assignments},
+                   result="complete" if switched else "partial",
+                   severity="info" if switched else "warning")
+    return switched
+
+
+def realign_monitor(
+    monitor: str,
+    desktop: int,
+    monitors: list[str],
+    slots: dict[str, int] | None,
+    topology_size: int | None,
+) -> bool:
+    """Bring one monitor back to its slot's workspace for DESKTOP, leaving the
+    rest of the set untouched (Windows mode only)."""
+    if current_mode() != "windows" or monitor not in monitors:
+        return False
+    intent = read_desktop_intent()
+    if intent:
+        desktop = intent["desktop"]
+    if slots is None or topology_size is None or monitor not in slots:
+        slot = monitors.index(monitor)
+        size = max(1, len(monitors))
+    else:
+        slot = slots[monitor]
+        size = max(1, topology_size)
+    try:
+        workspace = workspace_for_slot(desktop, slot, size)
+    except ValueError:
+        return False
+    with compositor_budget():
+        return switch_windows(desktop, monitors, slots, topology_size, intent, target=monitor)
+
+
+def switch_desktop(
+    num_str: str,
+    monitors: list[str],
+    left_monitor: str,
+    right_monitor: str,
+    slots: dict[str, int] | None = None,
+    topology_size: int | None = None,
+    reason: str = "explicit",
+    intent: dict | None = None,
+) -> bool:
+    number = normalize_number(num_str)
+    mode = current_mode()
+    with timeline_action("switch", requested=number, mode=mode, reason=reason,
+                         origin=None, outputs=monitors[:MAX_MONITORS]) as result, compositor_budget(mode == "windows"):
+        if mode == "windows":
+            intent = intent or publish_desktop_intent(number, focused_monitor())
+            deadline = time.monotonic() + INTENT_DEADLINE
+            switched = False
+            for attempt in range(INTENT_ATTEMPTS):
+                latest = read_desktop_intent()
+                if latest is None:
+                    break
+                if _TIMELINE is not None:
+                    _TIMELINE.update(generation=latest["generation"], requested=latest["desktop"])
+                switched = switch_windows(latest["desktop"], monitors, slots, topology_size, latest)
+                if finish_desktop_intent(latest, switched):
+                    break
+                timeline_event("superseded", generation=latest["generation"])
+                if time.monotonic() >= deadline:
+                    switched = False
+                    break
+                monitors, left_monitor, right_monitor, slots, topology_size, _ = resolve_topology()
+            else:
+                switched = False
+        elif mode == "mac":
+            switched = switch_mac(number, monitors, left_monitor, right_monitor)
+        else:
+            ensure_tam_pane_independent()
+            switched = dispatch_focus_workspace(number)
+            if switched:
+                atomic_write_state("desktop-current", str(number) + "\n")
+        result["result"] = "complete" if switched else "partial"
+    if not switched:
+        sys.stderr.write(f"tam-desktop-mode: warning: desktop switch {number} incomplete\n")
+    return switched
+
+
+def move_window(
+    num_str: str,
+    silent: bool,
+    monitors: list[str],
+    left_monitor: str,
+    right_monitor: str,
+    slots: dict[str, int] | None = None,
+    topology_size: int | None = None,
+) -> None:
+    number = normalize_number(num_str)
+    mode = current_mode()
+
+    if mode == "windows":
+        monitor = focused_monitor()
+        if slots and monitor in slots:
+            slot = slots[monitor]
+        elif monitor in monitors:
+            slot = monitors.index(monitor)
+        else:
+            slot = 0
+        k = topology_size or max(1, len(monitors))
+        target = workspace_for_slot(number, slot, k)
+    else:
+        target = number
+        monitor = left_monitor if (target % 2 == 1) else right_monitor
+
+    if not dispatch_move_window(target, False):
+        raise RuntimeError("window move did not complete")
+
+    if silent:
+        return
+
+    if mode != "windows":
+        ensure_tam_pane_independent()
+
+    if mode == "windows" and monitors:
+        if not switch_desktop(str(number), monitors, left_monitor, right_monitor, slots, topology_size,
+                              reason="move-follow"):
+            sys.stderr.write("tam-desktop-mode: warning: destination monitor set switch incomplete\n")
+        if monitor in monitors and not dispatch_focus_monitor(monitor):
+            sys.stderr.write("tam-desktop-mode: warning: could not restore focused monitor\n")
+    elif mode != "windows" and len(monitors) > 1 and monitor in monitors:
+        if not dispatch_focus_monitor(monitor) or not dispatch_focus_workspace(target):
+            raise RuntimeError("destination workspace did not activate")
+    else:
+        if not silent:
+            if not dispatch_focus_workspace(target):
+                raise RuntimeError("destination workspace did not activate")
+
+
+def all_dpms_off(monitors_json: object) -> bool:
+    """True when every enabled monitor reports dpmsStatus false (the desktop is dark).
+
+    An empty or malformed list is *not* "all off": when in doubt, reconcile.
+    """
+    if not isinstance(monitors_json, list):
+        return False
+    enabled = [
+        m for m in monitors_json[:MAX_MONITOR_RECORDS]
+        if isinstance(m, dict) and MONITOR_RE.fullmatch(str(m.get("name", ""))) and not m.get("disabled")
+    ]
+    return bool(enabled) and all(m.get("dpmsStatus") is False for m in enabled)
+
+
+def desktop_is_dark() -> bool:
+    try:
+        res = run_named("monitors")
+        if res.returncode != 0 or not res.stdout or len(res.stdout) > MAX_HYPRCTL_OUTPUT:
+            return False
+        return all_dpms_off(json.loads(res.stdout))
+    except (json.JSONDecodeError, OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def dpms_off(monitor: str) -> bool:
+    if not MONITOR_RE.fullmatch(monitor):
+        return False
+    _accepted, ok = _named_ok("dpms", [monitor, "off"])
+    if ok:
+        return True
+    _accepted, ok = _named_ok("dpms-fallback", [monitor, "off"])
+    return ok
+
+
+def dpms_on(monitor: str) -> bool:
+    if not MONITOR_RE.fullmatch(monitor):
+        return False
+    _accepted, ok = _named_ok("dpms", [monitor, "on"])
+    if not ok:
+        _accepted, ok = _named_ok("dpms-fallback", [monitor, "on"])
+    # The workaround modesets the real DP-2 itself. Without live compositor
+    # actions (an isolated proof) the dpms call was only recorded, so the
+    # display never went dark and must not be retrained.
+    if ok and monitor == "DP-2" and os.environ.get("TAMLINUX_COMPOSITOR_LIVE_ACTIONS") == "1":
+        workaround = os.path.expanduser("~/.local/bin/msi-mp161-resume-workaround")
+        if os.path.isfile(workaround) and os.access(workaround, os.X_OK):
+            try:
+                # The retrain lasts longer than the bar's action deadline.
+                # Detach its streams so helper completion cannot wait for a
+                # descendant holding the QML/keyboard caller's pipes open.
+                subprocess.Popen([workaround, "--once"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except OSError:
+                pass
+    return ok
+
+
+def reconcile(reason: str = "explicit") -> str:
+    with timeline_action("reconcile", reason=reason, origin=None) as result, compositor_budget(current_mode() == "windows"):
+        outcome = _reconcile()
+        result["result"] = {"reconciled": "complete", "reconciled: aligned": "aligned",
+                            "deferred: dpms off": "deferred"}.get(outcome, "partial")
+        return outcome
+
+
+def _reconcile() -> str:
+    monitors, left, right, slots, topology_size, canonical_names = resolve_topology()
+    canonical_info = load_canonical_topology()
+    mode = current_mode()
+    # Preserve geometry across known panels' temporary HPD loss/return. Genuine
+    # new connectors retain the existing topology path; fixed slots survive loss.
+    known = {m["output"] for m in canonical_info}
+    if mode != "windows" or not known or any(m not in known for m in monitors):
+        ensure_contiguous_layout(monitors, canonical_info)
+    outcome = "reconciled"
+    if mode == "windows" and monitors:
+        # A panel dropping HPD while the desktop is dark (the HP does this ~7 s
+        # after every DPMS-off) is panel behaviour, not a topology change.
+        # Re-anchoring focus then makes Hyprland reset every ext-idle-notify
+        # timer, so hypridle never reaches its suspend rule (2026-09-17
+        # incident). Record the state, skip the dispatch batch; Hyprland's own
+        # remembered-workspace logic restores the panel's workspace on return.
+        if desktop_is_dark():
+            outcome = "deferred: dpms off"
+        else:
+            intent = read_desktop_intent()
+            curr = str(intent["desktop"]) if intent else read_state_file("desktop-current")
+            try:
+                desktop = int(curr) if curr else 1
+            except ValueError:
+                desktop = 1
+            if _TIMELINE is not None:
+                _TIMELINE.update(requested=desktop, outputs=monitors[:MAX_MONITORS])
+                if intent:
+                    _TIMELINE["generation"] = intent["generation"]
+            # Hyprland usually restores a returning output's workspace itself.
+            # Dispatching over an aligned set only risks moving it.
+            active, _focused = monitor_snapshot()
+            assignments = windows_assignments(desktop, monitors, slots, topology_size)
+            if (intent is None and assignments and
+                    all(active.get(mon) == ws for mon, ws in assignments)):
+                outcome = "reconciled: aligned"
+            else:
+                if intent:
+                    switched = switch_windows(desktop, monitors, slots, topology_size, intent)
+                    current = finish_desktop_intent(intent, switched)
+                else:
+                    switched = switch_windows(desktop, monitors, slots, topology_size)
+                    current = True
+                if not switched or not current:
+                    outcome = "incomplete: workspace placement"
+                elif assignments and all(active.get(mon) == ws for mon, ws in assignments):
+                    outcome = "reconciled: aligned"
+    write_desktop_monitors_state(monitors, left, right, slots, topology_size, canonical_names)
+    return outcome
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+
+    if cmd == "status":
+        sys.stdout.write(current_mode() + "\n")
+        return
+    if cmd == "indicator":
+        ind = {"tamlinux": "T", "mac": "M", "windows": "W"}.get(current_mode(), "M")
+        sys.stdout.write(ind + "\n")
+        return
+    if cmd == "preferences":
+        sys.stdout.write(json.dumps({"unusedMonitorTimeout": load_unused_monitor_timeout()}) + "\n")
+        return
+
+    intent = None
+    follow_generation = 0
+    if cmd == "accept-switch":
+        if len(sys.argv) not in (3, 4):
+            sys.exit(2)
+        number = normalize_number(sys.argv[2])
+        origin = sys.argv[3] if len(sys.argv) == 4 else focused_monitor()
+        if origin and not MONITOR_RE.fullmatch(origin):
+            sys.exit(2)
+        if current_mode() == "windows":
+            publish_desktop_intent(number, origin)
+        else:
+            sys.exit(2)
+        return
+    if cmd == "switch":
+        if len(sys.argv) < 3:
+            sys.exit(2)
+        number = normalize_number(sys.argv[2])
+        if current_mode() == "windows":
+            if len(sys.argv) > 3 and sys.argv[3] == "follow-timer":
+                latest = read_desktop_intent()
+                follow_generation = latest["generation"] if latest else 0
+            else:
+                intent = publish_desktop_intent(number, focused_monitor())
+
+    if cmd in SET_COMMANDS and acquire_command_lock() is None:
+        timeline_event("busy", severity="warning", action=cmd,
+                       result="pending" if intent else "not-applied",
+                       generation=intent["generation"] if intent else None)
+        sys.stderr.write("tam-desktop-mode: busy: another desktop change is still running\n")
+        if intent:
+            sys.stderr.write("tam-desktop-mode: latest desktop request retained for reconciliation\n")
+        sys.exit(BUSY_EXIT)
+
+    monitors, left_monitor, right_monitor, slots, topology_size, _ = resolve_topology()
+
+    if cmd == "toggle":
+        curr = current_mode()
+        next_mode = "mac" if curr == "tamlinux" else ("windows" if curr == "mac" else "tamlinux")
+        set_mode(next_mode, monitors, topology_size)
+    elif cmd in ("tamlinux", "mac", "windows"):
+        set_mode(cmd, monitors, topology_size)
+    elif cmd == "switch":
+        if len(sys.argv) < 3:
+            sys.exit(2)
+        reason = "follow-timer" if len(sys.argv) > 3 and sys.argv[3] == "follow-timer" else "explicit"
+        if reason == "follow-timer" and current_mode() == "windows":
+            latest = read_desktop_intent()
+            if (latest["generation"] if latest else 0) != follow_generation:
+                timeline_event("follow-deferred", reason=reason, result="superseded")
+                return
+            if latest and not latest["complete"]:
+                # The focus snapshot can show an intermediate old workspace
+                # during a wake. Repair the accepted request, not that snapshot.
+                intent = latest
+            else:
+                active, focused = monitor_snapshot()
+                workspace = active.get(focused, 0)
+                if not workspace or desktop_for_workspace(workspace, topology_size) != number:
+                    timeline_event("follow-deferred", reason=reason, result="stale-observation")
+                    return
+                intent = publish_desktop_intent(number, focused, follow_generation)
+        if not switch_desktop(str(intent["desktop"]) if intent else sys.argv[2], monitors,
+                              left_monitor, right_monitor, slots, topology_size, reason, intent):
+            sys.exit(1)
+    elif cmd == "move":
+        if len(sys.argv) < 3:
+            sys.exit(2)
+        move_window(sys.argv[2], False, monitors, left_monitor, right_monitor, slots, topology_size)
+    elif cmd == "move-silent":
+        if len(sys.argv) < 3:
+            sys.exit(2)
+        move_window(sys.argv[2], True, monitors, left_monitor, right_monitor, slots, topology_size)
+    elif cmd == "realign":
+        if len(sys.argv) < 4 or not MONITOR_RE.fullmatch(sys.argv[2]):
+            sys.exit(2)
+        if not realign_monitor(sys.argv[2], normalize_number(sys.argv[3]), monitors, slots, topology_size):
+            sys.stderr.write(f"tam-desktop-mode: warning: realign of {sys.argv[2]} incomplete\n")
+            sys.exit(1)
+    elif cmd in ("apply-intent", "retry-intent"):
+        intent = read_desktop_intent()
+        if cmd == "retry-intent" and intent and current_mode() == "windows":
+            intent = publish_desktop_intent(intent["desktop"], focused_monitor())
+        if current_mode() == "windows" and intent:
+            if not switch_desktop(str(intent["desktop"]), monitors, left_monitor, right_monitor,
+                                  slots, topology_size, "bar-ingress", intent):
+                sys.exit(1)
+    elif cmd == "reconcile":
+        reason = "output-change" if len(sys.argv) > 2 and sys.argv[2] == "output-change" else "explicit"
+        outcome = reconcile(reason)
+        sys.stdout.write(outcome + "\n")
+        if outcome.startswith("incomplete:"):
+            sys.exit(1)
+    elif cmd == "dpms-off":
+        if len(sys.argv) < 3 or not MONITOR_RE.fullmatch(sys.argv[2]):
+            sys.exit(2)
+        with timeline_action("power", output=sys.argv[2], requested="off", reason="idle") as result:
+            ok = dpms_off(sys.argv[2])
+            result["result"] = "complete" if ok else "failure"
+        if not ok:
+            sys.stderr.write(f"tam-desktop-mode: warning: dpms-off of {sys.argv[2]} failed\n")
+            sys.exit(1)
+    elif cmd == "dpms-on":
+        if len(sys.argv) < 3 or not MONITOR_RE.fullmatch(sys.argv[2]):
+            sys.exit(2)
+        with timeline_action("power", output=sys.argv[2], requested="on", reason="wake") as result:
+            ok = dpms_on(sys.argv[2])
+            result["result"] = "complete" if ok else "failure"
+        if not ok:
+            sys.stderr.write(f"tam-desktop-mode: warning: dpms-on of {sys.argv[2]} failed\n")
+            sys.exit(1)
+    elif cmd == "monitors":
+        sys.stdout.write(f"Monitor set ({len(monitors)}): {', '.join(monitors) or '(unavailable)'}\n")
+        sys.stdout.write(f"Topology size: {topology_size}\n")
+        sys.stdout.write(f"Slots: {json.dumps(slots)}\n")
+        sys.stdout.write(f"Left endpoint:  {left_monitor or '(unavailable)'}\n")
+        sys.stdout.write(f"Right endpoint: {right_monitor or '(unavailable)'}\n")
+    elif cmd in ("-h", "--help", "help"):
+        prog = os.path.basename(sys.argv[0])
+        sys.stdout.write(f"""Usage: {prog} [command]
+
+Commands:
+  preferences     Print configured preferences as JSON
+  status          Print current mode (tamlinux, mac, windows)
+  indicator       Print indicator character (O, M, W)
+  toggle          Cycle through desktop modes (tamlinux -> mac -> windows)
+  tamlinux         Switch to Tamlinux mode
+  mac             Switch to Mac mode
+  windows         Switch to Windows mode
+  switch NUM      Switch to workspace / monitor-set desktop NUM (1-10, 0=10)
+  move NUM        Move active window to desktop NUM and follow
+  move-silent NUM Move active window to desktop NUM without following
+  realign MON NUM Bring one monitor back to desktop NUM without moving the rest of the set
+  reconcile       Re-anchor displays, compress layout gaps, and sync desktop
+  monitors        Print detected monitor assignments
+  dpms-off MON    Power down (DPMS off) single monitor MON
+  dpms-on MON     Power up (DPMS on) single monitor MON
+""")
+    else:
+        prog = os.path.basename(sys.argv[0])
+        sys.stderr.write(
+            f"Usage: {prog} {{toggle|tamlinux|mac|windows|status|indicator|switch NUMBER|move NUMBER|move-silent NUMBER|realign MONITOR NUMBER|monitors|preferences|reconcile|dpms-off MONITOR|dpms-on MONITOR}}\n"
+        )
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as err:
+        sys.stderr.write(f"tam-desktop-mode: {err}\n")
+        sys.exit(1)

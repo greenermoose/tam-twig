@@ -1,0 +1,312 @@
+#!/bin/bash
+
+# tam-capture-region — pick a screen region over frozen screen content.
+#
+#   tam-capture-region [region|windows|smart|fullscreen] [--keep-freeze] [--match-monitor]
+#   tam-capture-region --take-fullscreen | --take-window
+#
+# Ported from omarchy 4.0.4 (omarchy-capture-region) for plan 18 R4.9, with
+# its own marker files. tam-capture-screenshot and tam-capture-screenrecording
+# pick with it. The picker clears marker files before starting slurp.
+#
+# Prints the picked geometry in slurp's "X,Y WxH" format, or exits 1 when the
+# pick is cancelled.
+#
+#   region          freeform selection
+#   windows         snap selection to a monitor or window rectangle
+#   smart           freeform with window/monitor rects hinted; a bare click
+#                   (area < 20px^2) snaps to the rectangle it landed in
+#   fullscreen      the focused monitor, no interaction
+#
+#   --keep-freeze   keep the compositor frozen and print tam-pane-freeze
+#                   on the first line (empty if freeze failed)
+#   --match-monitor print "monitor:NAME" instead when the picked geometry
+#                   exactly matches a monitor
+#
+# Copyright (c) David Heinemeier Hansson
+#
+# Permission is hereby granted, free of charge, to any person obtaining
+# a copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to
+# the following conditions:
+#
+# The above copyright notice and this permission notice shall be
+# included in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/tamlinux-capture"
+umask 077
+[[ ! -L $RUNTIME_DIR ]] || exit 1
+mkdir -p -- "$RUNTIME_DIR" || exit 1
+[[ -O $RUNTIME_DIR && $(stat -c %a "$RUNTIME_DIR") == 700 ]] || exit 1
+FULLSCREEN_MARKER="$RUNTIME_DIR/tamlinux-capture-region-fullscreen"
+WINDOW_MARKER="$RUNTIME_DIR/tamlinux-capture-region-window"
+
+# Hidden group members and windows stacked at identical geometry collapse to
+# one rectangle: slurp cannot tell them apart, and duplicates would stall the
+# Tab cycle on the first copy.
+window_rects() {
+  tam-pane msg windows 2>/dev/null | awk -F'\t' '
+    $1 == "window" {
+      x = ""; y = ""; w = ""; h = ""; sp = 0
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "x=") == 1) x = substr($i, 3)
+        else if (index($i, "y=") == 1) y = substr($i, 3)
+        else if (index($i, "w=") == 1) w = substr($i, 3)
+        else if (index($i, "h=") == 1) h = substr($i, 3)
+        else if ($i == "scratchpad=1") sp = 1
+      }
+      if (!sp && w > 0 && h > 0) print x "," y " " w "x" h
+    }
+  ' | sort -u
+}
+
+monitor_rects() {
+  tam-pane msg monitors 2>/dev/null | awk -F'\t' '
+    $1 == "monitor" {
+      x = 0; y = 0; w = 0; h = 0
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "x=") == 1) x = substr($i, 3)
+        else if (index($i, "y=") == 1) y = substr($i, 3)
+        else if (index($i, "w=") == 1) w = substr($i, 3)
+        else if (index($i, "h=") == 1) h = substr($i, 3)
+      }
+      if (w > 0 && h > 0) print x "," y " " w "x" h
+    }
+  '
+}
+
+get_rectangles() {
+  monitor_rects
+  window_rects
+}
+
+focused_monitor_geo() {
+  tam-pane msg monitors 2>/dev/null | awk -F'\t' '
+    $1 == "monitor" {
+      x = 0; y = 0; w = 0; h = 0; focused = 0
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "x=") == 1) x = substr($i, 3)
+        else if (index($i, "y=") == 1) y = substr($i, 3)
+        else if (index($i, "w=") == 1) w = substr($i, 3)
+        else if (index($i, "h=") == 1) h = substr($i, 3)
+        else if ($i == "focused=1") focused = 1
+      }
+      if (focused && w > 0 && h > 0) { print x "," y " " w "x" h; exit 0 }
+    }
+  '
+}
+
+# slurp highlights the smallest box containing the point and keeps the first
+# one on a tie, so overlapping rectangles resolve the same way here (e.g.
+# floating over tiled). Reads candidates on stdin and leaves the answer in
+# RESOLVED_RECT; returns 1 when no candidate contains the point. Assigning to
+# a global rather than printing keeps the probing in warp_point_in fork-free.
+resolve_rect_at() {
+  local x=$1 y=$2
+  local rect area
+  local smallest_area=0
+
+  RESOLVED_RECT=""
+
+  while IFS= read -r rect; do
+    [[ $rect =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]] || continue
+    ((x >= BASH_REMATCH[1] && x < BASH_REMATCH[1] + BASH_REMATCH[3] && y >= BASH_REMATCH[2] && y < BASH_REMATCH[2] + BASH_REMATCH[4])) || continue
+
+    area=$((BASH_REMATCH[3] * BASH_REMATCH[4]))
+    if [[ -z $RESOLVED_RECT ]] || ((area < smallest_area)); then
+      RESOLVED_RECT=$rect
+      smallest_area=$area
+    fi
+  done
+
+  [[ -n $RESOLVED_RECT ]]
+}
+
+# A rectangle whose center is covered by a smaller one cannot be selected by
+# warping to that center: slurp would go on highlighting the coverer. Probe
+# points inside the rectangle, nearest its center first, for one that resolves
+# back to it, and leave that point in WARP_X / WARP_Y. Returns 1 when the
+# rectangle is buried well enough that no point resolves to it, in which case
+# hovering could not reach it either.
+warp_point_in() {
+  local rect=$1 candidates=$2
+  [[ $rect =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]] || return 1
+  local rect_x=${BASH_REMATCH[1]} rect_y=${BASH_REMATCH[2]}
+  local rect_width=${BASH_REMATCH[3]} rect_height=${BASH_REMATCH[4]}
+  local probe x y
+
+  for probe in "${WARP_PROBES[@]}"; do
+    x=$((rect_x + rect_width * ${probe% *} / 8))
+    y=$((rect_y + rect_height * ${probe#* } / 8))
+
+    resolve_rect_at "$x" "$y" <<<"$candidates" || continue
+    [[ $RESOLVED_RECT == "$rect" ]] || continue
+
+    WARP_X=$x
+    WARP_Y=$y
+    return 0
+  done
+
+  return 1
+}
+
+# Whatever slurp is highlighting under the cursor. It is fed monitor rects as
+# well as window rects, so a cursor in a gap or over the bar highlights the
+# monitor rather than any window.
+geo_at_cursor() {
+  local x y
+  read -r x y < <(tam-pane msg cursor 2>/dev/null | awk -F'\t' '
+    $1 == "cursor" {
+      cx = 0; cy = 0
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "x=") == 1) cx = substr($i, 3)
+        else if (index($i, "y=") == 1) cy = substr($i, 3)
+      }
+      print cx, cy; exit 0
+    }
+  ')
+
+  if resolve_rect_at "$x" "$y" < <(window_rects) || resolve_rect_at "$x" "$y" < <(monitor_rects); then
+    echo "$RESOLVED_RECT"
+  else
+    focused_monitor_geo
+  fi
+}
+
+# The --take-* modes flag the intent with a marker file and dismiss slurp.
+if [[ ${1:-} == "--take-fullscreen" ]]; then
+  pgrep -x slurp >/dev/null || exit 0
+  touch "$FULLSCREEN_MARKER"
+  pkill -x slurp
+  exit 0
+fi
+
+if [[ ${1:-} == "--take-window" ]]; then
+  pgrep -x slurp >/dev/null || exit 0
+  touch "$WINDOW_MARKER"
+  pkill -x slurp
+  exit 0
+fi
+
+MODE=smart
+KEEP_FREEZE=false
+MATCH_MONITOR=false
+
+for arg in "$@"; do
+  case $arg in
+  --keep-freeze) KEEP_FREEZE=true ;;
+  --match-monitor) MATCH_MONITOR=true ;;
+  *) MODE=$arg ;;
+  esac
+done
+
+# Runs slurp; an empty result with a marker present means one of the --take-*
+# binds was pressed, so the highlighted rectangle or the monitor is the
+# selection.
+pick() {
+  local selection
+  rm -f "$FULLSCREEN_MARKER" "$WINDOW_MARKER"
+  selection=$(slurp "$@" 2>/dev/null)
+
+  if [[ -z $selection && -e $FULLSCREEN_MARKER ]]; then
+    rm -f "$FULLSCREEN_MARKER"
+    selection=$(focused_monitor_geo)
+  elif [[ -z $selection && -e $WINDOW_MARKER ]]; then
+    rm -f "$WINDOW_MARKER"
+    selection=$(geo_at_cursor)
+  fi
+
+  printf '%s' "$selection"
+}
+
+FREEZE_PID=""
+freeze_screen() {
+  if tam-pane msg dispatch freeze on >/dev/null 2>&1; then
+    FREEZE_PID="tam-pane-freeze"
+  fi
+}
+
+cleanup_freeze() {
+  [[ $KEEP_FREEZE == true && -n $SELECTION ]] && return
+  if [[ $FREEZE_PID == "tam-pane-freeze" ]]; then
+    tam-pane msg dispatch freeze off >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_freeze EXIT
+
+case "$MODE" in
+region)
+  freeze_screen
+  SELECTION=$(pick)
+  ;;
+windows)
+  freeze_screen
+  SELECTION=$(get_rectangles | pick -r)
+  ;;
+fullscreen)
+  SELECTION=$(focused_monitor_geo)
+  ;;
+smart | *)
+  RECTS=$(get_rectangles)
+  freeze_screen
+  SELECTION=$(echo "$RECTS" | pick)
+
+  # A bare click (area < 20px^2) snaps to whichever rectangle it landed in,
+  # so users don't end up with accidental 2px captures. X and Y can be
+  # negative (Hyprland monitor positions in multi-display layouts).
+  if [[ $SELECTION =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]] && ((BASH_REMATCH[3] * BASH_REMATCH[4] < 20)); then
+    click_x=${BASH_REMATCH[1]}
+    click_y=${BASH_REMATCH[2]}
+
+    while IFS= read -r rect; do
+      [[ $rect =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]] || continue
+      rect_x=${BASH_REMATCH[1]}
+      rect_y=${BASH_REMATCH[2]}
+      rect_width=${BASH_REMATCH[3]}
+      rect_height=${BASH_REMATCH[4]}
+
+      if ((click_x >= rect_x && click_x < rect_x + rect_width && click_y >= rect_y && click_y < rect_y + rect_height)); then
+        SELECTION="${rect_x},${rect_y} ${rect_width}x${rect_height}"
+        break
+      fi
+    done <<<"$RECTS"
+  fi
+  ;;
+esac
+
+[[ $KEEP_FREEZE == true ]] && echo "$FREEZE_PID"
+
+[[ -n $SELECTION ]] || exit 1
+
+if [[ $MATCH_MONITOR == true ]]; then
+  monitor=$(tam-pane msg monitors 2>/dev/null | awk -F'\t' -v geo="$SELECTION" '
+    $1 == "monitor" {
+      name = ""; x = 0; y = 0; w = 0; h = 0
+      for (i = 2; i <= NF; i++) {
+        if (index($i, "name=") == 1) name = substr($i, 6)
+        else if (index($i, "x=") == 1) x = substr($i, 3)
+        else if (index($i, "y=") == 1) y = substr($i, 3)
+        else if (index($i, "w=") == 1) w = substr($i, 3)
+        else if (index($i, "h=") == 1) h = substr($i, 3)
+      }
+      if (x "," y " " w "x" h == geo && name != "") { print name; exit 0 }
+    }
+  ')
+  if [[ -n $monitor ]]; then
+    echo "monitor:$monitor"
+    exit 0
+  fi
+fi
+
+echo "$SELECTION"

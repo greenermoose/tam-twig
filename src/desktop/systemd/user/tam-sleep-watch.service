@@ -1,0 +1,14 @@
+[Unit]
+Description=Lock the Tamlinux desktop before system sleep
+After=graphical-session.target
+PartOf=graphical-session.target
+ConditionEnvironment=TAM_PANE_SOCKET
+
+[Service]
+ExecStart=@PREFIX@/bin/tam-sleep-watch @PREFIX@/bin/tam-system-sleep-lock
+Environment="PATH=@PREFIX@/bin:/usr/local/bin:/usr/bin"
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
