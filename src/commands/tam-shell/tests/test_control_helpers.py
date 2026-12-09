@@ -31,7 +31,7 @@ class Controls(unittest.TestCase):
     def setUp(self):
         installed.DesktopHelpers.setUp(self)
         self.env['XDG_STATE_HOME'] = str(self.temp / 'state')
-        for name in ('python3', 'sort', 'tr', 'tac', 'stat', 'xargs', 'tee', 'flock'):
+        for name in ('luajit', 'python3', 'sort', 'tr', 'tac', 'stat', 'xargs', 'tee', 'flock'):
             (self.bin / name).symlink_to(shutil.which(name))
         source = self.recorder_source.replace("elif name == 'systemctl':", "elif name == 'systemctl' and args[0] != 'is-active':") + '''
 elif name == 'nmcli':
@@ -349,17 +349,18 @@ elif name == 'cp':
         source = source.replace('RESOLVED_CONF=/etc/systemd/resolved.conf', 'RESOLVED_CONF=' + str(self.dns_resolved))
         source = source.replace('export PATH=/usr/bin:/bin', 'export PATH=' + self.env['PATH'])
         source = source.replace('require_root "$provider"', ': # recorded root authorization boundary')
-        helper = (self.prefix/'share/tamlinux/native/dns_recovery.py').read_text()
-        helper = helper.replace("BASE = Path('/var/lib/tamlinux/network-recovery')",
-                                'BASE = Path(' + repr(str(self.dns_dir/'recovery')) + ')')
-        helper = helper.replace("FILES = (Path('/etc/NetworkManager/conf.d/20-tamlinux-dns.conf'), Path('/etc/systemd/resolved.conf'))",
-                                'FILES = (Path(' + repr(str(self.dns_nm)) + '), Path(' + repr(str(self.dns_resolved)) + '))')
-        helper = helper.replace('uid=0', 'uid=os.getuid()').replace('if os.getuid() != 0:', 'if False:')
-        helper = helper.replace("['/usr/bin/' + tool, *args]", "[os.environ['TEST_BIN'] + '/' + tool, *args]")
-        helper = helper.replace("env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}", 'env=dict(os.environ)')
-        native_fixture = self.temp/'dns-native-fixture.py';native_fixture.write_text(helper)
-        source = source.replace('/usr/bin/python3 -I "$prefix/share/tamlinux/native/dns_recovery.py"',
-                                sys.executable + ' -I "' + str(native_fixture) + '"')
+        helper = (self.prefix/'share/tamlinux/native/dns_recovery.lua').read_text()
+        helper = helper.replace('dir .. "/../lua/?.lua;"', json.dumps(str(self.prefix/'share/tamlinux/lua/?.lua;')))
+        helper = helper.replace('M.BASE = "/var/lib/tamlinux/network-recovery"',
+                                'M.BASE = ' + json.dumps(str(self.dns_dir/'recovery')))
+        helper = helper.replace('M.FILES = { "/etc/NetworkManager/conf.d/20-tamlinux-dns.conf", "/etc/systemd/resolved.conf" }',
+                                'M.FILES = { ' + json.dumps(str(self.dns_nm)) + ', ' + json.dumps(str(self.dns_resolved)) + ' }')
+        helper = helper.replace('uid = uid or 0', 'uid = uid or posix.getuid()').replace('if posix.getuid() ~= 0 then', 'if false then')
+        helper = helper.replace('local argv = { "/usr/bin/" .. tool }', 'local argv = { os.getenv("TEST_BIN") .. "/" .. tool }')
+        helper = helper.replace('{ env = { PATH = "/usr/bin:/bin", LC_ALL = "C" }, clear_env = true, timeout = 30 }', '{ timeout = 30 }')
+        native_fixture = self.temp/'dns-native-fixture.lua';native_fixture.write_text(helper)
+        source = source.replace('/usr/bin/luajit -E "$prefix/share/tamlinux/native/dns_recovery.lua"',
+                                '/usr/bin/luajit -E "' + str(native_fixture) + '"')
         self.env['TEST_BIN'] = str(self.bin)
         path = self.temp / 'dns-body'
         path.write_text(source)

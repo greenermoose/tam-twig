@@ -34,7 +34,7 @@ class DisplayPower(unittest.TestCase):
         self.env['XDG_STATE_HOME']=str(self.temp/'state')
         self.env['HYPRLAND_INSTANCE_SIGNATURE']='fixture'
         self.env['TEST_MONITORS']=json.dumps(MONITORS)
-        for name in ('python3','flock','free','swapon','zramctl'):
+        for name in ('luajit','python3','flock','free','swapon','zramctl'):
             (self.bin/name).symlink_to(shutil.which(name))
         self.backlight=self.temp/'backlight'; self.backlight.mkdir(); (self.backlight/'intel_backlight').mkdir()
         self.leds=self.temp/'leds'; self.leds.mkdir(); (self.leds/'fixture::kbd_backlight').mkdir()

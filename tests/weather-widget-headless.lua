@@ -7,15 +7,18 @@ local S = T.suite("weather-widget-headless")
 local function stage_prefix(runtime)
     local stem_loc = D.command({ "realpath", "../tam-stem/src/commands/tam-weather-location/tam-weather-location" })
     local stem_preserve = D.command({ "realpath", "../tam-stem/src/commands/tam-settings-preserve/tam-settings-preserve" })
+    local stem_lua = D.command({ "realpath", "../tam-stem/src/desktop/lua/tam_stem" })
     local prefix = runtime .. "/prefix"
     local bin_dir = prefix .. "/bin"
+    local lua_dir = prefix .. "/share/tamlinux/lua/tam_stem"
     local cwd = runtime .. "/cwd"
-    D.checked({ "mkdir", "-p", bin_dir, cwd })
+    D.checked({ "mkdir", "-p", bin_dir, lua_dir, cwd })
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
     D.checked({ "cp", stem_loc, bin_dir .. "/tam-weather-location" })
     D.checked({ "cp", stem_preserve, bin_dir .. "/tam-settings-preserve" })
+    D.checked({ "cp", stem_lua .. "/json.lua", stem_lua .. "/posix.lua", lua_dir .. "/" })
     D.checked({ "chmod", "+x", bin_dir .. "/tam-weather-location", bin_dir .. "/tam-settings-preserve" })
     local notice = D.command({ "realpath", here .. "/weather-notice" })
     D.checked({ "ln", "-s", notice, bin_dir .. "/tam-notification-send" })
