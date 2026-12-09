@@ -4,31 +4,45 @@ local C = require("commands")
 
 local T = H.suite("test_menu_images")
 
-H.skip_unless(H.which("bash") and H.which("python3"), "bash or python3 unavailable")
+H.skip_unless(H.which("bash") and H.which("luajit"), "bash or luajit unavailable")
 
 local function setup()
   local home = H.tmpdir("menu images ")
   local s = { home = home, bin = home .. "/bin", log = home .. "/calls.jsonl" }
   H.mkdirp(s.bin)
-  local python = H.which("python3")
+  local luajit = H.which("luajit")
   -- The dock refuses the picture grid; tam-menu-select records its options and
   -- answers with CHOOSE (or fails, as a cancel does); vipsthumbnail copies.
-  local fake = "#!" .. python .. "\n" .. [==[
-import json, os, shutil, sys
-name = os.path.basename(sys.argv[0])
-args = sys.argv[1:]
-with open(os.environ['CALL_LOG'], 'a') as f:
-    f.write(json.dumps([name, *args]) + '\n')
-if name == 'tam-shell':
-    sys.exit(1)
-if name == 'tam-menu-select':
-    choice = os.environ.get('CHOOSE', '')
-    if not choice:
-        sys.exit(1)
-    print(choice)
-if name == 'vipsthumbnail':
-    out = args[args.index('--path') + 1].split('[')[0]
-    shutil.copyfile(args[0], out)
+  local fake = "#!" .. luajit .. "\n" .. [==[
+local function jesc(x)
+  return (tostring(x):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"' elseif c == '\\' then return '\\\\'
+    elseif c == '\n' then return '\\n' elseif c == '\t' then return '\\t'
+    elseif c == '\r' then return '\\r'
+    else return string.format('\\u%04x', c:byte()) end
+  end))
+end
+local name = (arg[0] or ""):match("[^/]*$")
+local parts = { '"' .. jesc(name) .. '"' }
+for i = 1, #arg do parts[#parts + 1] = '"' .. jesc(arg[i]) .. '"' end
+local log = io.open(assert(os.getenv('CALL_LOG')), 'a')
+log:write('[' .. table.concat(parts, ', ') .. ']\n'); log:close()
+if name == 'tam-shell' then os.exit(1) end
+if name == 'tam-menu-select' then
+  local choice = os.getenv('CHOOSE') or ''
+  if choice == '' then os.exit(1) end
+  print(choice)
+end
+if name == 'vipsthumbnail' then
+  local out = nil
+  for i = 1, #arg do
+    if arg[i] == '--path' then out = (arg[i + 1] or ""):match("^[^%[]*") end
+  end
+  local f = assert(io.open(arg[1], 'rb'))
+  local data = f:read('*a'); f:close()
+  local o = assert(io.open(out, 'wb'))
+  o:write(data); o:close()
+end
 ]==]
   for _, name in ipairs({ "tam-shell", "tam-menu-select", "vipsthumbnail" }) do
     H.write(s.bin .. "/" .. name, fake)

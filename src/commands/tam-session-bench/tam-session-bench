@@ -1,1380 +1,1507 @@
-#!/usr/bin/env python3
-"""tam-session-bench — Measure and compare graphical session startup and resource use.
+#!/usr/bin/env luajit
+-- tam-session-bench -- Measure and compare graphical session startup and resource use.
+local ffi = require("ffi")
+local bit = require("bit")
 
-Compares Hyprland and tam-pane (or any UWSM-managed Wayland compositor) using:
-  - systemd --user journal lifecycle & unit resource records
-  - live cgroup v2 metrics (systemctl --user show)
-  - /proc/<pid> memory (smaps_rollup PSS/RSS), context switches, and DRM fdinfo
-  - optional tam-meter system power and wakeup samples
+ffi.cdef[[
+typedef int pid_t;
+typedef unsigned long size_t;
+typedef unsigned int mode_t;
+typedef unsigned long dev_t;
+typedef unsigned long ino_t;
+typedef unsigned long nlink_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+typedef long off_t;
+typedef long blksize_t;
+typedef long blkcnt_t;
+struct timespec { long tv_sec; long tv_nsec; };
+struct stat {
+  dev_t st_dev; ino_t st_ino; nlink_t st_nlink; mode_t st_mode; uid_t st_uid; gid_t st_gid;
+  int __pad0; dev_t st_rdev; off_t st_size; blksize_t st_blksize; blkcnt_t st_blocks;
+  struct timespec st_atim; struct timespec st_mtim; struct timespec st_ctim; long __glibc_reserved[3];
+};
+int mkdir(const char *path, mode_t mode);
+int fsync(int fd);
+int flock(int fd, int operation);
+int close(int fd);
+int unlink(const char *path);
+int rename(const char *oldpath, const char *newpath);
+int mkstemp(char *template);
+char *mkdtemp(char *template);
+pid_t fork(void);
+int setpgid(pid_t pid, pid_t group);
+int waitpid(pid_t pid, int *status, int options);
+int kill(int pid, int sig);
+int chdir(const char *path);
+int open(const char *path, int flags, ...);
+int dup2(int fd, int target);
+int execvp(const char *path, char *const argv[]);
+void _exit(int status);
+int clock_gettime(int clk, struct timespec *tp);
+int nanosleep(const struct timespec *req, struct timespec *rem);
+uid_t getuid(void);
+pid_t getpid(void);
+int access(const char *path, int mode);
+int fchmod(int fd, mode_t mode);
+unsigned int xkb_keysym_from_name(const char *name, int flags);
+int xkb_keysym_get_name(unsigned int keysym, char *buffer, size_t size);
+]]
+local C = ffi.C
+local M = {}
+M.VERSION = "0.5.0"
+local MAX_MACRO_TEXT = 10000
+M.MAX_MACRO_TEXT = MAX_MACRO_TEXT
 
-No root privileges and no external Python dependencies required.
-"""
+local function dexp(msg) return { __tam_error = true, msg = msg } end
+local function raise(msg) error(dexp(msg), 0) end
+M._raise = raise
 
-from __future__ import annotations
+local function sleep(sec)
+  local whole = math.floor(sec)
+  C.nanosleep(ffi.new("struct timespec", { whole, math.floor((sec - whole) * 1e9) }), nil)
+end
+local function monotonic()
+  local t = ffi.new("struct timespec[1]")
+  C.clock_gettime(1, t)
+  return tonumber(t[0].tv_sec) + tonumber(t[0].tv_nsec) / 1e9
+end
+local function errno_msg()
+  return ffi.string(ffi.C.strerror(ffi.errno()))
+end
+ffi.cdef[[char *strerror(int errnum);]]
 
-import argparse
-import json
-import os
-import re
-import shutil
-import statistics
-import subprocess
-import sys
-import tempfile
-import time
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
+local function mkdir_p(path)
+  if path == "" or path == "." then return true end
+  local parts = {}
+  for p in path:gmatch("[^/]+") do parts[#parts + 1] = p end
+  local cur = path:sub(1, 1) == "/" and "" or "."
+  for _, p in ipairs(parts) do
+    cur = cur .. "/" .. p
+    if C.mkdir(cur, tonumber("777", 8)) ~= 0 then
+      local e = ffi.errno()
+      if e ~= 17 then raise(cur .. ": " .. errno_msg()) end
+    end
+  end
+  return true
+end
+local function dirname(path) return path:match("^(.*)/[^/]*$") or "." end
+local function basename(path) return path:match("[^/]*$") end
+local function is_abs(path) return path:sub(1, 1) == "/" end
+local function join_path(a, b)
+  if a:sub(-1) == "/" then return a .. b end
+  return a .. "/" .. b
+end
+local function path_exists(path) return C.access(path, 0) == 0 end
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then raise(path .. ": " .. errno_msg()) end
+  local data = f:read("*a"); f:close()
+  return data
+end
+local function try_read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read("*a"); f:close()
+  return data
+end
 
-VERSION = "0.1.0"
+-- Minimal JSON (RFC 8259), Python-compatible shapes.
+local json = {}
+json.null = setmetatable({}, { __tostring = function() return "null" end })
+local function json_array(t) return setmetatable(t or {}, { __json_array = true }) end
+json.array = json_array
+local function is_array(t)
+  if type(t) ~= "table" then return false end
+  local mt = getmetatable(t)
+  if mt and mt.__json_array then return true end
+  local n = #t
+  if n == 0 then return false end
+  local c = 0
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end
+    c = c + 1
+  end
+  return c == n
+end
+json.is_array = is_array
+local ESC = { ['"'] = '\\"', ['\\'] = '\\\\', ['\b'] = '\\b', ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
+local function enc_str(s)
+  if not s:find('[%z\1-\31"\\]') then return '"' .. s .. '"' end
+  local out = { '"' }
+  for i = 1, #s do
+    local c = s:sub(i, i); local b = s:byte(i)
+    if ESC[c] then out[#out + 1] = ESC[c]
+    elseif b < 0x20 then out[#out + 1] = string.format("\\u%04x", b)
+    else out[#out + 1] = c end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+local function enc_val(v, opts, depth)
+  if v == nil or v == json.null then return "null" end
+  local tv = type(v)
+  if tv == "boolean" then return v and "true" or "false" end
+  if tv == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then raise("json: non-finite number") end
+    if math.floor(v) == v and math.abs(v) < 2^53 then return string.format("%.0f", v) end
+    local s = tostring(v)
+    if tonumber(s) == v then return s end
+    s = string.format("%.15g", v)
+    if tonumber(s) == v then return s end
+    return string.format("%.17g", v)
+  end
+  if tv == "string" then return enc_str(v) end
+  if tv == "cdata" then return tostring(v) end
+  if tv ~= "table" then raise("json: unsupported type " .. tv) end
+  local indent = opts.indent
+  local item_sep = opts.item_sep or (indent and "," or ", ")
+  local kv_sep = opts.kv_sep or ": "
+  if is_array(v) then
+    local n = #v
+    if n == 0 then return "[]" end
+    local parts = {}
+    local pad = indent and ("\n" .. string.rep(" ", indent * (depth + 1))) or ""
+    local close_pad = indent and ("\n" .. string.rep(" ", indent * depth)) or ""
+    for i = 1, n do parts[i] = pad .. enc_val(v[i], opts, depth + 1) end
+    return "[" .. table.concat(parts, item_sep) .. close_pad .. "]"
+  end
+  local keys = {}
+  local mt = getmetatable(v)
+  if mt and mt.__order and not opts.sort_keys then
+    local seen = {}
+    for _, k in ipairs(mt.__order) do if v[k] ~= nil then keys[#keys + 1] = k; seen[k] = true end end
+    for k in pairs(v) do if not seen[k] then keys[#keys + 1] = k end end
+  else
+    for k in pairs(v) do keys[#keys + 1] = k end
+  end
+  if #keys == 0 then return "{}" end
+  if opts.sort_keys then table.sort(keys) end
+  local parts = {}
+  local pad = indent and ("\n" .. string.rep(" ", indent * (depth + 1))) or ""
+  local close_pad = indent and ("\n" .. string.rep(" ", indent * depth)) or ""
+  for i = 1, #keys do
+    local k = keys[i]
+    parts[i] = pad .. enc_str(tostring(k)) .. kv_sep .. enc_val(v[k], opts, depth + 1)
+  end
+  return "{" .. table.concat(parts, item_sep) .. close_pad .. "}"
+end
+function json.encode(v, opts)
+  opts = opts or {}
+  if opts.compact then opts = { sort_keys = opts.sort_keys, item_sep = ",", kv_sep = ":" } end
+  return enc_val(v, opts, 0)
+end
+local function utf8_cp(cp)
+  if cp < 0x80 then return string.char(cp) end
+  if cp < 0x800 then return string.char(0xc0 + bit.rshift(cp, 6), 0x80 + bit.band(cp, 0x3f)) end
+  if cp < 0x10000 then return string.char(0xe0 + bit.rshift(cp, 12), 0x80 + bit.band(bit.rshift(cp, 6), 0x3f), 0x80 + bit.band(cp, 0x3f)) end
+  return string.char(0xf0 + bit.rshift(cp, 18), 0x80 + bit.band(bit.rshift(cp, 12), 0x3f), 0x80 + bit.band(bit.rshift(cp, 6), 0x3f), 0x80 + bit.band(cp, 0x3f))
+end
+function json.decode(str)
+  if type(str) ~= "string" then raise("json: expected string") end
+  local len, pos = #str, 1
+  local function skip_ws()
+    while pos <= len do local b = str:byte(pos); if b == 32 or b == 9 or b == 10 or b == 13 then pos = pos + 1 else break end end
+  end
+  local parse_value
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = str:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = str:sub(pos + 1, pos + 1); pos = pos + 2
+        if e == '"' then out[#out + 1] = '"'
+        elseif e == "\\" then out[#out + 1] = "\\"
+        elseif e == "/" then out[#out + 1] = "/"
+        elseif e == "b" then out[#out + 1] = "\b"
+        elseif e == "f" then out[#out + 1] = "\f"
+        elseif e == "n" then out[#out + 1] = "\n"
+        elseif e == "r" then out[#out + 1] = "\r"
+        elseif e == "t" then out[#out + 1] = "\t"
+        elseif e == "u" then
+          local hex = str:sub(pos, pos + 3); pos = pos + 4
+          local cp = tonumber(hex, 16) or 0
+          if cp >= 0xd800 and cp <= 0xdbff and str:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(str:sub(pos + 2, pos + 5), 16) or 0
+            if lo >= 0xdc00 and lo <= 0xdfff then cp = 0x10000 + (cp - 0xd800) * 0x400 + (lo - 0xdc00); pos = pos + 6 end
+          end
+          out[#out + 1] = utf8_cp(cp)
+        else raise("json: invalid escape") end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    raise("json: unterminated string")
+  end
+  parse_value = function()
+    skip_ws()
+    if pos > len then raise("json: unexpected end") end
+    local c = str:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local obj = {}
+      skip_ws(); if str:sub(pos, pos) == "}" then pos = pos + 1; return obj end
+      while true do
+        skip_ws(); local k = parse_string(); skip_ws()
+        if str:sub(pos, pos) ~= ":" then raise("json: expected ':'") end
+        pos = pos + 1; obj[k] = parse_value(); skip_ws()
+        local ch = str:sub(pos, pos)
+        if ch == "," then pos = pos + 1 elseif ch == "}" then pos = pos + 1; return obj else raise("json: expected ',' or '}'") end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local arr = json_array({})
+      skip_ws(); if str:sub(pos, pos) == "]" then pos = pos + 1; return arr end
+      while true do
+        arr[#arr + 1] = parse_value(); skip_ws()
+        local ch = str:sub(pos, pos)
+        if ch == "," then pos = pos + 1 elseif ch == "]" then pos = pos + 1; return arr else raise("json: expected ',' or ']'") end
+      end
+    elseif c == '"' then return parse_string()
+    elseif str:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif str:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif str:sub(pos, pos + 3) == "null" then pos = pos + 4; return json.null
+    else
+      local s = str:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or str:match("^%-?%d+%.?%d*", pos)
+      if not s then raise("json: invalid value") end
+      pos = pos + #s; return tonumber(s)
+    end
+  end
+  local v = parse_value(); skip_ws()
+  if pos <= len then raise("json: trailing characters") end
+  return v
+end
+function json.loads(s)
+  local ok, v = pcall(json.decode, s)
+  if ok then return v end
+  -- Python json error messages differ; keep prefix recognizable.
+  raise("Expecting value: line 1 column 1 (char 0)")
+end
+M.json = json
 
-# systemd well-known journal MESSAGE_IDs
-MSG_UNIT_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
-MSG_UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
-MSG_UNIT_STOPPED = "9d1aaa27d60140bd96365438aad20286"
-MSG_UNIT_RESOURCES = "ae8f7b866b0347b9af31fe1c80b127c0"
+-- subprocess: fork/execvp, temp-file capture, optional timeout/env/stdin.
+local function cmd_repr(argv)
+  local parts = {}
+  for i, a in ipairs(argv) do parts[i] = string.format("%q", tostring(a)):gsub("\\\n", "\\n") end
+  -- Python repr uses single quotes usually; keep readable bracket form.
+  local q = {}
+  for i, a in ipairs(argv) do
+    local s = tostring(a):gsub("\\", "\\\\"):gsub("'", "\\'")
+    q[i] = "'" .. s .. "'"
+  end
+  return "[" .. table.concat(q, ", ") .. "]"
+end
+M._cmd_repr = cmd_repr
+local function run_capture(argv, opts)
+  opts = opts or {}
+  assert(#argv > 0, "empty argv")
+  local cmd = {}
+  if opts.env then
+    cmd[#cmd + 1] = "/usr/bin/env"
+    if opts.clear_env then cmd[#cmd + 1] = "-i" end
+    cmd[#cmd + 1] = "--"
+    for k, v in pairs(opts.env) do cmd[#cmd + 1] = k .. "=" .. tostring(v) end
+  end
+  local base = #cmd
+  for i, v in ipairs(argv) do cmd[base + i] = v end
+  local cargv = ffi.new("char *[?]", #cmd + 1)
+  for i, v in ipairs(cmd) do
+    assert(not tostring(v):find("\0", 1, true), "invalid subprocess argument")
+    cargv[i - 1] = ffi.cast("char *", tostring(v))
+  end
+  local tmpl = (os.getenv("TMPDIR") or "/tmp") .. "/tam-proc-XXXXXX"
+  local buf = ffi.new("char[?]", #tmpl + 1, tmpl)
+  if C.mkdtemp(buf) == nil then raise("mkdtemp failed") end
+  local dir = ffi.string(buf)
+  local in_path, out_path, err_path = dir .. "/stdin", dir .. "/stdout", dir .. "/stderr"
+  local function cleanup() os.execute("/bin/rm -rf -- '" .. dir:gsub("'", "'\\''") .. "'") end
+  local okp, errp = pcall(function()
+    if opts.stdin ~= nil then local f = assert(io.open(in_path, "wb")); f:write(opts.stdin); f:close() end
+    local f = assert(io.open(out_path, "wb")); f:close()
+    f = assert(io.open(err_path, "wb")); f:close()
+  end)
+  if not okp then cleanup(); error(errp, 0) end
+  local pid = C.fork()
+  if pid == 0 then
+    C.setpgid(0, 0)
+    local paths = { opts.stdin ~= nil and in_path or "/dev/null", out_path, err_path }
+    for i = 1, 3 do
+      local flags = i == 1 and 0 or 1025
+      local fd = C.open(paths[i], flags)
+      if fd < 0 or C.dup2(fd, i - 1) < 0 then C._exit(127) end
+      if fd ~= i - 1 then C.close(fd) end
+    end
+    if opts.cwd then if C.chdir(opts.cwd) ~= 0 then C._exit(127) end end
+    C.execvp(cmd[1], cargv)
+    C._exit(127)
+  end
+  if pid < 0 then cleanup(); raise("fork failed") end
+  C.setpgid(pid, pid)
+  local timeout = opts.timeout
+  local deadline = timeout and (monotonic() + timeout) or nil
+  local code, timed_out = nil, false
+  while true do
+    local status = ffi.new("int[1]")
+    local r
+    repeat r = C.waitpid(pid, status, 1) until r >= 0 or ffi.errno() ~= 4
+    if r > 0 then
+      local sig = bit.band(status[0], 127)
+      code = sig == 0 and bit.rshift(status[0], 8) or -sig
+      break
+    end
+    if deadline and monotonic() >= deadline then
+      timed_out = true
+      C.kill(-pid, 9)
+      local st2 = ffi.new("int[1]")
+      repeat r = C.waitpid(pid, st2, 0) until r >= 0 or ffi.errno() ~= 4
+      local sig = bit.band(st2[0], 127)
+      code = sig == 0 and bit.rshift(st2[0], 8) or -sig
+      break
+    end
+    sleep(0.005)
+  end
+  local stdout = try_read_file(out_path) or ""
+  local stderr = try_read_file(err_path) or ""
+  cleanup()
+  if timed_out and opts.check then
+    raise("Command " .. cmd_repr(argv) .. " timed out after " .. tostring(opts.timeout) .. " seconds")
+  end
+  if opts.check and not timed_out and code ~= 0 then
+    raise("Command " .. cmd_repr(argv) .. " returned non-zero exit status " .. tostring(code) .. ".")
+  end
+  return { code = code, stdout = stdout, stderr = stderr, timed_out = timed_out or nil }
+end
+M._run_capture = run_capture
+M.VERSION = "0.1.0"
+local VERSION = "0.1.0"
+M.MSG_UNIT_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
+M.MSG_UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
+M.MSG_UNIT_STOPPED = "9d1aaa27d60140bd96365438aad20286"
+M.MSG_UNIT_RESOURCES = "ae8f7b866b0347b9af31fe1c80b127c0"
+local MSG_UNIT_STARTING = M.MSG_UNIT_STARTING
+local MSG_UNIT_STARTED = M.MSG_UNIT_STARTED
+local MSG_UNIT_STOPPED = M.MSG_UNIT_STOPPED
+local MSG_UNIT_RESOURCES = M.MSG_UNIT_RESOURCES
+M._deps = {
+  run = function(argv, opts) return run_capture(argv, opts) end,
+  sleep = sleep,
+  monotonic = monotonic,
+  now_utc = function() return os.date("!%Y-%m-%dT%H:%M:%SZ") end,
+}
+local function deps_run(argv, opts) return M._deps.run(argv, opts) end
+local NULL = json.null
+local function is_none(v) return v == nil or v == NULL end
+local function round_half_even(x, nd)
+  local scale = 10 ^ (nd or 0)
+  local y = x * scale
+  local f = math.floor(y)
+  local diff = y - f
+  if diff > 0.5 then f = f + 1
+  elseif diff == 0.5 then if f % 2 ~= 0 then f = f + 1 end end
+  return f / scale
+end
+M._round = round_half_even
+local function py_round(x, nd) return round_half_even(x, nd or 0) end
+local function trim(s) return (tostring(s):match("^%s*(.-)%s*$")) end
+local function safe_int(v)
+  if v == nil or v == NULL then return nil end
+  if type(v) == "number" then return math.floor(v) end
+  local n = tonumber(tostring(v))
+  if n == nil then return nil end
+  return math.floor(n)
+end
+M._safe_int = safe_int
+local function lines_of(text)
+  local out = {}
+  for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = line end
+  return out
+end
+local function split_eq(line)
+  local k, v = line:match("^([^:]*):(.*)$")
+  if not k then return nil end
+  return trim(k), v
+end
+local function mkdir_parents(path, leaf_mode)
+  mkdir_p(path)
+  if leaf_mode then C.chmod(path, leaf_mode) end
+end
+ffi.cdef[[int chmod(const char *path, mode_t mode); ssize_t write(int fd, const void *buf, size_t count); typedef void DIR;]]
+ffi.cdef[[
+struct dirent { unsigned long d_ino; long d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; };
+DIR *opendir(const char *name);
+struct dirent *readdir(DIR *dir);
+int closedir(DIR *dir);
+]]
+local function listdir(path)
+  local out = {}
+  local d = C.opendir(path)
+  if d == nil then return out end
+  while true do
+    local e = C.readdir(d)
+    if e == nil then break end
+    local name = ffi.string(e.d_name)
+    if name ~= "." and name ~= ".." then out[#out + 1] = name end
+  end
+  C.closedir(d)
+  return out
+end
+M._listdir = listdir
+local function which(name)
+  local p = (os.getenv("PATH") or ""):gsub("/+$", "")
+  for dir in (os.getenv("PATH") or ""):gmatch("[^:]+") do
+    local cand = dir .. "/" .. name
+    if C.access(cand, 1) == 0 then return cand end
+  end
+  return nil
+end
+M._which = which
 
-WM_UNIT_RE = re.compile(r"^wayland-wm@(.+)\.service$")
-ENVELOPE_UNIT_RE = re.compile(r"^wayland-session-envelope@(.+)\.target$")
-TAMPANE_STARTUP_RE = re.compile(
-    r"tam-pane startup:\s*lua=([0-9.]+)ms\s+init=([0-9.]+)ms\s+start=([0-9.]+)ms\s+total=([0-9.]+)ms"
-)
-SIZE_UNIT_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|kB|MB|GB)?$")
-TIME_UNIT_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(ns|us|ms|s)?$")
-
-
-def unescape_systemd_instance(raw: str) -> str:
-    """Decode systemd unit-instance hex escapes such as \\x2d -> '-'."""
-    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), raw)
-
-
-def escape_systemd_instance(name: str) -> str:
-    """Encode a compositor name for systemd unit instance lookup."""
-    return name.replace("-", r"\x2d")
-
-
-def parse_size_bytes(text: str) -> int:
-    """Parse a procfs/drm size string like '205168 KiB', '2 MiB', or '0' into bytes."""
-    m = SIZE_UNIT_RE.match(text.strip())
-    if not m:
-        return 0
-    val = float(m.group(1))
-    unit = m.group(2) or "B"
-    scale = {
-        "B": 1,
-        "KiB": 1024,
-        "kB": 1024,
-        "MiB": 1024 ** 2,
-        "MB": 1024 ** 2,
-        "GiB": 1024 ** 3,
-        "GB": 1024 ** 3,
-    }.get(unit, 1)
-    return int(round(val * scale))
-
-
-def parse_time_ns(text: str) -> int:
-    """Parse a DRM engine time string like '12688467793 ns' into nanoseconds."""
-    m = TIME_UNIT_RE.match(text.strip())
-    if not m:
-        return 0
-    val = float(m.group(1))
-    unit = m.group(2) or "ns"
-    scale = {
-        "ns": 1,
-        "us": 1_000,
-        "ms": 1_000_000,
-        "s": 1_000_000_000,
-    }.get(unit, 1)
-    return int(round(val * scale))
-
-
-def parse_smaps_rollup(text: str) -> dict[str, int]:
-    """Parse /proc/<pid>/smaps_rollup content into byte counts."""
-    wanted = {
-        "Rss": "rss_bytes",
-        "Pss": "pss_bytes",
-        "Pss_Anon": "pss_anon_bytes",
-        "Pss_Shmem": "pss_shmem_bytes",
-        "Private_Dirty": "private_dirty_bytes",
+function M.unescape_systemd_instance(raw)
+  return (tostring(raw):gsub("\\x(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+function M.escape_systemd_instance(name)
+  return (tostring(name):gsub("-", "\\x2d"))
+end
+local SIZE_SCALE = { B = 1, KiB = 1024, kB = 1024, MiB = 1024^2, MB = 1024^2, GiB = 1024^3, GB = 1024^3 }
+function M.parse_size_bytes(text)
+  local num, unit = trim(text):match("^([0-9]+%.?[0-9]*)%s*([A-Za-z]*)$")
+  if not num then return 0 end
+  local val = tonumber(num) or 0
+  unit = unit ~= "" and unit or "B"
+  local scale = SIZE_SCALE[unit] or 1
+  return math.floor(val * scale + 0.5)
+end
+local TIME_SCALE = { ns = 1, us = 1000, ms = 1000000, s = 1000000000 }
+function M.parse_time_ns(text)
+  local num, unit = trim(text):match("^([0-9]+%.?[0-9]*)%s*([A-Za-z]*)$")
+  if not num then return 0 end
+  local val = tonumber(num) or 0
+  unit = unit ~= "" and unit or "ns"
+  local scale = TIME_SCALE[unit] or 1
+  return math.floor(val * scale + 0.5)
+end
+function M.parse_smaps_rollup(text)
+  local wanted = { Rss = "rss_bytes", Pss = "pss_bytes", Pss_Anon = "pss_anon_bytes", Pss_Shmem = "pss_shmem_bytes", Private_Dirty = "private_dirty_bytes" }
+  local out = {}
+  for _, line in ipairs(lines_of(text)) do
+    local k, rest = split_eq(line)
+    if k and wanted[trim(k)] then out[wanted[trim(k)]] = M.parse_size_bytes(rest) end
+  end
+  return out
+end
+function M.parse_proc_status(text)
+  local out = {}
+  for _, line in ipairs(lines_of(text)) do
+    local k, rest = split_eq(line)
+    if k then
+      k = trim(k); local val = trim(rest or "")
+      if k == "Threads" then local n = tonumber(val); if n then out.threads = math.floor(n) end
+      elseif k == "VmHWM" then out.vm_hwm_bytes = M.parse_size_bytes(val)
+      elseif k == "voluntary_ctxt_switches" then local n = tonumber(val); if n then out.voluntary_ctxt_switches = math.floor(n) end
+      elseif k == "nonvoluntary_ctxt_switches" then local n = tonumber(val); if n then out.nonvoluntary_ctxt_switches = math.floor(n) end
+      end
+    end
+  end
+  return out
+end
+function M.parse_drm_fdinfo_entries(entries)
+  local clients = {}
+  local anon_idx = 0
+  for _, text in ipairs(entries) do
+    if text:find("drm-driver:", 1, true) or text:find("drm-memory-", 1, true) or text:find("drm-resident-", 1, true) then
+      local client_id, record = nil, {}
+      for _, line in ipairs(lines_of(text)) do
+        local k, rest = split_eq(line)
+        if k then
+          k = trim(k); local val = trim(rest or "")
+          if k == "drm-client-id" then client_id = val
+          elseif k == "drm-resident-vram" or k == "drm-memory-vram" then
+            local parsed = M.parse_size_bytes(val)
+            if k == "drm-resident-vram" or record.vram_bytes == nil then record.vram_bytes = parsed end
+          elseif k == "drm-shared-vram" then record.shared_vram_bytes = M.parse_size_bytes(val)
+          elseif k == "drm-resident-gtt" or k == "drm-memory-gtt" then
+            local parsed = M.parse_size_bytes(val)
+            if k == "drm-resident-gtt" or record.gtt_bytes == nil then record.gtt_bytes = parsed end
+          elseif k == "drm-engine-gfx" then record.gfx_ns = M.parse_time_ns(val)
+          elseif k == "drm-engine-compute" then record.compute_ns = M.parse_time_ns(val)
+          end
+        end
+      end
+      if next(record) ~= nil then
+        if client_id == nil then anon_idx = anon_idx + 1; client_id = "_anon_" .. anon_idx end
+        local prev = clients[client_id]
+        if prev == nil then clients[client_id] = record
+        else for kk, vv in pairs(record) do if vv > (prev[kk] or 0) then prev[kk] = vv end end end
+      end
+    end
+  end
+  local totals = { drm_clients = 0, vram_bytes = 0, shared_vram_bytes = 0, gtt_bytes = 0, gfx_ns = 0, compute_ns = 0 }
+  for _, rec in pairs(clients) do
+    totals.drm_clients = totals.drm_clients + 1
+    totals.vram_bytes = totals.vram_bytes + (rec.vram_bytes or 0)
+    totals.shared_vram_bytes = totals.shared_vram_bytes + (rec.shared_vram_bytes or 0)
+    totals.gtt_bytes = totals.gtt_bytes + (rec.gtt_bytes or 0)
+    totals.gfx_ns = totals.gfx_ns + (rec.gfx_ns or 0)
+    totals.compute_ns = totals.compute_ns + (rec.compute_ns or 0)
+  end
+  return totals
+end
+function M.read_proc_metrics(pid)
+  if not pid or pid <= 0 then return {} end
+  local proc = "/proc/" .. pid
+  local f = io.open(proc, "rb")
+  if not f then return {} end
+  f:close()
+  -- is_dir check via listdir on proc/fd parent: proc itself readable dir if fd list works; use access+opendir
+  local testd = listdir(proc)
+  if #testd == 0 and not path_exists(proc .. "/status") then return {} end
+  local data = { pid = pid }
+  local txt = try_read_file(proc .. "/smaps_rollup")
+  if txt then for k, v in pairs(M.parse_smaps_rollup(txt)) do data[k] = v end end
+  txt = try_read_file(proc .. "/status")
+  if txt then for k, v in pairs(M.parse_proc_status(txt)) do data[k] = v end end
+  data.open_fds = #listdir(proc .. "/fd")
+  local fdinfo_texts = {}
+  for _, name in ipairs(listdir(proc .. "/fdinfo")) do
+    local t = try_read_file(proc .. "/fdinfo/" .. name)
+    if t then fdinfo_texts[#fdinfo_texts + 1] = t end
+  end
+  if #fdinfo_texts > 0 then
+    local drm = M.parse_drm_fdinfo_entries(fdinfo_texts)
+    if drm.drm_clients > 0 then data.drm = drm end
+  end
+  return data
+end
+function M.parse_systemctl_show(text)
+  local raw = {}
+  for _, line in ipairs(lines_of(text)) do
+    local k, v = line:match("^([^=]*)=(.*)$")
+    if k then raw[trim(k)] = trim(v) end
+  end
+  local function parse_int(key)
+    local v = raw[key]
+    if not v or v == "" or v == "[not set]" or v == "infinity" or v == "18446744073709551615" then return nil end
+    local n = tonumber(v)
+    if n == nil then return nil end
+    return math.floor(n)
+  end
+  return {
+    unit = raw.Id or "", active_state = raw.ActiveState or "", sub_state = raw.SubState or "",
+    main_pid = parse_int("MainPID") or 0,
+    memory_current_bytes = parse_int("MemoryCurrent"), memory_peak_bytes = parse_int("MemoryPeak"),
+    memory_swap_bytes = parse_int("MemorySwapCurrent"), cpu_usage_nsec = parse_int("CPUUsageNSec"),
+    tasks_current = parse_int("TasksCurrent"),
+    active_enter_mono_us = parse_int("ActiveEnterTimestampMonotonic"),
+    exec_start_mono_us = parse_int("ExecMainStartTimestampMonotonic"),
+  }
+end
+function M.query_unit_live(unit)
+  local props = { "Id", "ActiveState", "SubState", "MainPID", "MemoryCurrent", "MemoryPeak", "MemorySwapCurrent", "CPUUsageNSec", "TasksCurrent", "ActiveEnterTimestampMonotonic", "ExecMainStartTimestampMonotonic" }
+  local cmd = { "systemctl", "--user", "show", unit }
+  for _, p in ipairs(props) do cmd[#cmd + 1] = "-p"; cmd[#cmd + 1] = p end
+  local ok, res = pcall(deps_run, cmd, { timeout = 5 })
+  if not ok then return nil end
+  if res.code ~= 0 or trim(res.stdout or "") == "" then return nil end
+  local info = M.parse_systemctl_show(res.stdout)
+  if info.active_state ~= "active" then return nil end
+  local now_mono_us = math.floor(M._deps.monotonic() * 1000000)
+  local start_us = info.exec_start_mono_us or info.active_enter_mono_us or 0
+  if start_us > 0 and now_mono_us >= start_us then
+    local uptime_s = (now_mono_us - start_us) / 1000000.0
+    info.uptime_s = py_round(uptime_s, 3)
+    if info.cpu_usage_nsec ~= nil and uptime_s > 0 then
+      info.avg_cpu_pct = py_round((info.cpu_usage_nsec / 1e9) / uptime_s * 100.0, 2)
+    end
+  end
+  if info.main_pid > 0 then info.proc = M.read_proc_metrics(info.main_pid) end
+  return info
+end
+local function wm_match(unit)
+  return unit:match("^wayland%-wm@(.+)%.service$")
+end
+local function envelope_match(unit)
+  return unit:match("^wayland%-session%-envelope@(.+)%.target$")
+end
+M._wm_match = wm_match
+M._envelope_match = envelope_match
+function M.detect_active_wm_unit()
+  local ok, res = pcall(deps_run, { "systemctl", "--user", "list-units", "--type=service", "--state=active", "--plain", "--no-legend", "wayland-wm@*.service" }, { timeout = 5 })
+  if ok then
+    for _, line in ipairs(lines_of(res.stdout or "")) do
+      local unit = trim(line):match("^(%S+)")
+      if unit then local m = wm_match(unit); if m then return unit, M.unescape_systemd_instance(m) end end
+    end
+  end
+  local desktop = os.getenv("XDG_SESSION_DESKTOP") or os.getenv("XDG_CURRENT_DESKTOP")
+  if desktop and desktop ~= "" then
+    return "wayland-wm@" .. M.escape_systemd_instance(desktop) .. ".service", desktop
+  end
+  if os.getenv("TAM_PANE_SOCKET") and os.getenv("TAM_PANE_SOCKET") ~= "" then
+    return "wayland-wm@tam\\x2dpane.service", "tam-pane"
+  end
+  if os.getenv("HYPRLAND_INSTANCE_SIGNATURE") and os.getenv("HYPRLAND_INSTANCE_SIGNATURE") ~= "" then
+    return "wayland-wm@Hyprland.service", "Hyprland"
+  end
+  return nil, nil
+end
+function M.query_tam_meter_now()
+  local exe = which("tam-meter")
+  if not exe then return nil end
+  local ok, res = pcall(deps_run, { exe, "now", "--json" }, { timeout = 6 })
+  if not ok or res.code ~= 0 or trim(res.stdout or "") == "" then return nil end
+  local ok2, v = pcall(json.decode, res.stdout)
+  if not ok2 then return nil end
+  return v
+end
+function M.collect_live_snapshot()
+  local wm_unit, compositor = M.detect_active_wm_unit()
+  local components = {}
+  if wm_unit then
+    local wm_info = M.query_unit_live(wm_unit)
+    if wm_info then components.compositor = wm_info end
+  end
+  local shell_info = M.query_unit_live("tamlinux-shell.service")
+  if shell_info then components.shell = shell_info end
+  local portal_units = { "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service", "xdg-desktop-portal-hyprland.service", "xdg-desktop-portal-wlr.service" }
+  local portals = json.array({})
+  for _, punit in ipairs(portal_units) do
+    local pinfo = M.query_unit_live(punit)
+    if pinfo then portals[#portals + 1] = pinfo end
+  end
+  if #portals > 0 then components.portals = portals end
+  local all_units = {}
+  if components.compositor then all_units[#all_units + 1] = components.compositor end
+  if components.shell then all_units[#all_units + 1] = components.shell end
+  for _, p in ipairs(portals) do all_units[#all_units + 1] = p end
+  local function sum(fn)
+    local s = 0
+    for _, u in ipairs(all_units) do s = s + (fn(u) or 0) end
+    return s
+  end
+  local combined = {
+    memory_current_bytes = sum(function(u) return u.memory_current_bytes end),
+    memory_peak_bytes = sum(function(u) return u.memory_peak_bytes end),
+    memory_swap_bytes = sum(function(u) return u.memory_swap_bytes end),
+    pss_bytes = sum(function(u) return u.proc and u.proc.pss_bytes end),
+    rss_bytes = sum(function(u) return u.proc and u.proc.rss_bytes end),
+    vram_bytes = sum(function(u) return u.proc and u.proc.drm and u.proc.drm.vram_bytes end),
+    gtt_bytes = sum(function(u) return u.proc and u.proc.drm and u.proc.drm.gtt_bytes end),
+    tasks_current = sum(function(u) return u.tasks_current end),
+    avg_cpu_pct = py_round(sum(function(u) return u.avg_cpu_pct end), 2),
+  }
+  local snap = {
+    timestamp_utc = M._deps.now_utc(),
+    compositor = compositor or "unknown",
+    wm_unit = wm_unit or NULL,
+    components = components,
+    combined = combined,
+  }
+  local meter = M.query_tam_meter_now()
+  if meter ~= nil then snap.system_meter = meter end
+  return snap
+end
+local function decode_journal_message(value)
+  if type(value) == "string" then return value end
+  if type(value) == "table" and value ~= NULL then
+    local parts = {}
+    for i, b in ipairs(value) do
+      local n = tonumber(b)
+      if n == nil then return "" end
+      parts[i] = string.char(math.floor(n) % 256)
+    end
+    return table.concat(parts)
+  end
+  if value == nil or value == NULL then return "" end
+  return tostring(value)
+end
+M._decode_journal_message = decode_journal_message
+local function str_field(rec, key)
+  local v = rec[key]
+  if v == nil or v == NULL then return "" end
+  return tostring(v)
+end
+local function int_field(rec, key)
+  local n = safe_int(rec[key])
+  return n or 0
+end
+local function rec_resource(rec, mono_us, start_t, stop_t)
+  local cpu_ns = safe_int(rec.CPU_USAGE_NSEC)
+  local mem_peak = safe_int(rec.MEMORY_PEAK)
+  local swap_peak = safe_int(rec.MEMORY_SWAP_PEAK)
+  local wall_s = nil
+  if start_t and stop_t and stop_t > start_t then wall_s = (stop_t - start_t) / 1000000.0 end
+  local avg_cpu = nil
+  if cpu_ns ~= nil and wall_s and wall_s > 0 then avg_cpu = py_round((cpu_ns / 1e9) / wall_s * 100.0, 2) end
+  return {
+    cpu_usage_nsec = cpu_ns or NULL, memory_peak_bytes = mem_peak or NULL,
+    memory_swap_peak_bytes = swap_peak or NULL,
+    wall_s = wall_s and py_round(wall_s, 3) or NULL, avg_cpu_pct = avg_cpu or NULL,
+  }
+end
+function M.parse_journal_sessions(entries)
+  local sessions = json.array({})
+  local current_by_boot = {}
+  local function new_session(boot_id, comp, wm_unit, real_us, ts)
+    local sess = {
+      boot_id = boot_id, compositor = comp, wm_unit = wm_unit,
+      started_utc = real_us > 0 and os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(real_us / 1000000.0)) or "",
+      timestamps_us = ts or {},
+      stages_ms = {},
+      tam_pane_phases_ms = NULL,
+      resources = {},
+      completed = false, failed = false,
     }
-    out: dict[str, int] = {}
-    for line in text.splitlines():
-        if ":" not in line:
-            continue
-        key, rest = line.split(":", 1)
-        field = wanted.get(key.strip())
-        if field:
-            out[field] = parse_size_bytes(rest)
+    sessions[#sessions + 1] = sess
+    current_by_boot[boot_id] = sess
+    return sess
+  end
+  for _, rec in ipairs(entries) do
+    local boot_id = str_field(rec, "_BOOT_ID"); if boot_id == "" then boot_id = "unknown" end
+    local msg_id = str_field(rec, "MESSAGE_ID")
+    local user_unit = str_field(rec, "USER_UNIT")
+    local sys_user_unit = str_field(rec, "_SYSTEMD_USER_UNIT")
+    local message = decode_journal_message(rec.MESSAGE)
+    local mono_us = int_field(rec, "__MONOTONIC_TIMESTAMP")
+    local real_us = int_field(rec, "__REALTIME_TIMESTAMP")
+    local m_env = envelope_match(user_unit)
+    if m_env and msg_id == MSG_UNIT_STARTED then
+      local comp = M.unescape_systemd_instance(m_env)
+      new_session(boot_id, comp, "wayland-wm@" .. m_env .. ".service", real_us, { envelope = mono_us })
+    else
+      local m_wm = wm_match(user_unit)
+      if m_wm then
+        local comp = M.unescape_systemd_instance(m_wm)
+        local sess = current_by_boot[boot_id]
+        if msg_id == MSG_UNIT_STARTING then
+          if sess == nil or sess.compositor ~= comp or sess.timestamps_us.wm_start ~= nil then
+            sess = new_session(boot_id, comp, user_unit, real_us, {})
+          end
+          sess.timestamps_us.wm_start = mono_us
+        elseif sess ~= nil and sess.compositor == comp then
+          if msg_id == MSG_UNIT_STARTED and sess.timestamps_us.wm_ready == nil then
+            sess.timestamps_us.wm_ready = mono_us
+          elseif msg_id == MSG_UNIT_STOPPED then
+            sess.timestamps_us.wm_stop = mono_us; sess.completed = true
+          elseif msg_id == MSG_UNIT_RESOURCES then
+            local start_t = sess.timestamps_us.wm_start or sess.timestamps_us.envelope
+            local stop_t = sess.timestamps_us.wm_stop or mono_us
+            sess.resources.compositor = rec_resource(rec, mono_us, start_t, stop_t)
+            sess.completed = true
+          elseif message:find("Failed with result", 1, true) then
+            sess.failed = true
+          end
+        end
+      else
+        sess = current_by_boot[boot_id]
+        if sess ~= nil then
+          if user_unit == "graphical-session.target" and msg_id == MSG_UNIT_STARTED then
+            if sess.timestamps_us.wm_ready ~= nil and sess.timestamps_us.session_ready == nil then
+              sess.timestamps_us.session_ready = mono_us
+            end
+          elseif user_unit == "tamlinux-shell.service" then
+            if msg_id == MSG_UNIT_STARTED and sess.timestamps_us.shell_start == nil then
+              sess.timestamps_us.shell_start = mono_us
+            elseif msg_id == MSG_UNIT_RESOURCES then
+              local start_t = sess.timestamps_us.shell_start or sess.timestamps_us.session_ready
+              sess.resources.shell = rec_resource(rec, mono_us, start_t, mono_us)
+            end
+          elseif sys_user_unit == "tamlinux-shell.service" and message:find("TAMLINUX_EVIDENCE ipc-owner tamlinux-shell", 1, true) then
+            local shell_start = sess.timestamps_us.shell_start or sess.timestamps_us.session_ready
+            if shell_start and sess.timestamps_us.shell_ready == nil and mono_us - shell_start >= 0 and mono_us - shell_start <= 60000000 then
+              sess.timestamps_us.shell_ready = mono_us
+            end
+          elseif message:find("tam-pane startup:", 1, true) then
+            local a, b, c, d = message:match("tam%-pane startup:%s*lua=([0-9.]+)ms%s+init=([0-9.]+)ms%s+start=([0-9.]+)ms%s+total=([0-9.]+)ms")
+            if a and sess.compositor == "tam-pane" and is_none(sess.tam_pane_phases_ms) then
+              sess.tam_pane_phases_ms = { lua_ms = tonumber(a), init_ms = tonumber(b), start_ms = tonumber(c), total_ms = tonumber(d) }
+            end
+          end
+        end
+      end
+    end
+  end
+  for _, sess in ipairs(sessions) do
+    local ts = sess.timestamps_us
+    local stages = {}
+    if ts.envelope ~= nil and ts.wm_start ~= nil and ts.wm_start >= ts.envelope then stages.env_preload_ms = py_round((ts.wm_start - ts.envelope) / 1000.0, 1) end
+    if ts.wm_start ~= nil and ts.wm_ready ~= nil and ts.wm_ready >= ts.wm_start then stages.compositor_ms = py_round((ts.wm_ready - ts.wm_start) / 1000.0, 1) end
+    if ts.wm_ready ~= nil and ts.session_ready ~= nil and ts.session_ready >= ts.wm_ready then stages.session_target_ms = py_round((ts.session_ready - ts.wm_ready) / 1000.0, 1) end
+    if ts.session_ready ~= nil and ts.shell_ready ~= nil and ts.shell_ready >= ts.session_ready then stages.shell_ready_ms = py_round((ts.shell_ready - ts.session_ready) / 1000.0, 1) end
+    local origin, finish = ts.envelope, ts.shell_ready
+    if origin and finish and finish >= origin then stages.total_ms = py_round((finish - origin) / 1000.0, 1) end
+    sess.stages_ms = stages
+  end
+  return sessions
+end
+function M.list_journal_boot_ids()
+  local ok, res = pcall(deps_run, { "journalctl", "--user", "--list-boots", "-o", "json", "--no-pager" }, { timeout = 10 })
+  if ok and res.code == 0 and trim(res.stdout or ""):sub(1, 1) == "[" then
+    local ok2, boots = pcall(json.decode, res.stdout)
+    if ok2 and type(boots) == "table" then
+      local out = json.array({})
+      for _, b in ipairs(boots) do if type(b) == "table" and b.boot_id ~= nil then out[#out + 1] = b.boot_id end end
+      return out
+    end
+  end
+  local ok3, res3 = pcall(deps_run, { "journalctl", "--user", "--list-boots", "--no-pager" }, { timeout = 10 })
+  if not ok3 then return json.array({}) end
+  local ids = json.array({})
+  for _, line in ipairs(lines_of(res3.stdout or "")) do
+    local parts = {}
+    for w in trim(line):gmatch("%S+") do parts[#parts + 1] = w end
+    if #parts >= 2 and parts[2]:match("^[0-9a-f]+$") and #parts[2] == 32 then ids[#ids + 1] = parts[2] end
+  end
+  return ids
+end
+function M.fetch_journal_entries(boot, boots_count, all_boots)
+  if boot == nil then boot = "0" end
+  local boot_args_list = {}
+  if all_boots then boot_args_list[#boot_args_list + 1] = {}
+  elseif boots_count ~= nil and boots_count > 1 then
+    local boot_ids = M.list_journal_boot_ids()
+    local selected = {}
+    if #boot_ids > 0 then for i = math.max(1, #boot_ids - boots_count + 1), #boot_ids do selected[#selected + 1] = boot_ids[i] end end
+    if #selected > 0 then for _, bid in ipairs(selected) do boot_args_list[#boot_args_list + 1] = { "-b", bid } end
+    else boot_args_list[#boot_args_list + 1] = { "-b", "0" } end
+  else boot_args_list[#boot_args_list + 1] = { "-b", boot } end
+  local records = json.array({})
+  for _, b_args in ipairs(boot_args_list) do
+    local cmd = { "journalctl", "--user", "-o", "json", "--no-pager" }
+    for _, a in ipairs(b_args) do cmd[#cmd + 1] = a end
+    cmd[#cmd + 1] = "_COMM=systemd"; cmd[#cmd + 1] = "+"
+    cmd[#cmd + 1] = "_SYSTEMD_USER_UNIT=tamlinux-shell.service"; cmd[#cmd + 1] = "+"
+    cmd[#cmd + 1] = "_SYSTEMD_USER_UNIT=wayland-wm@tam\\x2dpane.service"
+    local ok, res = pcall(deps_run, cmd, { timeout = 20 })
+    if ok then
+      for _, line in ipairs(lines_of(res.stdout or "")) do
+        local stripped = trim(line)
+        if stripped ~= "" and stripped:sub(1, 1) == "{" then
+          local ok2, rec = pcall(json.decode, stripped)
+          if ok2 and type(rec) == "table" then
+            local u = rec.USER_UNIT or ""
+            local su = rec._SYSTEMD_USER_UNIT or ""
+            local msg = decode_journal_message(rec.MESSAGE)
+            if u:sub(1, 9) == "wayland-" or u == "graphical-session.target" or u == "tamlinux-shell.service"
+              or (su == "tamlinux-shell.service" and msg:find("TAMLINUX_EVIDENCE ipc-owner tamlinux-shell", 1, true))
+              or msg:find("tam-pane startup:", 1, true) then
+              records[#records + 1] = rec
+            end
+          end
+        end
+      end
+    end
+  end
+  return records
+end
+function M.merge_active_session_resources(sessions, live)
+  if is_none(live) or live == nil or not sessions or #sessions == 0 then return end
+  local active_comp = live.compositor
+  for idx = #sessions, 1, -1 do
+    local sess = sessions[idx]
+    if sess.compositor == active_comp and not sess.completed and not sess.failed then
+      sess.active = true
+      local comps = live.components or {}
+      local wm = comps.compositor
+      if wm and sess.resources.compositor == nil then
+        sess.resources.compositor = {
+          cpu_usage_nsec = wm.cpu_usage_nsec or NULL, memory_peak_bytes = wm.memory_peak_bytes or NULL,
+          memory_current_bytes = wm.memory_current_bytes or NULL, memory_swap_peak_bytes = wm.memory_swap_bytes or NULL,
+          wall_s = wm.uptime_s or NULL, avg_cpu_pct = wm.avg_cpu_pct or NULL,
+        }
+      end
+      local sh = comps.shell
+      if sh and sess.resources.shell == nil then
+        sess.resources.shell = {
+          cpu_usage_nsec = sh.cpu_usage_nsec or NULL, memory_peak_bytes = sh.memory_peak_bytes or NULL,
+          memory_current_bytes = sh.memory_current_bytes or NULL, memory_swap_peak_bytes = sh.memory_swap_bytes or NULL,
+          wall_s = sh.uptime_s or NULL, avg_cpu_pct = sh.avg_cpu_pct or NULL,
+        }
+      end
+      break
+    end
+  end
+end
+function M.state_dir()
+  local base = os.getenv("XDG_STATE_HOME")
+  if not base or base == "" then
+    local home = os.getenv("HOME") or ""
+    base = home .. "/.local/state"
+  end
+  return base .. "/tamlinux/session-bench"
+end
+function M.save_sample_record(record, directory)
+  local target_dir = directory or M.state_dir()
+  mkdir_parents(target_dir, tonumber("700", 8))
+  local stamp = os.date("!%Y%m%dT%H%M%SZ")
+  local safe_comp = tostring(record.compositor or "unknown"):gsub("[^A-Za-z0-9._-]+", "_")
+  local dest = target_dir .. "/" .. stamp .. "-" .. safe_comp .. ".json"
+  local tmpl = target_dir .. "/.sample-XXXXXX"
+  local buf = ffi.new("char[?]", #tmpl + 1, tmpl)
+  local fd = C.mkstemp(buf)
+  if fd < 0 then raise("mkstemp failed") end
+  local tmp_path = ffi.string(buf)
+  local ok, err = pcall(function()
+    local data = json.encode(record, { indent = 2, sort_keys = true }) .. "\n"
+    assert(C.write(fd, data, #data) == #data)
+    if C.fsync(fd) ~= 0 then raise(errno_msg()) end
+    C.close(fd); fd = -1
+    if C.rename(tmp_path, dest) ~= 0 then raise(errno_msg()) end
+  end)
+  if fd >= 0 then C.close(fd) end
+  if not ok then
+    if path_exists(tmp_path) then C.unlink(tmp_path) end
+    error(err, 0)
+  end
+  return dest
+end
+function M.load_saved_samples(directory)
+  local target_dir = directory or M.state_dir()
+  local out = json.array({})
+  local names = {}
+  for _, n in ipairs(listdir(target_dir)) do if n:sub(-5) == ".json" then names[#names + 1] = n end end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local text = try_read_file(target_dir .. "/" .. name)
+    if text then
+      local ok, data = pcall(json.decode, text)
+      if ok and type(data) == "table" and data.kind == "sample" then
+        data._file = name
+        out[#out + 1] = data
+      end
+    end
+  end
+  return out
+end
+function M.summarize_metric(values)
+  if not values or #values == 0 then return nil end
+  local sorted = {}
+  for i, v in ipairs(values) do sorted[i] = v end
+  table.sort(sorted)
+  local n = #sorted
+  local median
+  if n % 2 == 1 then median = sorted[(n + 1) / 2]
+  else median = (sorted[n / 2] + sorted[n / 2 + 1]) / 2 end
+  return { n = n, median = py_round(median, 2), min = py_round(sorted[1], 2), max = py_round(sorted[n], 2) }
+end
+function M.aggregate_comparison(sessions, saved_samples)
+  local by_comp = {}
+  local stage_keys = { "env_preload_ms", "compositor_ms", "session_target_ms", "shell_ready_ms", "total_ms" }
+  local function new_bucket()
+    local b = {}
+    for _, k in ipairs(stage_keys) do b[k] = {} end
+    b.wm_mem_peak_mib = {}; b.wm_swap_peak_mib = {}; b.wm_avg_cpu_pct = {}
+    b.shell_mem_peak_mib = {}; b.shell_avg_cpu_pct = {}
+    return b
+  end
+  for _, sess in ipairs(sessions or {}) do
+    if not sess.failed then
+      local comp = sess.compositor
+      local bucket = by_comp[comp]
+      if not bucket then bucket = new_bucket(); by_comp[comp] = bucket end
+      local stages = sess.stages_ms or {}
+      for _, k in ipairs(stage_keys) do if stages[k] ~= nil and stages[k] ~= NULL then bucket[k][#bucket[k] + 1] = tonumber(stages[k]) end end
+      local res = sess.resources or {}
+      local wm = res.compositor or {}
+      if not is_none(wm.memory_peak_bytes) then bucket.wm_mem_peak_mib[#bucket.wm_mem_peak_mib + 1] = wm.memory_peak_bytes / (1024^2) end
+      if not is_none(wm.memory_swap_peak_bytes) then bucket.wm_swap_peak_mib[#bucket.wm_swap_peak_mib + 1] = wm.memory_swap_peak_bytes / (1024^2) end
+      if not is_none(wm.avg_cpu_pct) then bucket.wm_avg_cpu_pct[#bucket.wm_avg_cpu_pct + 1] = tonumber(wm.avg_cpu_pct) end
+      local sh = res.shell or {}
+      if not is_none(sh.memory_peak_bytes) then bucket.shell_mem_peak_mib[#bucket.shell_mem_peak_mib + 1] = sh.memory_peak_bytes / (1024^2) end
+      if not is_none(sh.avg_cpu_pct) then bucket.shell_avg_cpu_pct[#bucket.shell_avg_cpu_pct + 1] = tonumber(sh.avg_cpu_pct) end
+    end
+  end
+  local summary = {}
+  for comp, metrics in pairs(by_comp) do
+    local s = {}
+    for k, v in pairs(metrics) do s[k] = M.summarize_metric(v) or NULL end
+    summary[comp] = s
+  end
+  local sample_summary = {}
+  if saved_samples and #saved_samples > 0 then
+    local s_by_comp = {}
+    for _, rec in ipairs(saved_samples) do
+      local comp = tostring(rec.compositor or "unknown")
+      local sb = s_by_comp[comp]
+      if not sb then
+        sb = { wm_cpu_pct = {}, wm_gpu_gfx_pct = {}, wm_pss_mib = {}, wm_vram_mib = {}, shell_cpu_pct = {}, shell_pss_mib = {}, power_w = {} }
+        s_by_comp[comp] = sb
+      end
+      local wm = (rec.components or {}).compositor or {}
+      local sh = (rec.components or {}).shell or {}
+      if not is_none(wm.delta_cpu_pct) then sb.wm_cpu_pct[#sb.wm_cpu_pct + 1] = tonumber(wm.delta_cpu_pct) end
+      if not is_none(wm.delta_gpu_gfx_pct) then sb.wm_gpu_gfx_pct[#sb.wm_gpu_gfx_pct + 1] = tonumber(wm.delta_gpu_gfx_pct) end
+      if wm.pss_mib and not is_none(wm.pss_mib.median) then sb.wm_pss_mib[#sb.wm_pss_mib + 1] = tonumber(wm.pss_mib.median) end
+      if wm.vram_mib and not is_none(wm.vram_mib.median) then sb.wm_vram_mib[#sb.wm_vram_mib + 1] = tonumber(wm.vram_mib.median) end
+      if not is_none(sh.delta_cpu_pct) then sb.shell_cpu_pct[#sb.shell_cpu_pct + 1] = tonumber(sh.delta_cpu_pct) end
+      if sh.pss_mib and not is_none(sh.pss_mib.median) then sb.shell_pss_mib[#sb.shell_pss_mib + 1] = tonumber(sh.pss_mib.median) end
+      local pwr = rec.system_power_w and rec.system_power_w.median
+      if not is_none(pwr) then sb.power_w[#sb.power_w + 1] = tonumber(pwr) end
+    end
+    for comp, metrics in pairs(s_by_comp) do
+      local s = {}
+      for k, v in pairs(metrics) do s[k] = M.summarize_metric(v) or NULL end
+      sample_summary[comp] = s
+    end
+  end
+  return {
+    compositors = summary, saved_samples = sample_summary,
+    session_count = sessions and #sessions or 0,
+    saved_sample_count = saved_samples and #saved_samples or 0,
+  }
+end
+local function extract_counters(unit_info)
+  if not unit_info then return {} end
+  local proc = unit_info.proc or {}
+  local drm = proc.drm or {}
+  return {
+    cpu_ns = unit_info.cpu_usage_nsec or 0,
+    gfx_ns = drm.gfx_ns or 0,
+    ctxt = (proc.voluntary_ctxt_switches or 0) + (proc.nonvoluntary_ctxt_switches or 0),
+  }
+end
+M._extract_counters = extract_counters
+function M.run_timed_sample(duration_s, interval_s, settle_s, label)
+  settle_s = settle_s or 0.0; label = label or ""
+  if settle_s > 0 then M._deps.sleep(settle_s) end
+  local start_snap = M.collect_live_snapshot()
+  local t0 = M._deps.monotonic()
+  local c0_wm = extract_counters(((start_snap.components or {}).compositor))
+  local c0_sh = extract_counters(((start_snap.components or {}).shell))
+  local series = {
+    compositor = { pss_mib = {}, rss_mib = {}, cgroup_mib = {}, vram_mib = {}, gtt_mib = {} },
+    shell = { pss_mib = {}, rss_mib = {}, cgroup_mib = {}, vram_mib = {}, gtt_mib = {} },
+  }
+  local power_samples, temp_samples = {}, {}
+  local function record_point(snap)
+    local comps = snap.components or {}
+    for _, key in ipairs({ "compositor", "shell" }) do
+      local u = comps[key]
+      if u then
+        local proc = u.proc or {}
+        local drm = proc.drm or {}
+        if proc.pss_bytes ~= nil then series[key].pss_mib[#series[key].pss_mib + 1] = proc.pss_bytes / (1024^2) end
+        if proc.rss_bytes ~= nil then series[key].rss_mib[#series[key].rss_mib + 1] = proc.rss_bytes / (1024^2) end
+        if u.memory_current_bytes ~= nil then series[key].cgroup_mib[#series[key].cgroup_mib + 1] = u.memory_current_bytes / (1024^2) end
+        if drm.vram_bytes ~= nil then series[key].vram_mib[#series[key].vram_mib + 1] = drm.vram_bytes / (1024^2) end
+        if drm.gtt_bytes ~= nil then series[key].gtt_mib[#series[key].gtt_mib + 1] = drm.gtt_bytes / (1024^2) end
+      end
+    end
+    local meter = snap.system_meter or {}
+    if type(meter.power_w) == "number" then power_samples[#power_samples + 1] = meter.power_w end
+    if type(meter.temp_c) == "number" then temp_samples[#temp_samples + 1] = meter.temp_c end
+  end
+  record_point(start_snap)
+  local end_snap = start_snap
+  local deadline = t0 + duration_s
+  while true do
+    local remaining = deadline - M._deps.monotonic()
+    if remaining <= 0 then break end
+    M._deps.sleep(math.min(interval_s, remaining))
+    end_snap = M.collect_live_snapshot()
+    record_point(end_snap)
+  end
+  local elapsed_s = math.max(M._deps.monotonic() - t0, 1e-6)
+  local elapsed_ns = elapsed_s * 1e9
+  local c1_wm = extract_counters(((end_snap.components or {}).compositor))
+  local c1_sh = extract_counters(((end_snap.components or {}).shell))
+  local function build_comp_result(key, c0, c1)
+    local out = {}
+    if next(c0) ~= nil and next(c1) ~= nil then
+      local d_cpu = math.max(0, (c1.cpu_ns or 0) - (c0.cpu_ns or 0))
+      local d_gfx = math.max(0, (c1.gfx_ns or 0) - (c0.gfx_ns or 0))
+      local d_ctxt = math.max(0, (c1.ctxt or 0) - (c0.ctxt or 0))
+      out.delta_cpu_pct = py_round((d_cpu / elapsed_ns) * 100.0, 2)
+      out.delta_gpu_gfx_pct = py_round((d_gfx / elapsed_ns) * 100.0, 2)
+      out.ctxt_switches_per_s = py_round(d_ctxt / elapsed_s, 1)
+    end
+    for mname, vals in pairs(series[key]) do
+      if #vals > 0 then out[mname] = M.summarize_metric(vals) end
+    end
     return out
-
-
-def parse_proc_status(text: str) -> dict[str, int]:
-    """Parse selected fields from /proc/<pid>/status."""
-    out: dict[str, int] = {}
-    for line in text.splitlines():
-        if ":" not in line:
-            continue
-        key, rest = line.split(":", 1)
-        key = key.strip()
-        val = rest.strip()
-        if key == "Threads":
-            try:
-                out["threads"] = int(val)
-            except ValueError:
-                pass
-        elif key == "VmHWM":
-            out["vm_hwm_bytes"] = parse_size_bytes(val)
-        elif key == "voluntary_ctxt_switches":
-            try:
-                out["voluntary_ctxt_switches"] = int(val)
-            except ValueError:
-                pass
-        elif key == "nonvoluntary_ctxt_switches":
-            try:
-                out["nonvoluntary_ctxt_switches"] = int(val)
-            except ValueError:
-                pass
-    return out
-
-
-def parse_drm_fdinfo_entries(entries: list[str]) -> dict[str, int]:
-    """Aggregate DRM memory and engine time across fdinfo texts, deduplicating by drm-client-id."""
-    clients: dict[str, dict[str, int]] = {}
-    anon_idx = 0
-    for text in entries:
-        if "drm-driver:" not in text and "drm-memory-" not in text and "drm-resident-" not in text:
-            continue
-        client_id = None
-        record: dict[str, int] = {}
-        for line in text.splitlines():
-            if ":" not in line:
-                continue
-            key, rest = line.split(":", 1)
-            key = key.strip()
-            val = rest.strip()
-            if key == "drm-client-id":
-                client_id = val
-            elif key in ("drm-resident-vram", "drm-memory-vram"):
-                # Prefer drm-resident-vram when both appear; keep max if duplicate key.
-                parsed = parse_size_bytes(val)
-                if key == "drm-resident-vram" or "vram_bytes" not in record:
-                    record["vram_bytes"] = parsed
-            elif key == "drm-shared-vram":
-                record["shared_vram_bytes"] = parse_size_bytes(val)
-            elif key in ("drm-resident-gtt", "drm-memory-gtt"):
-                parsed = parse_size_bytes(val)
-                if key == "drm-resident-gtt" or "gtt_bytes" not in record:
-                    record["gtt_bytes"] = parsed
-            elif key == "drm-engine-gfx":
-                record["gfx_ns"] = parse_time_ns(val)
-            elif key == "drm-engine-compute":
-                record["compute_ns"] = parse_time_ns(val)
-        if not record:
-            continue
-        if client_id is None:
-            anon_idx += 1
-            client_id = f"_anon_{anon_idx}"
-        # Keep the richest record per drm-client-id (duplicate fds report identical totals).
-        prev = clients.get(client_id)
-        if prev is None:
-            clients[client_id] = record
-        else:
-            for k, v in record.items():
-                if v > prev.get(k, 0):
-                    prev[k] = v
-
-    totals = {
-        "drm_clients": len(clients),
-        "vram_bytes": 0,
-        "shared_vram_bytes": 0,
-        "gtt_bytes": 0,
-        "gfx_ns": 0,
-        "compute_ns": 0,
+  end
+  local result = {
+    kind = "sample", version = VERSION, timestamp_utc = M._deps.now_utc(),
+    compositor = start_snap.compositor or "unknown", label = label,
+    duration_s = py_round(elapsed_s, 2), interval_s = interval_s, settle_s = settle_s,
+    components = {
+      compositor = build_comp_result("compositor", c0_wm, c1_wm),
+      shell = build_comp_result("shell", c0_sh, c1_sh),
+    },
+  }
+  if #power_samples > 0 then result.system_power_w = M.summarize_metric(power_samples) end
+  if #temp_samples > 0 then result.system_temp_c = M.summarize_metric(temp_samples) end
+  return result
+end
+local function fmt_mib(v)
+  if is_none(v) then return "-" end
+  return string.format("%.1f MiB", v / (1024^2))
+end
+local function fmt_ms(v)
+  if is_none(v) then return "-" end
+  return string.format("%.0f ms", v)
+end
+local function fmt_pct(v)
+  if is_none(v) then return "-" end
+  return string.format("%.2f%%", v)
+end
+local function fmt_delta(base, cand, unit)
+  if is_none(base) or is_none(cand) or base == 0 then return "-" end
+  local diff = cand - base
+  local pct = (diff / base) * 100.0
+  local sign = diff > 0 and "+" or ""
+  if unit == "ms" then return string.format("%s%.0f ms (%s%.1f%%)", sign, diff, sign, pct) end
+  if unit == "MiB" then return string.format("%s%.1f MiB (%s%.1f%%)", sign, diff, sign, pct) end
+  if unit == "%" then return string.format("%s%.2f pp (%s%.1f%%)", sign, diff, sign, pct) end
+  return string.format("%s%.2f %s (%s%.1f%%)", sign, diff, unit, sign, pct)
+end
+M._fmt_delta = fmt_delta
+function M.format_startup_human(sessions)
+  if not sessions or #sessions == 0 then return "No graphical sessions found in the selected user journal range.\n" end
+  local lines = {
+    string.format("%-21s %11s %8s %9s %8s %8s %9s  %s", "Started (UTC)", "Compositor", "Env", "WM Ready", "Target", "Shell", "Total", "State"),
+    string.rep("-", 88),
+  }
+  -- Python header uses right-aligned numeric columns after first two left fields; rebuild exactly:
+  lines[1] = string.format("%-21s %-11s %8s %9s %8s %8s %9s  %s", "Started (UTC)", "Compositor", "Env", "WM Ready", "Target", "Shell", "Total", "State")
+  for _, s in ipairs(sessions) do
+    local st = s.stages_ms or {}
+    local state = s.failed and "FAILED" or (s.active and "ACTIVE" or (s.completed and "done" or "?"))
+    lines[#lines + 1] = string.format("%-21s %-11s %8s %9s %8s %8s %9s  %s",
+      tostring(s.started_utc or ""):sub(1, 19), tostring(s.compositor or ""),
+      fmt_ms(st.env_preload_ms), fmt_ms(st.compositor_ms), fmt_ms(st.session_target_ms), fmt_ms(st.shell_ready_ms), fmt_ms(st.total_ms), state)
+    local tp = s.tam_pane_phases_ms
+    if tp and not is_none(tp) then
+      lines[#lines + 1] = string.format("  -> tam-pane internal: lua=%.1fms  init=%.1fms  start=%.1fms  total=%.1fms", tp.lua_ms, tp.init_ms, tp.start_ms, tp.total_ms)
+    end
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+function M.format_now_human(snap)
+  local lines = {
+    string.format("Active session: %s  (%s)", snap.compositor or "unknown", snap.timestamp_utc or ""),
+    "",
+    string.format("%-28s %10s %10s %10s %10s %10s %8s %6s", "Component", "PSS", "RSS", "Cgroup", "Peak", "VRAM", "AvgCPU", "Tasks"),
+    string.rep("-", 100),
+  }
+  local comps = snap.components or {}
+  local function add_row(label, u)
+    local proc = u.proc or {}
+    local drm = proc.drm or {}
+    lines[#lines + 1] = string.format("%-28s %10s %10s %10s %10s %10s %8s %6s", label,
+      fmt_mib(proc.pss_bytes), fmt_mib(proc.rss_bytes), fmt_mib(u.memory_current_bytes), fmt_mib(u.memory_peak_bytes), fmt_mib(drm.vram_bytes), fmt_pct(u.avg_cpu_pct), tostring(u.tasks_current or "-"))
+  end
+  if comps.compositor then add_row("compositor (" .. (snap.compositor or "unknown") .. ")", comps.compositor) end
+  if comps.shell then add_row("shell (tamlinux-shell)", comps.shell) end
+  for _, p in ipairs(comps.portals or {}) do
+    local short = tostring(p.unit or "portal"):gsub("%.service$", "")
+    add_row(short:sub(1, 28), p)
+  end
+  local comb = snap.combined or {}
+  lines[#lines + 1] = string.rep("-", 100)
+  lines[#lines + 1] = string.format("%-28s %10s %10s %10s %10s %10s %8s %6s", "TOTAL",
+    fmt_mib(comb.pss_bytes), fmt_mib(comb.rss_bytes), fmt_mib(comb.memory_current_bytes), fmt_mib(comb.memory_peak_bytes), fmt_mib(comb.vram_bytes), fmt_pct(comb.avg_cpu_pct), tostring(comb.tasks_current or "-"))
+  local meter = snap.system_meter
+  if type(meter) == "table" then
+    local parts = {}
+    if meter.power_w ~= nil then parts[#parts + 1] = string.format("APU power: %.1f W", meter.power_w) end
+    if meter.temp_c ~= nil then parts[#parts + 1] = string.format("CPU temp: %.1f °C", meter.temp_c) end
+    if meter.cpu_busy_pct ~= nil then parts[#parts + 1] = string.format("CPU busy: %.1f%%", meter.cpu_busy_pct) end
+    if #parts > 0 then lines[#lines + 1] = ""; lines[#lines + 1] = "System: " .. table.concat(parts, " | ") end
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+function M.format_sample_human(rec, saved_path)
+  local label_part = (rec.label and rec.label ~= "") and " [" .. rec.label .. "]" or ""
+  local lines = {
+    string.format("Timed sample: %s%s  (%ss @ %ss interval)", rec.compositor or "unknown", label_part, tostring(rec.duration_s or 0), tostring(rec.interval_s or 0)),
+    "",
+    string.format("%-14s %10s %9s %9s %10s %10s", "Component", "Delta CPU", "GPU GFX", "Ctxt/s", "PSS med", "VRAM med"),
+    string.rep("-", 68),
+  }
+  for _, key in ipairs({ "compositor", "shell" }) do
+    local c = (rec.components or {})[key] or {}
+    if next(c) ~= nil then
+      local pss_m = c.pss_mib and c.pss_mib.median
+      local vram_m = c.vram_mib and c.vram_mib.median
+      local ctxt_s = c.ctxt_switches_per_s
+      lines[#lines + 1] = string.format("%-14s %10s %9s %9s %10s %10s", key,
+        fmt_pct(c.delta_cpu_pct), fmt_pct(c.delta_gpu_gfx_pct),
+        ctxt_s ~= nil and string.format("%.1f", ctxt_s) or "-",
+        pss_m ~= nil and string.format("%.1f MiB", pss_m) or "-",
+        vram_m ~= nil and string.format("%.1f MiB", vram_m) or "-")
+    end
+  end
+  if rec.system_power_w then
+    local pw = rec.system_power_w
+    lines[#lines + 1] = string.format("\nAPU Power: median %.2f W (min %.2f W, max %.2f W)", pw.median, pw.min, pw.max)
+  end
+  if saved_path then lines[#lines + 1] = "Saved: " .. saved_path end
+  return table.concat(lines, "\n") .. "\n"
+end
+function M.format_compare_human(agg)
+  local comps = agg.compositors or {}
+  local saved = agg.saved_samples or {}
+  local has_c, has_s = next(comps) ~= nil, next(saved) ~= nil
+  if not has_c and not has_s then return "No completed or active graphical sessions found to compare.\n" end
+  local names_set = {}
+  for k in pairs(comps) do names_set[k] = true end
+  for k in pairs(saved) do names_set[k] = true end
+  local names = {}
+  for k in pairs(names_set) do names[#names + 1] = k end
+  table.sort(names, function(a, b)
+    local ra = (a ~= "Hyprland" and 1 or 0) * 2 + (a ~= "tam-pane" and 1 or 0)
+    local rb = (b ~= "Hyprland" and 1 or 0) * 2 + (b ~= "tam-pane" and 1 or 0)
+    -- python key: (x != "Hyprland", x != "tam-pane", x) lexicographic
+    local ka1, ka2 = a ~= "Hyprland", a ~= "tam-pane"
+    local kb1, kb2 = b ~= "Hyprland", b ~= "tam-pane"
+    if ka1 ~= kb1 then return kb1 end
+    if ka2 ~= kb2 then return kb2 end
+    return a < b
+  end)
+  local c_left, c_right = "Hyprland", "tam-pane"
+  local any_named = false
+  for _, n in ipairs(names) do if n == c_left or n == c_right then any_named = true end end
+  if not any_named then c_left, c_right = names[1], names[2] end
+  local function med(comp_name, metric_key)
+    if not comp_name or not comps[comp_name] then return nil end
+    local m = comps[comp_name][metric_key]
+    if not m or is_none(m) then return nil end
+    return tonumber(m.median)
+  end
+  local function cell(comp_name, metric_key, unit)
+    if not comp_name or not comps[comp_name] then return "-" end
+    local m = comps[comp_name][metric_key]
+    if not m or is_none(m) then return "-" end
+    if unit == "ms" then return string.format("%.0f ms [%.0f–%.0f] n=%d", m.median, m.min, m.max, m.n) end
+    if unit == "MiB" then return string.format("%.1f MiB (n=%d)", m.median, m.n) end
+    if unit == "%" then return string.format("%.2f%% (n=%d)", m.median, m.n) end
+    return string.format("%.2f (n=%d)", m.median, m.n)
+  end
+  local right_hdr = c_right or "(none)"
+  local delta_hdr = "Delta (" .. right_hdr .. " vs " .. c_left .. ")"
+  local lines = {
+    string.format("Session Comparison (median across %s sessions)", tostring(agg.session_count or 0)),
+    "",
+    string.format("%-26s %18s %18s %26s", "Metric", c_left, right_hdr, delta_hdr),
+    string.rep("-", 92),
+  }
+  local rows = {
+    { "Startup: Env Preload", "env_preload_ms", "ms" },
+    { "Startup: Compositor Ready", "compositor_ms", "ms" },
+    { "Startup: Session Target", "session_target_ms", "ms" },
+    { "Startup: Shell Ready", "shell_ready_ms", "ms" },
+    { "Startup: Total to Desktop", "total_ms", "ms" },
+    { "Compositor: Memory Peak", "wm_mem_peak_mib", "MiB" },
+    { "Compositor: Swap Peak", "wm_swap_peak_mib", "MiB" },
+    { "Compositor: Avg CPU", "wm_avg_cpu_pct", "%" },
+    { "Shell: Memory Peak", "shell_mem_peak_mib", "MiB" },
+    { "Shell: Avg CPU", "shell_avg_cpu_pct", "%" },
+  }
+  for _, r in ipairs(rows) do
+    lines[#lines + 1] = string.format("%-26s %18s %18s %26s", r[1], cell(c_left, r[2], r[3]), cell(c_right, r[2], r[3]), fmt_delta(med(c_left, r[2]), med(c_right, r[2]), r[3]))
+  end
+  if has_s then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = string.format("Saved Timed Samples (median across %s runs)", tostring(agg.saved_sample_count or 0))
+    lines[#lines + 1] = string.format("%-26s %18s %18s %26s", "Metric", c_left, right_hdr, delta_hdr)
+    lines[#lines + 1] = string.rep("-", 92)
+    local s_rows = {
+      { "Compositor: Delta CPU", "wm_cpu_pct", "%" },
+      { "Compositor: GPU GFX", "wm_gpu_gfx_pct", "%" },
+      { "Compositor: PSS", "wm_pss_mib", "MiB" },
+      { "Compositor: VRAM", "wm_vram_mib", "MiB" },
+      { "Shell: Delta CPU", "shell_cpu_pct", "%" },
+      { "Shell: PSS", "shell_pss_mib", "MiB" },
+      { "System: APU Power", "power_w", "W" },
     }
-    for rec in clients.values():
-        totals["vram_bytes"] += rec.get("vram_bytes", 0)
-        totals["shared_vram_bytes"] += rec.get("shared_vram_bytes", 0)
-        totals["gtt_bytes"] += rec.get("gtt_bytes", 0)
-        totals["gfx_ns"] += rec.get("gfx_ns", 0)
-        totals["compute_ns"] += rec.get("compute_ns", 0)
-    return totals
-
-
-def read_proc_metrics(pid: int) -> dict[str, Any]:
-    """Read /proc/<pid> memory, thread, context-switch, FD, and DRM GPU stats."""
-    if pid <= 0:
-        return {}
-    proc = Path("/proc") / str(pid)
-    if not proc.is_dir():
-        return {}
-
-    data: dict[str, Any] = {"pid": pid}
-    try:
-        data.update(parse_smaps_rollup((proc / "smaps_rollup").read_text()))
-    except OSError:
-        pass
-    try:
-        data.update(parse_proc_status((proc / "status").read_text()))
-    except OSError:
-        pass
-    try:
-        data["open_fds"] = sum(1 for _ in (proc / "fd").iterdir())
-    except OSError:
-        pass
-
-    fdinfo_texts: list[str] = []
-    try:
-        for entry in (proc / "fdinfo").iterdir():
-            try:
-                fdinfo_texts.append(entry.read_text())
-            except OSError:
-                continue
-    except OSError:
-        pass
-    if fdinfo_texts:
-        drm = parse_drm_fdinfo_entries(fdinfo_texts)
-        if drm["drm_clients"] > 0:
-            data["drm"] = drm
-    return data
-
-
-def parse_systemctl_show(text: str) -> dict[str, Any]:
-    """Parse `systemctl --user show` Key=Value lines."""
-    raw: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        raw[k.strip()] = v.strip()
-
-    def parse_int(key: str) -> int | None:
-        v = raw.get(key)
-        if not v or v in ("[not set]", "infinity", "18446744073709551615"):
-            return None
-        try:
-            return int(v)
-        except ValueError:
-            return None
-
-    return {
-        "unit": raw.get("Id", ""),
-        "active_state": raw.get("ActiveState", ""),
-        "sub_state": raw.get("SubState", ""),
-        "main_pid": parse_int("MainPID") or 0,
-        "memory_current_bytes": parse_int("MemoryCurrent"),
-        "memory_peak_bytes": parse_int("MemoryPeak"),
-        "memory_swap_bytes": parse_int("MemorySwapCurrent"),
-        "cpu_usage_nsec": parse_int("CPUUsageNSec"),
-        "tasks_current": parse_int("TasksCurrent"),
-        "active_enter_mono_us": parse_int("ActiveEnterTimestampMonotonic"),
-        "exec_start_mono_us": parse_int("ExecMainStartTimestampMonotonic"),
-    }
-
-
-def query_unit_live(unit: str) -> dict[str, Any] | None:
-    """Query live systemd user unit properties and process metrics."""
-    props = [
-        "Id",
-        "ActiveState",
-        "SubState",
-        "MainPID",
-        "MemoryCurrent",
-        "MemoryPeak",
-        "MemorySwapCurrent",
-        "CPUUsageNSec",
-        "TasksCurrent",
-        "ActiveEnterTimestampMonotonic",
-        "ExecMainStartTimestampMonotonic",
-    ]
-    cmd = ["systemctl", "--user", "show", unit]
-    for p in props:
-        cmd.extend(["-p", p])
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
-    except OSError:
-        return None
-    if res.returncode != 0 or not res.stdout.strip():
-        return None
-    info = parse_systemctl_show(res.stdout)
-    if info["active_state"] != "active":
-        return None
-
-    now_mono_us = int(time.monotonic() * 1_000_000)
-    start_us = info.get("exec_start_mono_us") or info.get("active_enter_mono_us") or 0
-    if start_us > 0 and now_mono_us >= start_us:
-        uptime_s = (now_mono_us - start_us) / 1_000_000.0
-        info["uptime_s"] = round(uptime_s, 3)
-        cpu_ns = info.get("cpu_usage_nsec")
-        if cpu_ns is not None and uptime_s > 0:
-            info["avg_cpu_pct"] = round((cpu_ns / 1e9) / uptime_s * 100.0, 2)
-    if info["main_pid"] > 0:
-        info["proc"] = read_proc_metrics(info["main_pid"])
-    return info
-
-
-def detect_active_wm_unit() -> tuple[str | None, str | None]:
-    """Return (unit_name, compositor_name) for the active wayland-wm@*.service unit."""
-    try:
-        res = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "list-units",
-                "--type=service",
-                "--state=active",
-                "--plain",
-                "--no-legend",
-                "wayland-wm@*.service",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        for line in res.stdout.splitlines():
-            parts = line.split()
-            if not parts:
-                continue
-            unit = parts[0]
-            m = WM_UNIT_RE.match(unit)
-            if m:
-                return unit, unescape_systemd_instance(m.group(1))
-    except OSError:
-        pass
-
-    # Fallback to environment variables
-    desktop = os.environ.get("XDG_SESSION_DESKTOP") or os.environ.get("XDG_CURRENT_DESKTOP")
-    if desktop:
-        return f"wayland-wm@{escape_systemd_instance(desktop)}.service", desktop
-    if os.environ.get("TAM_PANE_SOCKET"):
-        return r"wayland-wm@tam\x2dpane.service", "tam-pane"
-    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        return "wayland-wm@Hyprland.service", "Hyprland"
-    return None, None
-
-
-def query_tam_meter_now() -> dict[str, Any] | None:
-    """Query `tam-meter now --json` if available."""
-    exe = shutil.which("tam-meter")
-    if not exe:
-        return None
-    try:
-        res = subprocess.run([exe, "now", "--json"], capture_output=True, text=True, timeout=6, check=False)
-        if res.returncode != 0 or not res.stdout.strip():
-            return None
-        return json.loads(res.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
-def collect_live_snapshot() -> dict[str, Any]:
-    """Collect a live resource snapshot of compositor, shell, portals, and system power."""
-    wm_unit, compositor = detect_active_wm_unit()
-    components: dict[str, Any] = {}
-
-    if wm_unit:
-        wm_info = query_unit_live(wm_unit)
-        if wm_info:
-            components["compositor"] = wm_info
-
-    shell_info = query_unit_live("tamlinux-shell.service")
-    if shell_info:
-        components["shell"] = shell_info
-
-    portal_units = [
-        "xdg-desktop-portal.service",
-        "xdg-desktop-portal-gtk.service",
-        "xdg-desktop-portal-hyprland.service",
-        "xdg-desktop-portal-wlr.service",
-    ]
-    portals: list[dict[str, Any]] = []
-    for punit in portal_units:
-        pinfo = query_unit_live(punit)
-        if pinfo:
-            portals.append(pinfo)
-    if portals:
-        components["portals"] = portals
-
-    # Combined totals across compositor + shell + portals
-    all_units = []
-    if "compositor" in components:
-        all_units.append(components["compositor"])
-    if "shell" in components:
-        all_units.append(components["shell"])
-    all_units.extend(portals)
-
-    combined = {
-        "memory_current_bytes": sum(u.get("memory_current_bytes") or 0 for u in all_units),
-        "memory_peak_bytes": sum(u.get("memory_peak_bytes") or 0 for u in all_units),
-        "memory_swap_bytes": sum(u.get("memory_swap_bytes") or 0 for u in all_units),
-        "pss_bytes": sum((u.get("proc") or {}).get("pss_bytes") or 0 for u in all_units),
-        "rss_bytes": sum((u.get("proc") or {}).get("rss_bytes") or 0 for u in all_units),
-        "vram_bytes": sum(((u.get("proc") or {}).get("drm") or {}).get("vram_bytes") or 0 for u in all_units),
-        "gtt_bytes": sum(((u.get("proc") or {}).get("drm") or {}).get("gtt_bytes") or 0 for u in all_units),
-        "tasks_current": sum(u.get("tasks_current") or 0 for u in all_units),
-        "avg_cpu_pct": round(sum(u.get("avg_cpu_pct") or 0.0 for u in all_units), 2),
-    }
-
-    snap: dict[str, Any] = {
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "compositor": compositor or "unknown",
-        "wm_unit": wm_unit,
-        "components": components,
-        "combined": combined,
-    }
-    meter = query_tam_meter_now()
-    if meter is not None:
-        snap["system_meter"] = meter
-    return snap
-
-
-def _decode_journal_message(value: Any) -> str:
-    """Decode journalctl JSON MESSAGE (string or list of raw byte ints when ANSI codes are present)."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        try:
-            return bytes(int(b) & 0xFF for b in value).decode("utf-8", errors="replace")
-        except (ValueError, TypeError):
-            return ""
-    return str(value) if value is not None else ""
-
-
-def parse_journal_sessions(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Reconstruct graphical session startup stages and resource summaries from journal JSON records."""
-    sessions: list[dict[str, Any]] = []
-    current_by_boot: dict[str, dict[str, Any]] = {}
-
-    for rec in entries:
-        boot_id = str(rec.get("_BOOT_ID") or "unknown")
-        msg_id = str(rec.get("MESSAGE_ID") or "")
-        user_unit = str(rec.get("USER_UNIT") or "")
-        sys_user_unit = str(rec.get("_SYSTEMD_USER_UNIT") or "")
-        message = _decode_journal_message(rec.get("MESSAGE"))
-        try:
-            mono_us = int(rec.get("__MONOTONIC_TIMESTAMP") or 0)
-        except ValueError:
-            mono_us = 0
-        try:
-            real_us = int(rec.get("__REALTIME_TIMESTAMP") or 0)
-        except ValueError:
-            real_us = 0
-
-        # 1. Session envelope reached -> starts a new session record
-        m_env = ENVELOPE_UNIT_RE.match(user_unit)
-        if m_env and msg_id == MSG_UNIT_STARTED:
-            comp = unescape_systemd_instance(m_env.group(1))
-            sess: dict[str, Any] = {
-                "boot_id": boot_id,
-                "compositor": comp,
-                "wm_unit": f"wayland-wm@{m_env.group(1)}.service",
-                "started_utc": (
-                    datetime.fromtimestamp(real_us / 1_000_000.0, tz=timezone.utc).isoformat(timespec="seconds")
-                    if real_us > 0
-                    else ""
-                ),
-                "timestamps_us": {"envelope": mono_us},
-                "stages_ms": {},
-                "tam_pane_phases_ms": None,
-                "resources": {},
-                "completed": False,
-                "failed": False,
-            }
-            sessions.append(sess)
-            current_by_boot[boot_id] = sess
-            continue
-
-        # 2. wayland-wm@<wm>.service transitions
-        m_wm = WM_UNIT_RE.match(user_unit)
-        if m_wm:
-            comp = unescape_systemd_instance(m_wm.group(1))
-            sess = current_by_boot.get(boot_id)
-            if msg_id == MSG_UNIT_STARTING:
-                # Create session if envelope wasn't captured in this log slice
-                if (
-                    sess is None
-                    or sess["compositor"] != comp
-                    or "wm_start" in sess["timestamps_us"]
-                ):
-                    sess = {
-                        "boot_id": boot_id,
-                        "compositor": comp,
-                        "wm_unit": user_unit,
-                        "started_utc": (
-                            datetime.fromtimestamp(real_us / 1_000_000.0, tz=timezone.utc).isoformat(timespec="seconds")
-                            if real_us > 0
-                            else ""
-                        ),
-                        "timestamps_us": {},
-                        "stages_ms": {},
-                        "tam_pane_phases_ms": None,
-                        "resources": {},
-                        "completed": False,
-                        "failed": False,
-                    }
-                    sessions.append(sess)
-                    current_by_boot[boot_id] = sess
-                sess["timestamps_us"]["wm_start"] = mono_us
-                continue
-
-            if sess is not None and sess["compositor"] == comp:
-                if msg_id == MSG_UNIT_STARTED and "wm_ready" not in sess["timestamps_us"]:
-                    sess["timestamps_us"]["wm_ready"] = mono_us
-                elif msg_id == MSG_UNIT_STOPPED:
-                    sess["timestamps_us"]["wm_stop"] = mono_us
-                    sess["completed"] = True
-                elif msg_id == MSG_UNIT_RESOURCES:
-                    cpu_ns = _safe_int(rec.get("CPU_USAGE_NSEC"))
-                    mem_peak = _safe_int(rec.get("MEMORY_PEAK"))
-                    swap_peak = _safe_int(rec.get("MEMORY_SWAP_PEAK"))
-                    start_t = sess["timestamps_us"].get("wm_start") or sess["timestamps_us"].get("envelope")
-                    stop_t = sess["timestamps_us"].get("wm_stop") or mono_us
-                    wall_s = (stop_t - start_t) / 1_000_000.0 if start_t and stop_t > start_t else None
-                    avg_cpu = (
-                        round((cpu_ns / 1e9) / wall_s * 100.0, 2)
-                        if cpu_ns is not None and wall_s and wall_s > 0
-                        else None
-                    )
-                    sess["resources"]["compositor"] = {
-                        "cpu_usage_nsec": cpu_ns,
-                        "memory_peak_bytes": mem_peak,
-                        "memory_swap_peak_bytes": swap_peak,
-                        "wall_s": round(wall_s, 3) if wall_s is not None else None,
-                        "avg_cpu_pct": avg_cpu,
-                    }
-                    sess["completed"] = True
-                elif "Failed with result" in message:
-                    sess["failed"] = True
-            continue
-
-        sess = current_by_boot.get(boot_id)
-        if sess is None:
-            continue
-
-        # 3. graphical-session.target reached
-        if user_unit == "graphical-session.target" and msg_id == MSG_UNIT_STARTED:
-            if "wm_ready" in sess["timestamps_us"] and "session_ready" not in sess["timestamps_us"]:
-                sess["timestamps_us"]["session_ready"] = mono_us
-            continue
-
-        # 4. tamlinux-shell.service transitions & resources
-        if user_unit == "tamlinux-shell.service":
-            if msg_id == MSG_UNIT_STARTED and "shell_start" not in sess["timestamps_us"]:
-                sess["timestamps_us"]["shell_start"] = mono_us
-            elif msg_id == MSG_UNIT_RESOURCES:
-                cpu_ns = _safe_int(rec.get("CPU_USAGE_NSEC"))
-                mem_peak = _safe_int(rec.get("MEMORY_PEAK"))
-                swap_peak = _safe_int(rec.get("MEMORY_SWAP_PEAK"))
-                start_t = sess["timestamps_us"].get("shell_start") or sess["timestamps_us"].get("session_ready")
-                wall_s = (mono_us - start_t) / 1_000_000.0 if start_t and mono_us > start_t else None
-                avg_cpu = (
-                    round((cpu_ns / 1e9) / wall_s * 100.0, 2)
-                    if cpu_ns is not None and wall_s and wall_s > 0
-                    else None
-                )
-                sess["resources"]["shell"] = {
-                    "cpu_usage_nsec": cpu_ns,
-                    "memory_peak_bytes": mem_peak,
-                    "memory_swap_peak_bytes": swap_peak,
-                    "wall_s": round(wall_s, 3) if wall_s is not None else None,
-                    "avg_cpu_pct": avg_cpu,
-                }
-            continue
-
-        # 5. tamlinux-shell ready marker
-        if sys_user_unit == "tamlinux-shell.service" and "TAMLINUX_EVIDENCE ipc-owner tamlinux-shell" in message:
-            shell_start = sess["timestamps_us"].get("shell_start") or sess["timestamps_us"].get("session_ready")
-            if shell_start and "shell_ready" not in sess["timestamps_us"] and 0 <= (mono_us - shell_start) <= 60_000_000:
-                sess["timestamps_us"]["shell_ready"] = mono_us
-            continue
-
-        # 6. tam-pane internal startup phase breakdown log
-        if "tam-pane startup:" in message:
-            m_tp = TAMPANE_STARTUP_RE.search(message)
-            if m_tp and sess["compositor"] == "tam-pane" and sess["tam_pane_phases_ms"] is None:
-                sess["tam_pane_phases_ms"] = {
-                    "lua_ms": float(m_tp.group(1)),
-                    "init_ms": float(m_tp.group(2)),
-                    "start_ms": float(m_tp.group(3)),
-                    "total_ms": float(m_tp.group(4)),
-                }
-
-    # Finalize computed stage durations
-    for sess in sessions:
-        ts = sess["timestamps_us"]
-        stages: dict[str, float] = {}
-        if "envelope" in ts and "wm_start" in ts and ts["wm_start"] >= ts["envelope"]:
-            stages["env_preload_ms"] = round((ts["wm_start"] - ts["envelope"]) / 1000.0, 1)
-        if "wm_start" in ts and "wm_ready" in ts and ts["wm_ready"] >= ts["wm_start"]:
-            stages["compositor_ms"] = round((ts["wm_ready"] - ts["wm_start"]) / 1000.0, 1)
-        if "wm_ready" in ts and "session_ready" in ts and ts["session_ready"] >= ts["wm_ready"]:
-            stages["session_target_ms"] = round((ts["session_ready"] - ts["wm_ready"]) / 1000.0, 1)
-        if "session_ready" in ts and "shell_ready" in ts and ts["shell_ready"] >= ts["session_ready"]:
-            stages["shell_ready_ms"] = round((ts["shell_ready"] - ts["session_ready"]) / 1000.0, 1)
-
-        origin = ts.get("envelope")
-        finish = ts.get("shell_ready")
-        if origin and finish and finish >= origin:
-            stages["total_ms"] = round((finish - origin) / 1000.0, 1)
-        sess["stages_ms"] = stages
-
-    return sessions
-
-
-def _safe_int(value: Any) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (ValueError, TypeError):
-        return None
-
-
-def list_journal_boot_ids() -> list[str]:
-    """Return boot IDs from oldest to newest using `journalctl --user --list-boots`."""
-    try:
-        res = subprocess.run(
-            ["journalctl", "--user", "--list-boots", "-o", "json", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip().startswith("["):
-            boots = json.loads(res.stdout)
-            return [b["boot_id"] for b in boots if "boot_id" in b]
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-
-    # Fallback: plain text parsing
-    try:
-        res = subprocess.run(
-            ["journalctl", "--user", "--list-boots", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        ids: list[str] = []
-        for line in res.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{32}", parts[1]):
-                ids.append(parts[1])
-        return ids
-    except OSError:
-        return []
-
-
-def fetch_journal_entries(boot: str | None = "0", boots_count: int | None = None, all_boots: bool = False) -> list[dict[str, Any]]:
-    """Fetch relevant systemd user journal entries as parsed JSON dicts."""
-    boot_args_list: list[list[str]] = []
-    if all_boots:
-        boot_args_list.append([])
-    elif boots_count is not None and boots_count > 1:
-        boot_ids = list_journal_boot_ids()
-        selected = boot_ids[-boots_count:] if boot_ids else []
-        if selected:
-            for bid in selected:
-                boot_args_list.append(["-b", bid])
-        else:
-            boot_args_list.append(["-b", "0"])
-    else:
-        boot_args_list.append(["-b", boot or "0"])
-
-    records: list[dict[str, Any]] = []
-    for b_args in boot_args_list:
-        cmd = [
-            "journalctl",
-            "--user",
-            "-o",
-            "json",
-            "--no-pager",
-            *b_args,
-            "_COMM=systemd",
-            "+",
-            "_SYSTEMD_USER_UNIT=tamlinux-shell.service",
-            "+",
-            r"_SYSTEMD_USER_UNIT=wayland-wm@tam\x2dpane.service",
-        ]
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        for line in res.stdout.splitlines():
-            line = line.strip()
-            if not line or not line.startswith("{"):
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            # Quick filter to keep memory small: only keep relevant records
-            u = rec.get("USER_UNIT") or ""
-            su = rec.get("_SYSTEMD_USER_UNIT") or ""
-            msg = _decode_journal_message(rec.get("MESSAGE"))
-            if (
-                u.startswith("wayland-")
-                or u in ("graphical-session.target", "tamlinux-shell.service")
-                or (su == "tamlinux-shell.service" and "TAMLINUX_EVIDENCE ipc-owner tamlinux-shell" in msg)
-                or "tam-pane startup:" in msg
-            ):
-                records.append(rec)
-    return records
-
-
-def merge_active_session_resources(sessions: list[dict[str, Any]], live: dict[str, Any] | None) -> None:
-    """Attach live cgroup resource stats to the active incomplete session in `sessions`."""
-    if not live or not sessions:
-        return
-    active_comp = live.get("compositor")
-    for sess in reversed(sessions):
-        if sess["compositor"] == active_comp and not sess["completed"] and not sess["failed"]:
-            sess["active"] = True
-            comps = live.get("components") or {}
-            wm = comps.get("compositor")
-            if wm and "compositor" not in sess["resources"]:
-                sess["resources"]["compositor"] = {
-                    "cpu_usage_nsec": wm.get("cpu_usage_nsec"),
-                    "memory_peak_bytes": wm.get("memory_peak_bytes"),
-                    "memory_current_bytes": wm.get("memory_current_bytes"),
-                    "memory_swap_peak_bytes": wm.get("memory_swap_bytes"),
-                    "wall_s": wm.get("uptime_s"),
-                    "avg_cpu_pct": wm.get("avg_cpu_pct"),
-                }
-            sh = comps.get("shell")
-            if sh and "shell" not in sess["resources"]:
-                sess["resources"]["shell"] = {
-                    "cpu_usage_nsec": sh.get("cpu_usage_nsec"),
-                    "memory_peak_bytes": sh.get("memory_peak_bytes"),
-                    "memory_current_bytes": sh.get("memory_current_bytes"),
-                    "memory_swap_peak_bytes": sh.get("memory_swap_bytes"),
-                    "wall_s": sh.get("uptime_s"),
-                    "avg_cpu_pct": sh.get("avg_cpu_pct"),
-                }
-            break
-
-
-def state_dir() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "tamlinux" / "session-bench"
-
-
-def save_sample_record(record: dict[str, Any], directory: Path | None = None) -> Path:
-    """Atomically save a timed sample JSON record."""
-    target_dir = directory or state_dir()
-    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    safe_comp = re.sub(r"[^A-Za-z0-9._-]+", "_", str(record.get("compositor") or "unknown"))
-    dest = target_dir / f"{stamp}-{safe_comp}.json"
-    fd, tmp_path = tempfile.mkstemp(prefix=".sample-", suffix=".json", dir=target_dir)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, dest)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-    return dest
-
-
-def load_saved_samples(directory: Path | None = None) -> list[dict[str, Any]]:
-    """Load saved timed sample JSON records."""
-    target_dir = directory or state_dir()
-    if not target_dir.is_dir():
-        return []
-    out: list[dict[str, Any]] = []
-    for path in sorted(target_dir.glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("kind") == "sample":
-                data["_file"] = path.name
-                out.append(data)
-        except (OSError, ValueError):
-            continue
-    return out
-
-
-def summarize_metric(values: list[float]) -> dict[str, float | int] | None:
-    if not values:
-        return None
-    return {
-        "n": len(values),
-        "median": round(statistics.median(values), 2),
-        "min": round(min(values), 2),
-        "max": round(max(values), 2),
-    }
-
-
-def aggregate_comparison(
-    sessions: list[dict[str, Any]],
-    saved_samples: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Aggregate startup stages, session resource metrics, and saved samples by compositor."""
-    by_comp: dict[str, dict[str, list[float]]] = {}
-    stage_keys = ("env_preload_ms", "compositor_ms", "session_target_ms", "shell_ready_ms", "total_ms")
-
-    for sess in sessions:
-        if sess.get("failed"):
-            continue
-        comp = sess["compositor"]
-        bucket = by_comp.setdefault(
-            comp,
-            {
-                **{k: [] for k in stage_keys},
-                "wm_mem_peak_mib": [],
-                "wm_swap_peak_mib": [],
-                "wm_avg_cpu_pct": [],
-                "shell_mem_peak_mib": [],
-                "shell_avg_cpu_pct": [],
-            },
-        )
-        stages = sess.get("stages_ms") or {}
-        for k in stage_keys:
-            if k in stages:
-                bucket[k].append(float(stages[k]))
-
-        res = sess.get("resources") or {}
-        wm = res.get("compositor") or {}
-        if wm.get("memory_peak_bytes") is not None:
-            bucket["wm_mem_peak_mib"].append(wm["memory_peak_bytes"] / (1024 ** 2))
-        if wm.get("memory_swap_peak_bytes") is not None:
-            bucket["wm_swap_peak_mib"].append(wm["memory_swap_peak_bytes"] / (1024 ** 2))
-        if wm.get("avg_cpu_pct") is not None:
-            bucket["wm_avg_cpu_pct"].append(float(wm["avg_cpu_pct"]))
-
-        sh = res.get("shell") or {}
-        if sh.get("memory_peak_bytes") is not None:
-            bucket["shell_mem_peak_mib"].append(sh["memory_peak_bytes"] / (1024 ** 2))
-        if sh.get("avg_cpu_pct") is not None:
-            bucket["shell_avg_cpu_pct"].append(float(sh["avg_cpu_pct"]))
-
-    summary: dict[str, dict[str, Any]] = {}
-    for comp, metrics in by_comp.items():
-        summary[comp] = {k: summarize_metric(v) for k, v in metrics.items()}
-
-    sample_summary: dict[str, dict[str, Any]] = {}
-    if saved_samples:
-        s_by_comp: dict[str, dict[str, list[float]]] = {}
-        for rec in saved_samples:
-            comp = str(rec.get("compositor") or "unknown")
-            sb = s_by_comp.setdefault(
-                comp,
-                {
-                    "wm_cpu_pct": [],
-                    "wm_gpu_gfx_pct": [],
-                    "wm_pss_mib": [],
-                    "wm_vram_mib": [],
-                    "shell_cpu_pct": [],
-                    "shell_pss_mib": [],
-                    "power_w": [],
-                },
-            )
-            wm = (rec.get("components") or {}).get("compositor") or {}
-            sh = (rec.get("components") or {}).get("shell") or {}
-            if wm.get("delta_cpu_pct") is not None:
-                sb["wm_cpu_pct"].append(float(wm["delta_cpu_pct"]))
-            if wm.get("delta_gpu_gfx_pct") is not None:
-                sb["wm_gpu_gfx_pct"].append(float(wm["delta_gpu_gfx_pct"]))
-            if (wm.get("pss_mib") or {}).get("median") is not None:
-                sb["wm_pss_mib"].append(float(wm["pss_mib"]["median"]))
-            if (wm.get("vram_mib") or {}).get("median") is not None:
-                sb["wm_vram_mib"].append(float(wm["vram_mib"]["median"]))
-            if sh.get("delta_cpu_pct") is not None:
-                sb["shell_cpu_pct"].append(float(sh["delta_cpu_pct"]))
-            if (sh.get("pss_mib") or {}).get("median") is not None:
-                sb["shell_pss_mib"].append(float(sh["pss_mib"]["median"]))
-            pwr = (rec.get("system_power_w") or {}).get("median")
-            if pwr is not None:
-                sb["power_w"].append(float(pwr))
-        for comp, metrics in s_by_comp.items():
-            sample_summary[comp] = {k: summarize_metric(v) for k, v in metrics.items()}
-
-    return {
-        "compositors": summary,
-        "saved_samples": sample_summary,
-        "session_count": len(sessions),
-        "saved_sample_count": len(saved_samples or []),
-    }
-
-
-def _extract_counters(unit_info: dict[str, Any] | None) -> dict[str, int]:
-    if not unit_info:
-        return {}
-    proc = unit_info.get("proc") or {}
-    drm = proc.get("drm") or {}
-    return {
-        "cpu_ns": unit_info.get("cpu_usage_nsec") or 0,
-        "gfx_ns": drm.get("gfx_ns") or 0,
-        "ctxt": (proc.get("voluntary_ctxt_switches") or 0) + (proc.get("nonvoluntary_ctxt_switches") or 0),
-    }
-
-
-def run_timed_sample(
-    duration_s: float,
-    interval_s: float,
-    settle_s: float = 0.0,
-    label: str = "",
-) -> dict[str, Any]:
-    """Sample compositor, shell, and optional system power over a controlled time window."""
-    if settle_s > 0:
-        time.sleep(settle_s)
-
-    start_snap = collect_live_snapshot()
-    t0 = time.monotonic()
-    c0_wm = _extract_counters((start_snap.get("components") or {}).get("compositor"))
-    c0_sh = _extract_counters((start_snap.get("components") or {}).get("shell"))
-
-    series: dict[str, dict[str, list[float]]] = {
-        "compositor": {"pss_mib": [], "rss_mib": [], "cgroup_mib": [], "vram_mib": [], "gtt_mib": []},
-        "shell": {"pss_mib": [], "rss_mib": [], "cgroup_mib": [], "vram_mib": [], "gtt_mib": []},
-    }
-    power_samples: list[float] = []
-    temp_samples: list[float] = []
-
-    def record_point(snap: dict[str, Any]) -> None:
-        comps = snap.get("components") or {}
-        for key in ("compositor", "shell"):
-            u = comps.get(key)
-            if not u:
-                continue
-            proc = u.get("proc") or {}
-            drm = proc.get("drm") or {}
-            if proc.get("pss_bytes") is not None:
-                series[key]["pss_mib"].append(proc["pss_bytes"] / (1024 ** 2))
-            if proc.get("rss_bytes") is not None:
-                series[key]["rss_mib"].append(proc["rss_bytes"] / (1024 ** 2))
-            if u.get("memory_current_bytes") is not None:
-                series[key]["cgroup_mib"].append(u["memory_current_bytes"] / (1024 ** 2))
-            if drm.get("vram_bytes") is not None:
-                series[key]["vram_mib"].append(drm["vram_bytes"] / (1024 ** 2))
-            if drm.get("gtt_bytes") is not None:
-                series[key]["gtt_mib"].append(drm["gtt_bytes"] / (1024 ** 2))
-        meter = snap.get("system_meter") or {}
-        if isinstance(meter.get("power_w"), (int, float)):
-            power_samples.append(float(meter["power_w"]))
-        if isinstance(meter.get("temp_c"), (int, float)):
-            temp_samples.append(float(meter["temp_c"]))
-
-    record_point(start_snap)
-    end_snap = start_snap
-    deadline = t0 + duration_s
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        time.sleep(min(interval_s, remaining))
-        end_snap = collect_live_snapshot()
-        record_point(end_snap)
-
-    elapsed_s = max(time.monotonic() - t0, 1e-6)
-    elapsed_ns = elapsed_s * 1e9
-    c1_wm = _extract_counters((end_snap.get("components") or {}).get("compositor"))
-    c1_sh = _extract_counters((end_snap.get("components") or {}).get("shell"))
-
-    def build_comp_result(key: str, c0: dict[str, int], c1: dict[str, int]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if c0 and c1:
-            d_cpu = max(0, c1["cpu_ns"] - c0["cpu_ns"])
-            d_gfx = max(0, c1["gfx_ns"] - c0["gfx_ns"])
-            d_ctxt = max(0, c1["ctxt"] - c0["ctxt"])
-            out["delta_cpu_pct"] = round((d_cpu / elapsed_ns) * 100.0, 2)
-            out["delta_gpu_gfx_pct"] = round((d_gfx / elapsed_ns) * 100.0, 2)
-            out["ctxt_switches_per_s"] = round(d_ctxt / elapsed_s, 1)
-        for mname, vals in series[key].items():
-            if vals:
-                out[mname] = summarize_metric(vals)
-        return out
-
-    result: dict[str, Any] = {
-        "kind": "sample",
-        "version": VERSION,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "compositor": start_snap.get("compositor", "unknown"),
-        "label": label,
-        "duration_s": round(elapsed_s, 2),
-        "interval_s": interval_s,
-        "settle_s": settle_s,
-        "components": {
-            "compositor": build_comp_result("compositor", c0_wm, c1_wm),
-            "shell": build_comp_result("shell", c0_sh, c1_sh),
-        },
-    }
-    if power_samples:
-        result["system_power_w"] = summarize_metric(power_samples)
-    if temp_samples:
-        result["system_temp_c"] = summarize_metric(temp_samples)
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Human-readable formatters
-# ---------------------------------------------------------------------------
-
-def _fmt_mib(val_bytes: int | None) -> str:
-    if val_bytes is None:
-        return "-"
-    return f"{val_bytes / (1024 ** 2):.1f} MiB"
-
-
-def _fmt_ms(val: float | None) -> str:
-    if val is None:
-        return "-"
-    return f"{val:.0f} ms"
-
-
-def _fmt_pct(val: float | None) -> str:
-    if val is None:
-        return "-"
-    return f"{val:.2f}%"
-
-
-def _fmt_delta(base: float | None, cand: float | None, unit: str) -> str:
-    if base is None or cand is None or base == 0:
-        return "-"
-    diff = cand - base
-    pct = (diff / base) * 100.0
-    sign = "+" if diff > 0 else ""
-    if unit == "ms":
-        return f"{sign}{diff:.0f} ms ({sign}{pct:.1f}%)"
-    if unit == "MiB":
-        return f"{sign}{diff:.1f} MiB ({sign}{pct:.1f}%)"
-    if unit == "%":
-        return f"{sign}{diff:.2f} pp ({sign}{pct:.1f}%)"
-    return f"{sign}{diff:.2f} {unit} ({sign}{pct:.1f}%)"
-
-
-def format_startup_human(sessions: list[dict[str, Any]]) -> str:
-    if not sessions:
-        return "No graphical sessions found in the selected user journal range.\n"
-    lines = [
-        f"{'Started (UTC)':<21} {'Compositor':<11} {'Env':>8} {'WM Ready':>9} {'Target':>8} {'Shell':>8} {'Total':>9}  State",
-        "-" * 88,
-    ]
-    for s in sessions:
-        st = s.get("stages_ms") or {}
-        state = "FAILED" if s.get("failed") else ("ACTIVE" if s.get("active") else ("done" if s.get("completed") else "?"))
-        lines.append(
-            f"{s.get('started_utc', '')[:19]:<21} "
-            f"{s.get('compositor', ''):<11} "
-            f"{_fmt_ms(st.get('env_preload_ms')):>8} "
-            f"{_fmt_ms(st.get('compositor_ms')):>9} "
-            f"{_fmt_ms(st.get('session_target_ms')):>8} "
-            f"{_fmt_ms(st.get('shell_ready_ms')):>8} "
-            f"{_fmt_ms(st.get('total_ms')):>9}  {state}"
-        )
-        tp = s.get("tam_pane_phases_ms")
-        if tp:
-            lines.append(
-                f"  -> tam-pane internal: lua={tp['lua_ms']:.1f}ms  init={tp['init_ms']:.1f}ms  "
-                f"start={tp['start_ms']:.1f}ms  total={tp['total_ms']:.1f}ms"
-            )
-    return "\n".join(lines) + "\n"
-
-
-def format_now_human(snap: dict[str, Any]) -> str:
-    lines = [
-        f"Active session: {snap.get('compositor', 'unknown')}  ({snap.get('timestamp_utc', '')})",
-        "",
-        f"{'Component':<28} {'PSS':>10} {'RSS':>10} {'Cgroup':>10} {'Peak':>10} {'VRAM':>10} {'AvgCPU':>8} {'Tasks':>6}",
-        "-" * 100,
-    ]
-    comps = snap.get("components") or {}
-
-    def add_row(label: str, u: dict[str, Any]) -> None:
-        proc = u.get("proc") or {}
-        drm = proc.get("drm") or {}
-        lines.append(
-            f"{label:<28} "
-            f"{_fmt_mib(proc.get('pss_bytes')):>10} "
-            f"{_fmt_mib(proc.get('rss_bytes')):>10} "
-            f"{_fmt_mib(u.get('memory_current_bytes')):>10} "
-            f"{_fmt_mib(u.get('memory_peak_bytes')):>10} "
-            f"{_fmt_mib(drm.get('vram_bytes')):>10} "
-            f"{_fmt_pct(u.get('avg_cpu_pct')):>8} "
-            f"{str(u.get('tasks_current') or '-'):>6}"
-        )
-
-    if "compositor" in comps:
-        add_row(f"compositor ({snap['compositor']})", comps["compositor"])
-    if "shell" in comps:
-        add_row("shell (tamlinux-shell)", comps["shell"])
-    for p in comps.get("portals") or []:
-        short = p.get("unit", "portal").replace(".service", "")
-        add_row(short[:28], p)
-
-    comb = snap.get("combined") or {}
-    lines.append("-" * 100)
-    lines.append(
-        f"{'TOTAL':<28} "
-        f"{_fmt_mib(comb.get('pss_bytes')):>10} "
-        f"{_fmt_mib(comb.get('rss_bytes')):>10} "
-        f"{_fmt_mib(comb.get('memory_current_bytes')):>10} "
-        f"{_fmt_mib(comb.get('memory_peak_bytes')):>10} "
-        f"{_fmt_mib(comb.get('vram_bytes')):>10} "
-        f"{_fmt_pct(comb.get('avg_cpu_pct')):>8} "
-        f"{str(comb.get('tasks_current') or '-'):>6}"
-    )
-
-    meter = snap.get("system_meter")
-    if isinstance(meter, dict):
-        pw = meter.get("power_w")
-        tc = meter.get("temp_c")
-        busy = meter.get("cpu_busy_pct")
-        lines.append("")
-        parts = []
-        if pw is not None:
-            parts.append(f"APU power: {pw:.1f} W")
-        if tc is not None:
-            parts.append(f"CPU temp: {tc:.1f} °C")
-        if busy is not None:
-            parts.append(f"CPU busy: {busy:.1f}%")
-        if parts:
-            lines.append("System: " + " | ".join(parts))
-
-    return "\n".join(lines) + "\n"
-
-
-def format_sample_human(rec: dict[str, Any], saved_path: Path | None = None) -> str:
-    label_part = f" [{rec['label']}]" if rec.get("label") else ""
-    lines = [
-        f"Timed sample: {rec.get('compositor', 'unknown')}{label_part}  "
-        f"({rec.get('duration_s', 0)}s @ {rec.get('interval_s', 0)}s interval)",
-        "",
-        f"{'Component':<14} {'Delta CPU':>10} {'GPU GFX':>9} {'Ctxt/s':>9} {'PSS med':>10} {'VRAM med':>10}",
-        "-" * 68,
-    ]
-    for key in ("compositor", "shell"):
-        c = (rec.get("components") or {}).get(key) or {}
-        if not c:
-            continue
-        pss_m = (c.get("pss_mib") or {}).get("median")
-        vram_m = (c.get("vram_mib") or {}).get("median")
-        ctxt_s = c.get("ctxt_switches_per_s")
-        ctxt_str = f"{ctxt_s:.1f}" if ctxt_s is not None else "-"
-        pss_str = f"{pss_m:.1f} MiB" if pss_m is not None else "-"
-        vram_str = f"{vram_m:.1f} MiB" if vram_m is not None else "-"
-        lines.append(
-            f"{key:<14} "
-            f"{_fmt_pct(c.get('delta_cpu_pct')):>10} "
-            f"{_fmt_pct(c.get('delta_gpu_gfx_pct')):>9} "
-            f"{ctxt_str:>9} "
-            f"{pss_str:>10} "
-            f"{vram_str:>10}"
-        )
-    if rec.get("system_power_w"):
-        pw = rec["system_power_w"]
-        lines.append(f"\nAPU Power: median {pw['median']:.2f} W (min {pw['min']:.2f} W, max {pw['max']:.2f} W)")
-    if saved_path:
-        lines.append(f"Saved: {saved_path}")
-    return "\n".join(lines) + "\n"
-
-
-def format_compare_human(agg: dict[str, Any]) -> str:
-    comps = agg.get("compositors") or {}
-    saved = agg.get("saved_samples") or {}
-    if not comps and not saved:
-        return "No completed or active graphical sessions found to compare.\n"
-
-    names = sorted(comps.keys() | saved.keys(), key=lambda x: (x != "Hyprland", x != "tam-pane", x))
-    c_left = "Hyprland"
-    c_right = "tam-pane"
-    if not any(name in names for name in (c_left, c_right)):
-        c_left, c_right = names[0], names[1] if len(names) > 1 else None
-
-    def cell(comp_name: str | None, metric_key: str, unit: str) -> str:
-        if not comp_name or comp_name not in comps:
-            return "-"
-        m = comps[comp_name].get(metric_key)
-        if not m:
-            return "-"
-        if unit == "ms":
-            return f"{m['median']:.0f} ms [{m['min']:.0f}–{m['max']:.0f}] n={m['n']}"
-        if unit == "MiB":
-            return f"{m['median']:.1f} MiB (n={m['n']})"
-        if unit == "%":
-            return f"{m['median']:.2f}% (n={m['n']})"
-        return f"{m['median']:.2f} (n={m['n']})"
-
-    def med(comp_name: str | None, metric_key: str) -> float | None:
-        if not comp_name or comp_name not in comps:
-            return None
-        m = comps[comp_name].get(metric_key)
-        return float(m["median"]) if m else None
-
-    right_hdr = c_right or "(none)"
-    lines = [
-        f"Session Comparison (median across {agg.get('session_count', 0)} sessions)",
-        "",
-        f"{'Metric':<26} {c_left:>18} {right_hdr:>18} {'Delta (' + right_hdr + ' vs ' + c_left + ')':>26}",
-        "-" * 92,
-    ]
-    rows = [
-        ("Startup: Env Preload", "env_preload_ms", "ms"),
-        ("Startup: Compositor Ready", "compositor_ms", "ms"),
-        ("Startup: Session Target", "session_target_ms", "ms"),
-        ("Startup: Shell Ready", "shell_ready_ms", "ms"),
-        ("Startup: Total to Desktop", "total_ms", "ms"),
-        ("Compositor: Memory Peak", "wm_mem_peak_mib", "MiB"),
-        ("Compositor: Swap Peak", "wm_swap_peak_mib", "MiB"),
-        ("Compositor: Avg CPU", "wm_avg_cpu_pct", "%"),
-        ("Shell: Memory Peak", "shell_mem_peak_mib", "MiB"),
-        ("Shell: Avg CPU", "shell_avg_cpu_pct", "%"),
-    ]
-    for label, key, unit in rows:
-        lines.append(
-            f"{label:<26} "
-            f"{cell(c_left, key, unit):>18} "
-            f"{cell(c_right, key, unit):>18} "
-            f"{_fmt_delta(med(c_left, key), med(c_right, key), unit):>26}"
-        )
-
-    if saved:
-        lines.append("")
-        lines.append(f"Saved Timed Samples (median across {agg.get('saved_sample_count', 0)} runs)")
-        lines.append(
-            f"{'Metric':<26} {c_left:>18} {right_hdr:>18} {'Delta (' + right_hdr + ' vs ' + c_left + ')':>26}"
-        )
-        lines.append("-" * 92)
-        s_rows = [
-            ("Compositor: Delta CPU", "wm_cpu_pct", "%"),
-            ("Compositor: GPU GFX", "wm_gpu_gfx_pct", "%"),
-            ("Compositor: PSS", "wm_pss_mib", "MiB"),
-            ("Compositor: VRAM", "wm_vram_mib", "MiB"),
-            ("Shell: Delta CPU", "shell_cpu_pct", "%"),
-            ("Shell: PSS", "shell_pss_mib", "MiB"),
-            ("System: APU Power", "power_w", "W"),
-        ]
-        for label, key, unit in s_rows:
-            lv = (saved.get(c_left) or {}).get(key)
-            rv = (saved.get(c_right) or {}).get(key) if c_right else None
-            def sample_cell(metric):
-                if not metric:
-                    return "-"
-                return (f"{metric['median']:.2f} {unit} "
-                        f"[{metric['min']:.2f}–{metric['max']:.2f}] n={metric['n']}")
-            ltxt, rtxt = sample_cell(lv), sample_cell(rv)
-            lines.append(
-                f"{label:<26} {ltxt:>18} {rtxt:>18} "
-                f"{_fmt_delta(lv['median'] if lv else None, rv['median'] if rv else None, unit):>26}"
-            )
-
-    return "\n".join(lines) + "\n"
-
-
-def comparison_time(value: str) -> datetime:
-    try:
-        result = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected an ISO 8601 timestamp with timezone") from exc
-    if result.tzinfo is None:
-        raise argparse.ArgumentTypeError("expected an ISO 8601 timestamp with timezone")
-    return result
-
-
-def at_or_after(value: str, since: datetime) -> bool:
-    try:
-        return comparison_time(value) >= since
-    except (argparse.ArgumentTypeError, TypeError):
-        return False
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="tam-session-bench",
-        description="Measure and compare graphical session startup time and resource usage (Hyprland vs tam-pane).",
-    )
-    parser.add_argument("-v", "--version", action="version", version=f"tam-session-bench {VERSION}")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p_start = sub.add_parser("startup", help="Show startup stage timings from the user journal")
-    p_start.add_argument("--boot", default="0", help="Boot selector passed to journalctl -b (default: 0)")
-    p_start.add_argument("--boots", type=int, default=None, help="Inspect the last N boots")
-    p_start.add_argument("--all-boots", action="store_true", help="Inspect all boots in the user journal")
-    p_start.add_argument("--json", action="store_true", help="Output structured JSON")
-
-    p_now = sub.add_parser("now", help="Show live resource snapshot of the active graphical session")
-    p_now.add_argument("--json", action="store_true", help="Output structured JSON")
-
-    p_samp = sub.add_parser("sample", help="Sample compositor, shell, and system power over a timed window")
-    p_samp.add_argument("--seconds", type=float, default=30.0, help="Measurement window in seconds (default: 30)")
-    p_samp.add_argument("--minutes", type=float, default=None, help="Measurement window in minutes (overrides --seconds)")
-    p_samp.add_argument("--interval", type=float, default=2.0, help="Sample interval in seconds (default: 2)")
-    p_samp.add_argument("--settle", type=float, default=0.0, help="Settle delay before sampling in seconds (default: 0)")
-    p_samp.add_argument("--label", default="", help="Optional label (e.g. idle, coding, browser)")
-    p_samp.add_argument("--save", action="store_true", help="Save sample JSON under ~/.local/state/tamlinux/session-bench/")
-    p_samp.add_argument("--json", action="store_true", help="Output structured JSON")
-
-    p_cmp = sub.add_parser("compare", help="Compare Hyprland vs tam-pane startup and resource usage side-by-side")
-    p_cmp.add_argument("--boot", default="0", help="Boot selector (default: 0)")
-    p_cmp.add_argument("--boots", type=int, default=None, help="Compare across the last N boots")
-    p_cmp.add_argument("--all-boots", action="store_true", help="Compare across all boots in the user journal")
-    p_cmp.add_argument("--samples", action="store_true", help="Include saved timed sample runs even if no journal sessions exist")
-    p_cmp.add_argument("--since", type=comparison_time, help="Include records from this ISO 8601 timestamp")
-    p_cmp.add_argument("--label", help="Include only saved samples with this exact label")
-    p_cmp.add_argument("--json", action="store_true", help="Output structured JSON")
-
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if args.command == "now":
-        snap = collect_live_snapshot()
-        if args.json:
-            print(json.dumps(snap, indent=2, sort_keys=True))
-        else:
-            sys.stdout.write(format_now_human(snap))
-        return 0
-
-    if args.command == "startup":
-        entries = fetch_journal_entries(boot=args.boot, boots_count=args.boots, all_boots=args.all_boots)
-        sessions = parse_journal_sessions(entries)
-        merge_active_session_resources(sessions, collect_live_snapshot())
-        if args.json:
-            print(json.dumps({"sessions": sessions}, indent=2, sort_keys=True))
-        else:
-            sys.stdout.write(format_startup_human(sessions))
-        return 0
-
-    if args.command == "sample":
-        duration_s = args.minutes * 60.0 if args.minutes is not None else args.seconds
-        if duration_s <= 0 or args.interval <= 0 or args.settle < 0:
-            print("tam-session-bench: duration and interval must be positive; settle must be >= 0", file=sys.stderr)
-            return 2
-        rec = run_timed_sample(duration_s=duration_s, interval_s=args.interval, settle_s=args.settle, label=args.label)
-        saved_path = save_sample_record(rec) if args.save else None
-        if args.json:
-            if saved_path:
-                rec["saved_path"] = str(saved_path)
-            print(json.dumps(rec, indent=2, sort_keys=True))
-        else:
-            sys.stdout.write(format_sample_human(rec, saved_path=saved_path))
-        return 0
-
-    if args.command == "compare":
-        entries = fetch_journal_entries(boot=args.boot, boots_count=args.boots, all_boots=args.all_boots)
-        sessions = parse_journal_sessions(entries)
-        merge_active_session_resources(sessions, collect_live_snapshot())
-        saved = load_saved_samples()
-        if args.since is not None:
-            sessions = [s for s in sessions if at_or_after(s.get("started_utc", ""), args.since)]
-            saved = [s for s in saved if at_or_after(s.get("timestamp_utc", ""), args.since)]
-        if args.label is not None:
-            saved = [s for s in saved if s.get("label") == args.label]
-        agg = aggregate_comparison(sessions, saved_samples=saved)
-        if args.json:
-            print(json.dumps(agg, indent=2, sort_keys=True))
-        else:
-            sys.stdout.write(format_compare_human(agg))
-        return 0
-
-    return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    for _, r in ipairs(s_rows) do
+      local lv = saved[c_left] and saved[c_left][r[2]]
+      if is_none(lv) then lv = nil end
+      local rv = (c_right and saved[c_right]) and saved[c_right][r[2]] or nil
+      if is_none(rv) then rv = nil end
+      local function sample_cell(metric)
+        if not metric then return "-" end
+        return string.format("%.2f %s [%.2f–%.2f] n=%d", metric.median, r[3], metric.min, metric.max, metric.n)
+      end
+      lines[#lines + 1] = string.format("%-26s %18s %18s %26s", r[1], sample_cell(lv), sample_cell(rv),
+        fmt_delta(lv and lv.median or nil, rv and rv.median or nil, r[3]))
+    end
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+local function days_from_civil(y, m, d)
+  if m <= 2 then y = y - 1 end
+  local era = math.floor((y >= 0 and y or y - 399) / 400)
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+local function comparison_time(value)
+  if type(value) ~= "string" then raise("expected an ISO 8601 timestamp with timezone") end
+  local y, mo, d, h, mi, sec, frac
+  local offset = 0
+  y, mo, d, h, mi, sec = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)[Zz]$")
+  if not y then
+    y, mo, d, h, mi, sec, frac = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)[Zz]$")
+  end
+  if not y then
+    local sign, oh, om
+    y, mo, d, h, mi, sec, sign, oh, om = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)([+%-])(%d%d):?(%d%d?)$")
+    if not y then
+      y, mo, d, h, mi, sec, frac, sign, oh, om = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)([+%-])(%d%d):?(%d%d?)$")
+    end
+    if not y then raise("expected an ISO 8601 timestamp with timezone") end
+    local o = tonumber(oh) * 3600 + tonumber(om or "0") * 60
+    if sign == "-" then offset = o else offset = -o end
+  end
+  local days = days_from_civil(tonumber(y), tonumber(mo), tonumber(d))
+  local epoch = days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec) + offset
+  if frac then epoch = epoch + tonumber("0" .. frac) end
+  return epoch
+end
+M.comparison_time = comparison_time
+local function at_or_after(value, since)
+  local ok, v = pcall(comparison_time, value)
+  if not ok then return false end
+  return v >= since
+end
+M.at_or_after = at_or_after
+local HELP = [[usage: tam-session-bench [-h] [-v] {startup,now,sample,compare} ...
+
+Measure and compare graphical session startup time and resource usage (Hyprland vs tam-pane).
+
+positional arguments:
+  {startup,now,sample,compare}
+
+options:
+  -h, --help  show this help message and exit
+  -v, --version
+]]
+local function arg_error(msg)
+  io.stderr:write("usage: tam-session-bench [-h] [-v] {startup,now,sample,compare} ...\n")
+  io.stderr:write("tam-session-bench: error: " .. msg .. "\n")
+  error({ __exit = 2 }, 0)
+end
+local function parse_sub_args(args, spec)
+  local opts, pos = {}, {}
+  local i = 1
+  while i <= #args do
+    local a = args[i]
+    if a == "-h" or a == "--help" then io.stdout:write(HELP); error({ __exit = 0 }, 0) end
+    if a:sub(1, 2) == "--" then
+      local k, v = a:match("^--([^=]+)=(.*)$")
+      local name = k or a:sub(3)
+      local kind = spec[name]
+      if kind == "bool" then opts[name] = true
+      elseif kind == "float" or kind == "int" or kind == "string" or kind == "since" then
+        local val
+        if v ~= nil then val = v elseif args[i + 1] ~= nil then i = i + 1; val = args[i] else arg_error("argument --" .. name .. ": expected one argument") end
+        if kind == "float" then local n = tonumber(val); if n == nil then arg_error("argument --" .. name .. ": invalid float value: '" .. val .. "'") end; opts[name] = n
+        elseif kind == "int" then local n = tonumber(val); if n == nil or math.floor(n) ~= n then arg_error("argument --" .. name .. ": invalid int value: '" .. val .. "'") end; opts[name] = math.floor(n)
+        elseif kind == "since" then
+          local ok, epoch = pcall(comparison_time, val)
+          if not ok then arg_error("argument --since: expected an ISO 8601 timestamp with timezone") end
+          opts[name] = epoch; opts._since_raw = val
+        else opts[name] = val end
+      else arg_error("unrecognized arguments: " .. a) end
+    else pos[#pos + 1] = a end
+    i = i + 1
+  end
+  return opts, pos
+end
+local function dump_json(v)
+  io.stdout:write(json.encode(v, { indent = 2, sort_keys = true }) .. "\n")
+end
+local function main(argv)
+  argv = argv or arg
+  if #argv == 0 then arg_error("the following arguments are required: command") end
+  local first = argv[1]
+  if first == "-v" or first == "--version" then io.stdout:write("tam-session-bench " .. VERSION .. "\n"); return 0 end
+  if first == "-h" or first == "--help" then io.stdout:write(HELP); return 0 end
+  local cmd = first
+  local rest = {}
+  for i = 2, #argv do rest[#rest + 1] = argv[i] end
+  if cmd == "now" then
+    local opts, pos = parse_sub_args(rest, { json = "bool" })
+    if #pos > 0 then arg_error("unrecognized arguments: " .. pos[1]) end
+    local snap = M.collect_live_snapshot()
+    if opts.json then dump_json(snap) else io.stdout:write(M.format_now_human(snap)) end
+    return 0
+  elseif cmd == "startup" then
+    local opts, pos = parse_sub_args(rest, { boot = "string", boots = "int", ["all-boots"] = "bool", json = "bool" })
+    if #pos > 0 then arg_error("unrecognized arguments: " .. pos[1]) end
+    local entries = M.fetch_journal_entries(opts.boot or "0", opts.boots, opts["all-boots"] or false)
+    local sessions = M.parse_journal_sessions(entries)
+    M.merge_active_session_resources(sessions, M.collect_live_snapshot())
+    if opts.json then dump_json({ sessions = sessions }) else io.stdout:write(M.format_startup_human(sessions)) end
+    return 0
+  elseif cmd == "sample" then
+    local opts, pos = parse_sub_args(rest, { seconds = "float", minutes = "float", interval = "float", settle = "float", label = "string", save = "bool", json = "bool" })
+    if #pos > 0 then arg_error("unrecognized arguments: " .. pos[1]) end
+    local duration_s = opts.minutes ~= nil and opts.minutes * 60.0 or (opts.seconds or 30.0)
+    local interval = opts.interval or 2.0
+    local settle = opts.settle or 0.0
+    if duration_s <= 0 or interval <= 0 or settle < 0 then
+      io.stderr:write("tam-session-bench: duration and interval must be positive; settle must be >= 0\n")
+      return 2
+    end
+    local rec = M.run_timed_sample(duration_s, interval, settle, opts.label or "")
+    local saved_path = nil
+    if opts.save then saved_path = M.save_sample_record(rec) end
+    if opts.json then
+      if saved_path then rec.saved_path = saved_path end
+      dump_json(rec)
+    else io.stdout:write(M.format_sample_human(rec, saved_path)) end
+    return 0
+  elseif cmd == "compare" then
+    local opts, pos = parse_sub_args(rest, { boot = "string", boots = "int", ["all-boots"] = "bool", samples = "bool", since = "since", label = "string", json = "bool" })
+    if #pos > 0 then arg_error("unrecognized arguments: " .. pos[1]) end
+    local entries = M.fetch_journal_entries(opts.boot or "0", opts.boots, opts["all-boots"] or false)
+    local sessions = M.parse_journal_sessions(entries)
+    M.merge_active_session_resources(sessions, M.collect_live_snapshot())
+    local saved = M.load_saved_samples()
+    if opts.since ~= nil then
+      local s2 = json.array({})
+      for _, s in ipairs(sessions) do if at_or_after(s.started_utc or "", opts.since) then s2[#s2 + 1] = s end end
+      sessions = s2
+      local f2 = json.array({})
+      for _, s in ipairs(saved) do if at_or_after(s.timestamp_utc or "", opts.since) then f2[#f2 + 1] = s end end
+      saved = f2
+    end
+    if opts.label ~= nil then
+      local f2 = json.array({})
+      for _, s in ipairs(saved) do if s.label == opts.label then f2[#f2 + 1] = s end end
+      saved = f2
+    end
+    local agg = M.aggregate_comparison(sessions, saved)
+    if opts.json then dump_json(agg) else io.stdout:write(M.format_compare_human(agg)) end
+    return 0
+  else
+    arg_error("invalid choice: '" .. cmd .. "' (choose from startup, now, sample, compare)")
+  end
+  return 2
+end
+M.main = main
+local script_source = debug.getinfo(1, "S").source:gsub("^@", "")
+local function is_main()
+  if not arg or not arg[0] then return false end
+  if arg[0] == script_source then return true end
+  local function norm(p)
+    if p:sub(1, 1) == "/" then return p end
+    local buf = ffi.new("char[4096]")
+    ffi.cdef[[char *getcwd(char *buf, size_t size);]]
+    return ffi.string(C.getcwd(buf, 4096)) .. "/" .. p
+  end
+  local ok1, a = pcall(norm, arg[0]); local ok2, b = pcall(norm, script_source)
+  return ok1 and ok2 and a == b
+end
+if is_main() then
+  local ok, res = pcall(main, arg)
+  if not ok then
+    if type(res) == "table" and res.__exit ~= nil then os.exit(res.__exit) end
+    io.stderr:write("tam-session-bench: " .. ((type(res) == "table" and res.msg) or tostring(res)) .. "\n")
+    os.exit(1)
+  end
+  os.exit(res or 0)
+end
+return M

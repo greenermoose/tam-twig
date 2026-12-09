@@ -40,9 +40,8 @@ interpretation belongs to the target application.
 
 VERIFICATION
 
-Run python3 -B -m unittest discover -s commands/tam-macro/tests -q and
-python3 -B -m unittest discover -s desktop/tests -p test_keybindings.py -q
-from the repository root. The Lua tests execute generated bindings with a fake
+Run make check in commands/tam-macro from the repository root.
+The Lua tests execute generated bindings with a fake
 compositor, including held modifiers and focus changes. Injection tests never
 send real keyboard input.
 

@@ -2,7 +2,7 @@
 local H = require("harness")
 
 local ROOT = H.ROOT
-local DRIVER = ROOT .. "/tests/lua/shadow_driver.py"
+local SHADOW = require("shadow")
 
 local T = H.suite("test_protocol_shadow")
 
@@ -18,17 +18,7 @@ local function C()
 end
 
 function sh(prog)
-  local r = H.run({ "python3", "-I", DRIVER }, {
-    env = { SHADOW_DESKTOP_DIR = ROOT .. "/src/desktop",
-      PATH = os.getenv("PATH") or "/usr/bin" },
-    input = H.json_encode(prog), timeout = 60 })
-  H.eq(r.code, 0, r.err .. r.out)
-  local emitted = nil
-  for line in (r.out .. "\n"):gmatch("(.-)\n") do
-    if line:sub(1, 8) == "__EMIT__" then emitted = H.json_decode(line:sub(9)) end
-  end
-  H.not_nil(emitted, "driver emitted nothing: " .. r.out)
-  return emitted
+  return SHADOW.dispatch(prog)
 end
 
 local function entry(number, when, status, identity, invocation)

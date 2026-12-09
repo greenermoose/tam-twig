@@ -1,920 +1,1279 @@
-#!/usr/bin/python3
-# omarchy:summary=Print the Cursor usage record as JSON
-# omarchy:args=[--force] [--limits-only]
-# omarchy:hidden=true
-"""Collect Grok Build (Cursor) usage into one display-ready JSON record.
-
-Prompt and session counts come from local transcripts; live plan usage comes
-from Cursor's usage endpoints using this collector's own OAuth sign-in
-(`tam-agent-usage-cursor --login`), stored in the user's Secret Service keyring
-under service `tamlinux-cursor-usage`. It never reads or decrypts Cursor IDE's
-local login or OS keychain entry. Nothing sensitive is printed or written to
-disk: tokens exist only in the user's keyring and in-memory request headers.
-
-Sessions come from Cursor agent transcripts under
-~/.cursor/projects/*/agent-transcripts/<session>/<session>.jsonl. A subagent
-file in <session>/subagents/ is work delegated by that same chat, so it
-counts into the parent session's prompt totals, never as a session of its
-own. conversation-search.db adds older composer sessions read-only; DB rows
-that are just pointers to a transcript-derived session id are skipped so
-nothing is counted twice.
-
-Prompt = a transcript line with role "user" whose content has a text item.
-Session day = the first <timestamp> parsed from the top-level transcript
-file, else that file's mtime. Cursor writes timestamps as local wall-clock
-dates ("Friday, Sep 4, 2026, 10:19 AM (UTC-4)"), so they are used as local
-calendar days without any timezone conversion.
-"""
-
-import argparse
-import base64
-import datetime as _dt
-import fcntl
-import hashlib
-import json
-import os
-import re
-import secrets
-import shutil
-import sqlite3
-import subprocess
-import sys
-import tempfile
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import uuid
-from datetime import datetime, timezone
-from pathlib import Path
-
-AGENT_ID = "cursor"
-AGENT_NAME = "Grok Build"
-AUTH_HELP = "Run `tam-agent-usage-cursor --login` to sign in, or check cursor.com/dashboard."
-LOGIN_DEEP_CONTROL_URL = "https://cursor.com/loginDeepControl"
-AUTH_POLL_ENDPOINT = "https://api2.cursor.sh/auth/poll"
-OAUTH_TOKEN_ENDPOINT = "https://api2.cursor.sh/oauth/token"
-OAUTH_CLIENT_ID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
-USAGE_SUMMARY_ENDPOINT = "https://cursor.com/api/usage-summary"
-USAGE_ENDPOINT = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
-KEYRING_SERVICE = "tamlinux-cursor-usage"
-KEYRING_USERNAME = "default"
-KEYRING_LABEL = "Tamlinux Grok Build Usage"
-TOKEN_REFRESH_MARGIN_SECONDS = 60
-# A panel that is opened and shut repeatedly must not re-probe the endpoint
-# each flick; the limits cache is reused inside this window much like the
-# Claude and Codex collectors reuse theirs.
-PROBE_MIN_INTERVAL_SECONDS = 15
-
-# A scan this recent is only reused to dedup concurrent collector runs (the
-# update command backgrounds one per agent while the panel refreshes on its
-# own); every periodic widget refresh lands a real rescan, however low
-# refreshIntervalSec is set. --limits-only promises only fresh limits, so it
-# may reuse a scan for up to 15 minutes; the live usage probe additionally
-# has its own reuse window in collect_limits().
-SCAN_REUSE_SECONDS = 20
-LIMITS_ONLY_REUSE_SECONDS = 900
-
-# Guard against pathological transcripts: a session jsonl larger than this is
-# skipped whole rather than parsed into memory.
-MAX_FILE_BYTES = 128 * 1024 * 1024
-
-# Pulls the wall-clock calendar date out of Cursor's printed timestamp. The
-# (UTC) suffix is display metadata about the same local time, so it is
-# dropped rather than applied.
-TIMESTAMP_RE = re.compile(r"<timestamp>(.*?)</timestamp>", re.DOTALL)
-TIMESTAMP_FORMATS = (
-    "%A, %b %d, %Y, %I:%M %p",
-    "%A, %B %d, %Y, %I:%M %p",
-    "%A, %d %b %Y, %I:%M %p",
-)
-
-
-def number(value):
-  try:
-    return int(value or 0)
-  except Exception:
-    return 0
-
-
-def local_day_from_ms(value):
-  if isinstance(value, (int, float)):
-    # conversation-search.db updated_at is milliseconds since the epoch.
-    if value > 10_000_000_000:
-      value = value / 1000
-    return datetime.fromtimestamp(value).strftime("%Y-%m-%d")
-  return datetime.now().strftime("%Y-%m-%d")
-
-
-def parse_timestamp(text):
-  if not text:
-    return None
-  match = TIMESTAMP_RE.search(text)
-  if not match:
-    return None
-  body = re.sub(r"\s*\(UTC[^)]*\)\s*", " ", match.group(1)).strip()
-  for fmt in TIMESTAMP_FORMATS:
-    try:
-      return datetime.strptime(body, fmt)
-    except Exception:
-      continue
-  return None
-
-
-def session_day(text, path):
-  """Day for a session: the first <timestamp> from its top-level file, else
-  the file mtime."""
-  dt = parse_timestamp(text)
-  if dt is not None:
-    return dt.strftime("%Y-%m-%d")
-  try:
-    return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
-  except OSError:
-    return datetime.now().strftime("%Y-%m-%d")
-
-
-def transcript_prompt_count(path):
-  """Count role==user lines with a text content item."""
-  count = 0
-  try:
-    with path.open(errors="replace") as handle:
-      for raw in handle:
-        try:
-          entry = json.loads(raw)
-        except Exception:
-          continue
-        if entry.get("type") == "turn_ended":
-          continue
-        if entry.get("role") != "user":
-          continue
-        content = entry.get("message", {}).get("content")
-        if not isinstance(content, list):
-          continue
-        for item in content:
-          if isinstance(item, dict) and item.get("type") == "text":
-            count += 1
-            break
-  except OSError:
-    pass
-  return count
-
-
-def file_head(path, limit=1 << 16):
-  try:
-    with path.open(errors="replace") as handle:
-      return handle.read(limit)
-  except OSError:
-    return ""
-
-
-def scan_transcripts():
-  """Aggregate Cursor agent transcripts into day buckets.
-
-  Each session dir contributes exactly one session (its directory name);
-  subagent files add their prompts to the parent. Returns:
-    (prompts_by_day, sessions_by_day) where both map day -> (int, set)."""
-  projects = Path.home() / ".cursor" / "projects"
-  prompts_by_day = {}
-  sessions_by_day = {}
-  if not projects.is_dir():
-    return prompts_by_day, sessions_by_day
-  for transcript_dir in sorted(projects.glob("*/agent-transcripts/*")):
-    if not transcript_dir.is_dir() or transcript_dir.name == "subagents":
-      continue
-    session_key = transcript_dir.name
-    top_files = sorted(transcript_dir.glob("*.jsonl"))
-    if not top_files:
-      continue
-    head_text = "".join(file_head(p) for p in top_files)
-    day = session_day(head_text, top_files[0])
-    prompts = sum(transcript_prompt_count(p) for p in top_files)
-    for path in sorted(transcript_dir.glob("subagents/*.jsonl")):
-      prompts += transcript_prompt_count(path)
-    prompts_by_day[day] = prompts_by_day.get(day, 0) + prompts
-    sessions_by_day.setdefault(day, set()).add(session_key)
-  return prompts_by_day, sessions_by_day
-
-
-def scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids):
-  """Best-effort older composer sessions from conversation-search.db.
-
-  Read-only and WAL-tolerant; any failure only skips the DB bonus and never
-  blocks or invalidates the transcript scan. DB rows whose id already names a
-  transcript session are skipped (same chat, already counted). Sessions whose
-  branches carry no usable message payload contribute their session count and
-  nothing else.
-  """
-  db = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "conversation-search.db"
-  if not db.is_file():
-    return
-  try:
-    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-  except sqlite3.Error:
-    return
-  try:
-    conn.execute("PRAGMA query_only = ON")
-    for row in conn.execute("SELECT id, branches, updated_at FROM conversations"):
-      try:
-        conversation_id, branches, updated_at = row
-        if conversation_id in all_session_ids:
-          continue
-        day = local_day_from_ms(updated_at)
-        prompts = 0
-        if isinstance(branches, str) and branches.strip():
-          try:
-            payload = json.loads(branches)
-          except Exception:
-            payload = None
-          messages = payload
-          if isinstance(payload, dict):
-            messages = (payload.get("messages") or payload.get("requests")
-                        or payload.get("branches"))
-          if isinstance(messages, list):
-            for message in messages:
-              if not isinstance(message, dict) or message.get("role") != "user":
-                continue
-              content = message.get("content")
-              if isinstance(content, list):
-                for item in content:
-                  if isinstance(item, dict) and item.get("type") == "text":
-                    prompts += 1
-                    break
-              elif isinstance(content, str) and content.strip():
-                prompts += 1
-        prompts_by_day[day] = prompts_by_day.get(day, 0) + prompts
-        sessions_by_day.setdefault(day, set()).add(conversation_id)
-        all_session_ids.add(conversation_id)
-      except Exception:
-        continue
-  except sqlite3.Error:
-    return
-  finally:
-    try:
-      conn.close()
-    except Exception:
-      pass
-
-
-def cache_root():
-  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
-  root.mkdir(parents=True, exist_ok=True)
-  return root
-
-
-def scan_cache_paths():
-  projects = Path.home() / ".cursor" / "projects"
-  db = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "conversation-search.db"
-  digest = hashlib.sha1((str(Path.home()) + "\n" + str(projects) + "\n" + str(db)).encode("utf-8")).hexdigest()[:16]
-  root = cache_root()
-  return root / f"cursor-scan-{digest}.json", root / f"cursor-scan-{digest}.lock"
-
-
-def read_fresh_json(path, max_age_seconds):
-  if max_age_seconds <= 0 or not path.exists():
-    return None
-  try:
-    # A negative age means the mtime is in the future: the clock moved
-    # backwards since the write, so the cache's freshness cannot be trusted.
-    age = time.time() - path.stat().st_mtime
-    if 0 <= age <= max_age_seconds:
-      return json.loads(path.read_text(encoding="utf-8"))
-  except Exception:
-    return None
-  return None
-
-
-def write_json(path, payload):
-  # A temp name unique to this writer, not derived from the target: several
-  # collectors can run at once (the update command backgrounds one per agent,
-  # the panel refreshes on its own), and a shared temp path means the second
-  # replace finds the first one's file already moved away.
-  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-  tmp = Path(tmp_name)
-  try:
-    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    # mkstemp opens at 0600; nothing in the cache is sensitive, so open it
-    # up to the usual 0644.
-    tmp.chmod(0o644)
-    tmp.replace(path)
-  except BaseException:
-    tmp.unlink(missing_ok=True)
-    raise
-
-
-# The cache payload is a versioned envelope around the local-stats dict, so a
-# corrupted or foreign-shaped file is a cache miss (rescan + rewrite) instead
-# of a crash or a garbage record.
-def read_cached_stats(cache_file, max_age_seconds):
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
-    return None
-  # today* fields only mean "today" on the day they were scanned. A cache
-  # from another local date (midnight passed, or the clock moved) is a miss,
-  # not merely old, whatever its mtime says.
-  if cached.get("scanDate") != datetime.now().strftime("%Y-%m-%d"):
-    return None
-  stats = cached.get("stats")
-  if not isinstance(stats, dict):
-    return None
-  for key in ("todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage"):
-    if key not in stats:
-      return None
-  return stats
-
-
-def write_cached_stats(cache_file, stats):
-  try:
-    write_json(cache_file, {"schemaVersion": 1, "scanDate": datetime.now().strftime("%Y-%m-%d"), "stats": stats})
-  except Exception as exc:
-    print(f"tam-agent-usage-cursor: could not write usage cache ({exc})", file=sys.stderr)
-
-
-def local_stats():
-  prompts_by_day, sessions_by_day = scan_transcripts()
-  all_session_ids = set()
-  for ids in sessions_by_day.values():
-    all_session_ids.update(ids)
-  scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids)
-
-  now = datetime.now()
-  today = now.strftime("%Y-%m-%d")
-  recent_dates = [(now - _dt.timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
-  active_dates = set(sessions_by_day.keys())
-  return {
-    "todayPrompts": prompts_by_day.get(today, 0),
-    "todaySessions": len(sessions_by_day.get(today, set())),
-    "todayTotalTokens": 0,
-    "todayTokensByModel": {},
-    "recentDays": [{"date": day, "messageCount": prompts_by_day.get(day, 0)} for day in recent_dates],
-    "totalPrompts": sum(prompts_by_day.values()),
-    "totalSessions": len(all_session_ids),
-    # Days with any recorded usage, for the all-time "N days" summary. The
-    # dates travel too: merging snapshots from several machines needs their
-    # union, which a count alone cannot give.
-    "activeDays": len(active_dates),
-    "activeDates": sorted(active_dates),
-    "modelUsage": {},
-  }
-
-
-def cached_local_stats(max_age):
-  """Local stats, with the cache as a pure optimization.
-
-  The cache must never take the collector down: any cache-layer failure
-  (unwritable cache root, lock errors, disk full) degrades to a direct scan
-  and a warning on stderr. The JSON record is the contract; the cache is not.
-  """
-  try:
-    return _cached_local_stats(max_age)
-  except Exception as exc:
-    print(f"tam-agent-usage-cursor: cache unavailable ({exc}); scanning directly", file=sys.stderr)
-    return local_stats()
-
-
-def _cached_local_stats(max_age):
-  cache_file, lock_file = scan_cache_paths()
-
-  cached = read_cached_stats(cache_file, max_age)
-  if cached is not None:
-    return cached
-
-  with lock_file.open("w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    cached = read_cached_stats(cache_file, max_age)
-    if cached is not None:
-      return cached
-    stats = local_stats()
-    write_cached_stats(cache_file, stats)
-    return stats
-
-
-# ---------------------------------------------------------------- live usage
-#
-# Live plan usage uses this collector's own sign-in (`--login`), stored in the
-# user's Secret Service keyring under service `tamlinux-cursor-usage`. We never
-# read or decrypt Cursor IDE's own encrypted tokens or keychain entries.
-
-
-def b64url_encode(raw):
-  return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def b64url_payload(token):
-  """Decode a JWT's unsigned JSON body without verifying it."""
-  try:
-    parts = str(token or "").split(".")
-    if len(parts) < 2:
-      return {}
-    segment = parts[1]
-    segment += "=" * (-len(segment) % 4)
-    payload = json.loads(base64.urlsafe_b64decode(segment))
-    return payload if isinstance(payload, dict) else {}
-  except Exception:
-    return {}
-
-
-def token_expires_at_ms(access_token):
-  exp = number(b64url_payload(access_token).get("exp")) * 1000
-  return exp if exp > 0 else 0
-
-
-def keyring_read():
-  """Read this collector's own OAuth tokens from Secret Service."""
-  tool = shutil.which("secret-tool")
-  if not tool:
-    return {}
-  try:
-    proc = subprocess.run(
-      [tool, "lookup", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
-      capture_output=True,
-      text=True,
-      timeout=5,
-    )
-  except Exception:
-    return {}
-  if proc.returncode != 0 or not proc.stdout.strip():
-    return {}
-  try:
-    data = json.loads(proc.stdout)
-    return data if isinstance(data, dict) else {}
-  except Exception:
-    return {}
-
-
-def keyring_write(payload):
-  """Store this collector's own OAuth tokens in Secret Service."""
-  tool = shutil.which("secret-tool")
-  if not tool:
-    raise RuntimeError("secret-tool not found in PATH")
-  proc = subprocess.run(
-    [tool, "store", f"--label={KEYRING_LABEL}", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
-    input=json.dumps(payload, separators=(",", ":")),
-    capture_output=True,
-    text=True,
-    timeout=5,
-  )
-  if proc.returncode != 0:
-    detail = (proc.stderr or "").strip() or f"exit status {proc.returncode}"
-    raise RuntimeError(f"secret-tool store failed: {detail}")
-
-
-def keyring_clear():
-  """Remove this collector's stored OAuth tokens from Secret Service."""
-  tool = shutil.which("secret-tool")
-  if not tool:
-    return False
-  try:
-    proc = subprocess.run(
-      [tool, "clear", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME],
-      capture_output=True,
-      text=True,
-      timeout=5,
-    )
-    return proc.returncode == 0
-  except Exception:
-    return False
-
-
-def refresh_access_token(refresh_token):
-  """Exchange a stored refresh token for a fresh access token."""
-  if not refresh_token:
-    return "", ""
-  body = json.dumps({
-    "grant_type": "refresh_token",
-    "client_id": OAUTH_CLIENT_ID,
-    "refresh_token": refresh_token,
-  }).encode("utf-8")
-  request = urllib.request.Request(
-    OAUTH_TOKEN_ENDPOINT,
-    method="POST",
-    data=body,
-    headers={
-      "Content-Type": "application/json",
-      "Accept": "application/json",
-    },
-  )
-  try:
-    with urllib.request.urlopen(request, timeout=10) as response:
-      payload = json.loads(response.read().decode("utf-8", errors="replace"))
-  except Exception:
-    return "", ""
-  if not isinstance(payload, dict):
-    return "", ""
-  access = str(payload.get("access_token") or payload.get("accessToken") or "")
-  new_refresh = str(payload.get("refresh_token") or payload.get("refreshToken") or refresh_token)
-  return access, new_refresh
-
-
-def interactive_login(timeout_seconds=180):
-  """Run the PKCE loginDeepControl browser sign-in and store our own tokens."""
-  verifier = b64url_encode(secrets.token_bytes(32))
-  challenge = b64url_encode(hashlib.sha256(verifier.encode("ascii")).digest())
-  login_uuid = str(uuid.uuid4())
-  query = urllib.parse.urlencode({
-    "challenge": challenge,
-    "uuid": login_uuid,
-    "mode": "login",
-  })
-  login_url = f"{LOGIN_DEEP_CONTROL_URL}?{query}"
-  print(f"Open this URL in your browser to sign in to Grok Build (Cursor):\n  {login_url}", file=sys.stderr)
-  opener = shutil.which("xdg-open")
-  if opener:
-    try:
-      subprocess.Popen([opener, login_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-      pass
-
-  poll_query = urllib.parse.urlencode({"uuid": login_uuid, "verifier": verifier})
-  poll_url = f"{AUTH_POLL_ENDPOINT}?{poll_query}"
-  deadline = time.monotonic() + timeout_seconds
-  print("Waiting for sign-in confirmation...", file=sys.stderr)
-  while time.monotonic() < deadline:
-    request = urllib.request.Request(poll_url, headers={"Accept": "application/json"})
-    try:
-      with urllib.request.urlopen(request, timeout=10) as response:
-        payload = json.loads(response.read().decode("utf-8", errors="replace"))
-      if isinstance(payload, dict) and payload.get("accessToken"):
-        record = {
-          "accessToken": str(payload.get("accessToken") or ""),
-          "refreshToken": str(payload.get("refreshToken") or ""),
-        }
-        keyring_write(record)
-        print("Signed in and stored Grok Build usage credentials in the keyring.", file=sys.stderr)
-        return 0
-    except urllib.error.HTTPError as error:
-      if error.code not in (404, 428):
-        print(f"tam-agent-usage-cursor: auth poll failed with HTTP {error.code}", file=sys.stderr)
-        return 1
-    except Exception:
-      pass
-    time.sleep(2)
-  print("tam-agent-usage-cursor: timed out waiting for browser sign-in.", file=sys.stderr)
-  return 1
-
-
-def normalize_percent(value):
-  # Endpoints may report 0-100 percentages or 0..1 fractions; emit 0..1.
-  try:
-    n = float(value)
-  except Exception:
-    return -1
-  if n != n:
-    return -1
-  if n > 1:
-    n = n / 100.0
-  return min(max(n, 0.0), 1.0)
-
-
-def normalize_reset_at(value):
-  if value is None or str(value).strip() == "":
-    return ""
-  raw = str(value).strip()
-  try:
-    millis = float(raw)
-  except Exception:
-    return raw
-  millis = millis / 1000 if millis > 10_000_000_000 else millis
-  return datetime.fromtimestamp(millis, timezone.utc).isoformat()
-
-
-def parse_usage_payload(payload):
-  """Extract normalized limit windows and tier label from either usage endpoint."""
-  if not isinstance(payload, dict):
-    return [], ""
-  limits = []
-  tier = str(payload.get("membershipType") or "")
-  cycle_end = normalize_reset_at(payload.get("billingCycleEnd"))
-
-  # Shape A: https://cursor.com/api/usage-summary
-  individual = payload.get("individualUsage") or {}
-  plan = individual.get("plan") if isinstance(individual, dict) else None
-  if isinstance(plan, dict) and plan:
-    total_pct = normalize_percent(plan.get("totalPercentUsed"))
-    if total_pct < 0 and isinstance(plan.get("used"), (int, float)) and isinstance(plan.get("limit"), (int, float)) and plan["limit"] > 0:
-      total_pct = normalize_percent(float(plan["used"]) / float(plan["limit"]))
-    if total_pct >= 0:
-      limits.append({
-        "label": "Monthly (billing cycle)",
-        "percent": total_pct,
-        "resetsAt": cycle_end,
-      })
-    auto_pct = normalize_percent(plan.get("autoPercentUsed"))
-    if auto_pct >= 0:
-      limits.append({
-        "label": "Auto usage (billing cycle)",
-        "percent": auto_pct,
-        "resetsAt": cycle_end,
-      })
-    api_pct = normalize_percent(plan.get("apiPercentUsed"))
-    if api_pct >= 0 and (total_pct < 0 or api_pct > total_pct):
-      limits.append({
-        "label": "API usage (billing cycle)",
-        "percent": api_pct,
-        "resetsAt": cycle_end,
-      })
-
-  # Shape B: https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage
-  if not limits:
-    plan_usage = payload.get("planUsage") or {}
-    if isinstance(plan_usage, dict):
-      total_pct = normalize_percent(plan_usage.get("totalPercentUsed"))
-      if total_pct >= 0:
-        limits.append({
-          "label": "Monthly (billing cycle)",
-          "percent": total_pct,
-          "resetsAt": cycle_end,
-        })
-      auto_pct = normalize_percent(plan_usage.get("autoPercentUsed"))
-      if auto_pct >= 0:
-        limits.append({
-          "label": "Auto usage (billing cycle)",
-          "percent": auto_pct,
-          "resetsAt": cycle_end,
-        })
-      api_pct = normalize_percent(plan_usage.get("apiPercentUsed"))
-      if api_pct >= 0 and (total_pct < 0 or api_pct > total_pct):
-        limits.append({
-          "label": "API usage (billing cycle)",
-          "percent": api_pct,
-          "resetsAt": cycle_end,
-        })
-    spend = payload.get("spendLimitUsage") or {}
-    if isinstance(spend, dict) and isinstance(spend.get("percent"), (int, float)):
-      percent = normalize_percent(spend.get("percent"))
-      if percent >= 0:
-        limits.append({
-          "label": "Spend (billing cycle)",
-          "percent": percent,
-          "resetsAt": cycle_end,
-        })
-    for entry in payload.get("limits") or []:
-      if not isinstance(entry, dict):
-        continue
-      percent = normalize_percent(entry.get("percent"))
-      if percent < 0:
-        continue
-      limits.append({
-        "label": str(entry.get("label") or "Plan"),
-        "percent": percent,
-        "resetsAt": normalize_reset_at(entry.get("resetsAt")),
-      })
-
-  return limits, tier
-
-
-def probe_endpoint(url, access_token, method="GET", body=None, extra_headers=None):
-  headers = {
-    "Authorization": "Bearer " + access_token,
-    "Accept": "application/json",
-  }
-  if extra_headers:
-    headers.update(extra_headers)
-  request = urllib.request.Request(url, method=method, data=body, headers=headers)
-  try:
-    with urllib.request.urlopen(request, timeout=10) as response:
-      payload = json.loads(response.read().decode("utf-8", errors="replace"))
-  except urllib.error.HTTPError as error:
-    return {"ok": False, "status": error.code}
-  except Exception:
-    return {"ok": False, "transport": True}
-
-  limits, tier = parse_usage_payload(payload)
-  if not limits:
-    return {"ok": False, "empty": True}
-  return {"ok": True, "limits": limits, "tierLabel": tier}
-
-
-def probe_limits(access_token):
-  # Try cursor.com/api/usage-summary first, then fall back to api2.cursor.sh
-  # GetCurrentPeriodUsage (which accepts the Bearer JWT from auth/poll).
-  attempts = (
-    (USAGE_SUMMARY_ENDPOINT, "GET", None, None),
-    (USAGE_ENDPOINT, "POST", b"{}", {
-      "Content-Type": "application/json",
-      "Connect-Protocol-Version": "1",
-    }),
-  )
-  last_err = {}
-  for url, method, body, extra in attempts:
-    res = probe_endpoint(url, access_token, method=method, body=body, extra_headers=extra)
-    if res["ok"]:
-      return res
-    last_err = res
-    if res.get("status") == 429:
-      break
-
-  if last_err.get("transport"):
-    return {
-      "ok": False,
-      "transport": True,
-      "helpText": "Couldn't reach Grok Build's usage endpoint. Retrying shortly. Local stats are still shown.",
-    }
-  status = last_err.get("status")
-  if status == 429:
-    help_text = "Grok Build's usage endpoint is rate limiting checks right now. Local stats are still shown."
-  elif status == 401:
-    help_text = "Stored Grok Build sign-in is no longer authorized. " + AUTH_HELP
-  elif status:
-    help_text = f"Grok Build's usage endpoint returned status {status}. Local stats are still shown."
-  else:
-    help_text = "Grok Build's usage endpoint returned no limits. Local stats are still shown."
-  return {"ok": False, "status": status, "helpText": help_text}
-
-
-# A cached percentage outlives the probe that measured it, but only until its
-# window rolls over: once a window has reset, the figure describes a period
-# that is over, and a stale 78% would misreport an allowance that is now
-# untouched. A window with no reset time, or one that will not parse, is kept
-# — an unreadable timestamp is no reason to throw away a real number.
-def usable_cached_limits(cached):
-  entries = cached.get("limits")
-  if not isinstance(entries, list):
-    return []
-  now = datetime.now(timezone.utc)
-  out = []
-  for entry in entries:
-    if not isinstance(entry, dict):
-      continue
-    raw = str(entry.get("resetsAt") or "")
-    if raw == "":
-      out.append(entry)
-      continue
-    try:
-      resets_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-      if resets_at.tzinfo is None:
-        resets_at = resets_at.replace(tzinfo=timezone.utc)
-    except Exception:
-      out.append(entry)
-      continue
-    if resets_at > now:
-      out.append(entry)
+#!/usr/bin/luajit
+-- omarchy:summary=Print the Cursor usage record as JSON
+-- omarchy:args=[--force] [--limits-only]
+-- omarchy:hidden=true
+-- tam-agent-usage-cursor -- Collect Cursor (Grok Build) usage into one display-ready JSON record.
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
+
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
+
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
+
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
+
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
+
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
+
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
+
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
+
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
   return out
+end
+local function script_dir_of(path) return dirname(path) end
 
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
 
-def cached_limits_updated_at(cached):
-  raw = str(cached.get("limitsUpdatedAt") or "")
-  if raw:
-    return raw
-  fetched_ms = number(cached.get("fetchedAtMs"))
-  if fetched_ms > 0:
-    return datetime.fromtimestamp(fetched_ms / 1000.0, timezone.utc).isoformat()
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
+
+-- ============================================================== agent common
+local function home_dir()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local f = io.popen("getent passwd " .. q(tostring(tonumber(io.popen("id -u"):read("*l")) or 0)) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if line then local home = line:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)"); if home and home ~= "" then return home end end
+  return "/"
+end
+M._home_dir = home_dir
+local function today_str() return os.date("%Y-%m-%d") end
+local function recent_date_strings()
+  local now = os.time()
+  local out = {}
+  for offset = 6, 0, -1 do out[#out + 1] = os.date("%Y-%m-%d", now - offset * 86400) end
+  return out
+end
+local function days_from_civil(y, m, d)
+  local yy = m <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+-- Parse ISO-8601 (Z or offset, optional fractional) to epoch seconds (UTC). nil on failure.
+local function parse_iso_ts(s)
+  if type(s) ~= "string" then return nil end
+  local body = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local offset = 0
+  local core = body
+  if body:sub(-1) == "Z" or body:sub(-1) == "z" then
+    core = body:sub(1, -2)
+  else
+    local i, j, sign, th, tm = body:find("([+%-])(%d%d):?(%d%d)$")
+    if i then
+      offset = (sign == "-" and -1 or 1) * (tonumber(th) * 3600 + tonumber(tm) * 60)
+      core = body:sub(1, i - 1)
+    end
+  end
+  local y, mo, d, hh, mi, ss, frac = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)$")
+  if not y then y, mo, d, hh, mi, ss = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)$") end
+  if not y then
+    local y2, mo2, d2 = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y2 then return nil end
+    return days_from_civil(tonumber(y2), tonumber(mo2), tonumber(d2)) * 86400 - offset
+  end
+  local ts = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+    + tonumber(hh) * 3600 + tonumber(mi) * 60 + tonumber(ss)
+  if frac then ts = ts + tonumber("0" .. frac) end
+  return ts - offset
+end
+M._parse_iso_ts = parse_iso_ts
+local function iso_utc_from_ts(ts)
+  return os.date("!%Y-%m-%dT%H:%M:%S+00:00", math.floor(ts))
+end
+M._iso_utc_from_ts = iso_utc_from_ts
+local function iso_now_utc() return iso_utc_from_ts(os.time()) end
+-- Local stamp like "%Y-%m-%d %H:%M %Z" for an ISO string; "" when unparsable.
+local function format_local_stamp(iso_str)
+  local ts = parse_iso_ts(iso_str or "")
+  if ts == nil then return "" end
+  return os.date("%Y-%m-%d %H:%M %Z", math.floor(ts))
+end
+local function local_day_from_ts(ts) return os.date("%Y-%m-%d", math.floor(ts)) end
+local function xdg_dir(envname, fallback_suffix)
+  local v = os.getenv(envname)
+  if v and v ~= "" then return v end
+  return join(home_dir(), fallback_suffix)
+end
+local function cache_root()
+  local root = join(join(xdg_dir("XDG_CACHE_HOME", ".cache"), "tamlinux"), "agents")
+  mkdir_p(root)
+  return root
+end
+M._cache_root = cache_root
+local function runtime_path()
+  local parts = { os.getenv("PATH") or "", join(home_dir(), ".local/bin"),
+    join(home_dir(), ".npm-global/bin"), join(home_dir(), ".local/share/mise/shims") }
+  local out = {}
+  for _, p in ipairs(parts) do if p ~= "" then out[#out + 1] = p end end
+  return table.concat(out, ":")
+end
+M._runtime_path = runtime_path
+local function which_cmd(name, path)
+  local f = io.popen("PATH=" .. q(path or runtime_path()) .. " command -v " .. q(name) .. " 2>/dev/null")
+  local out = f:read("*l"); f:close()
+  if out and out ~= "" then return out end
+  return nil
+end
+M._which = which_cmd
+local function find_files(root, name_pat)
+  local out = {}
+  if not isdir(root) then return out end
+  local cmd = "find " .. q(root) .. " -name " .. q(name_pat) .. " -type f -print 2>/dev/null"
+  local f = io.popen(cmd)
+  for line in f:lines() do out[#out + 1] = line end
+  f:close()
+  table.sort(out)
+  return out
+end
+local function read_file_lines(path)
+  local lines = {}
+  local f = io.open(path, "rb")
+  if not f then return lines end
+  for line in f:lines() do lines[#lines + 1] = line end
+  f:close()
+  return lines
+end
+local function stat_mtime_size(path)
+  local f = io.popen("stat -c '%Y|%s' -- " .. q(path) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if not line then return nil, nil end
+  local mt, sz = line:match("^(%d+)|(%d+)$")
+  return tonumber(mt), tonumber(sz)
+end
+local function read_fresh_json(path, max_age, allow_future)
+  if max_age == nil or max_age <= 0 or not isfile(path) then return nil end
+  local mt = stat_mtime_size(path)
+  if mt == nil then return nil end
+  local age = os.time() - mt
+  if (allow_future or age >= 0) and age <= max_age then
+    local f = io.open(path, "rb"); if not f then return nil end
+    local data = f:read("*a") or ""; f:close()
+    local v = json_decode(data)
+    return v
+  end
+  return nil
+end
+M._read_fresh_json = read_fresh_json
+local function write_json_file(path, payload)
+  local dir = dirname(path)
+  mkdir_p(dir)
+  local tmp = join(dir, "." .. basename(path) .. "." .. random_hex(6) .. ".tmp")
+  local fd = fd_open(tmp, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then error("cannot write " .. path) end
+  fd_write_all(fd, json_encode(payload) .. "\n")
+  C.close(fd)
+  os.execute("chmod 0644 -- " .. q(tmp) .. " 2>/dev/null")
+  if C.rename(tmp, path) ~= 0 then C.unlink(tmp); error("cannot write " .. path) end
+end
+M._write_json_file = write_json_file
+local function acquire_file_lock(path)
+  mkdir_p(dirname(path))
+  local fd = fd_open(path, O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then return nil end
+  if C.flock(fd, LOCK_EX) ~= 0 then C.close(fd); return nil end
+  return fd
+end
+local function release_file_lock(fd) if fd then C.close(fd) end end
+local function num_value(v)
+  if type(v) == "number" then return math.floor(v) end
+  if type(v) == "string" then local n = tonumber(v); return n and math.floor(n) or 0 end
+  if v == true then return 1 end
+  return 0
+end
+local function float_value(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+  return nil
+end
+local function empty_bucket()
+  return obj({ inputTokens = 0, outputTokens = 0, cacheReadInputTokens = 0, cacheCreationInputTokens = 0 })
+end
+local function bucket_add(bucket, model, inp, outp, cr, cw)
+  local b = bucket[model]
+  if not b then b = empty_bucket(); bucket[model] = b end
+  b.inputTokens = b.inputTokens + inp
+  b.outputTokens = b.outputTokens + outp
+  b.cacheReadInputTokens = b.cacheReadInputTokens + cr
+  b.cacheCreationInputTokens = b.cacheCreationInputTokens + cw
+  return b
+end
+local function set_new() local s = {}; return s, function(set, v) set[v] = true end end
+local function sqlite_json_query(db_path, sql)
+  local r = run_cmd({ "sqlite3", "-readonly", "-json", db_path, sql }, { timeout = 10 })
+  if r.code ~= 0 then return nil end
+  local body = trim(r.out)
+  if body == "" then return {} end
+  local v = json_decode(body)
+  if type(v) ~= "table" or is_obj(v) then return nil end
+  return v
+end
+M._sqlite_json_query = sqlite_json_query
+-- HTTP via curl. Returns {status=, body=, headers=} or {transport=true}.
+local function http_request(url, opts)
+  opts = opts or {}
+  local headerf = tmp_path("ms-hdr")
+  local argv = { "curl", "-sS", "-m", tostring(opts.timeout or 10), "-D", headerf,
+    "-w", "\n%{http_code}" }
+  if opts.method and opts.method ~= "GET" then argv[#argv + 1] = "-X"; argv[#argv + 1] = opts.method end
+  if opts.headers then
+    for k, v in pairs(opts.headers) do argv[#argv + 1] = "-H"; argv[#argv + 1] = k .. ": " .. v end
+  end
+  if opts.body ~= nil then argv[#argv + 1] = "--data-binary"; argv[#argv + 1] = "@-"; end
+  argv[#argv + 1] = url
+  local r = run_cmd(argv, { timeout = (opts.timeout or 10) + 5, input = opts.body })
+  local headers = ""
+  local hf = io.open(headerf, "rb"); if hf then headers = hf:read("*a") or ""; hf:close() end
+  os.remove(headerf)
+  if r.code ~= 0 then return { transport = true } end
+  local body, status = r.out:match("^(.*)\n(%d%d%d)%s*$")
+  if not status then return { transport = true } end
+  return { status = tonumber(status), body = body, headers = headers }
+end
+M._http_request = http_request
+-- ================================================================ cursor agent
+M.AGENT_ID = "cursor"
+M.AGENT_NAME = "Grok Build"
+local AUTH_HELP = "Run `tam-agent-usage-cursor --login` to sign in, or check cursor.com/dashboard."
+M.AUTH_HELP = AUTH_HELP
+local LOGIN_DEEP_CONTROL_URL = "https://cursor.com/loginDeepControl"
+local AUTH_POLL_ENDPOINT = "https://api2.cursor.sh/auth/poll"
+local OAUTH_TOKEN_ENDPOINT = "https://api2.cursor.sh/oauth/token"
+local OAUTH_CLIENT_ID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
+local USAGE_SUMMARY_ENDPOINT = "https://cursor.com/api/usage-summary"
+local USAGE_ENDPOINT = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+local KEYRING_SERVICE = "tamlinux-cursor-usage"
+local KEYRING_USERNAME = "default"
+local KEYRING_LABEL = "Tamlinux Grok Build Usage"
+local TOKEN_REFRESH_MARGIN_SECONDS = 60
+local PROBE_MIN_INTERVAL_SECONDS = 15
+local SCAN_REUSE_SECONDS = 20
+local LIMITS_ONLY_REUSE_SECONDS = 900
+local MAX_FILE_BYTES = 128 * 1024 * 1024
+M.SCAN_REUSE_SECONDS, M.LIMITS_ONLY_REUSE_SECONDS = SCAN_REUSE_SECONDS, LIMITS_ONLY_REUSE_SECONDS
+
+local function cursor_number(v) return num_value(v) end
+local function local_day_from_ms(value)
+  if type(value) == "number" then
+    local ts = value
+    if ts > 10000000000 then ts = ts / 1000 end
+    return local_day_from_ts(ts)
+  end
+  return today_str()
+end
+
+local MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12,
+  January = 1, February = 2, March = 3, April = 4, June = 6, July = 7, August = 8, September = 9, October = 10, November = 11, December = 12 }
+local function parse_cursor_timestamp(text)
+  if not text or text == "" then return nil end
+  local body = text:match("<timestamp>(.-)</timestamp>")
+  if not body then return nil end
+  body = body:gsub("%s*%(UTC[^)]*%)%s*", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  -- "%A, %b %d, %Y, %I:%M %p" | "%A, %B %d, %Y, %I:%M %p" | "%A, %d %b %Y, %I:%M %p"
+  local _wd, mon, day, year = body:match("([^,]+),%s*([A-Za-z]+)%s+(%d%d?),%s*(%d%d%d%d),")
+  local _wd2, day2, mon2, year2 = body:match("([^,]+),%s*(%d%d?)%s+([A-Za-z]+)%s+(%d%d%d%d),")
+  local m, d, y
+  if mon and MONTHS[mon] then m, d, y = MONTHS[mon], tonumber(day), tonumber(year)
+  elseif mon2 and MONTHS[mon2] then m, d, y = MONTHS[mon2], tonumber(day2), tonumber(year2) end
+  if not m then return nil end
+  return string.format("%04d-%02d-%02d", y, m, d)
+end
+M._parse_timestamp = parse_cursor_timestamp
+
+local function session_day(text, path)
+  local parsed = parse_cursor_timestamp(text)
+  if parsed then return parsed end
+  local mt = stat_mtime_size(path)
+  if mt then return local_day_from_ts(mt) end
+  return today_str()
+end
+
+local function count_text_prompts_in_entry(entry)
+  if type(entry) ~= "table" or is_null(entry) then return 0 end
+  if entry.type == "turn_ended" then return 0 end
+  if entry.role ~= "user" then return 0 end
+  local content = type(entry.message) == "table" and not is_null(entry.message) and entry.message.content or nil
+  if type(content) ~= "table" or is_obj(content) then return 0 end
+  for _, item in ipairs(content) do
+    if type(item) == "table" and not is_null(item) and item.type == "text" then return 1 end
+  end
+  return 0
+end
+
+local function transcript_prompt_count(path)
+  local count = 0
+  for _, raw in ipairs(read_file_lines(path)) do
+    local entry = json_decode(raw)
+    if entry ~= nil then count = count + count_text_prompts_in_entry(entry) end
+  end
+  return count
+end
+
+local function file_head(path, limit)
+  limit = limit or 65536
+  local f = io.open(path, "rb")
+  if not f then return "" end
+  local s = f:read(limit) or ""; f:close()
+  return s
+end
+
+local function list_subdirs(root, pat)
+  local out = {}
+  local f = io.popen("find " .. q(root) .. " -maxdepth " .. tostring(pat.depth) .. " -name " .. q(pat.name) .. " -type " .. pat.type .. " -print 2>/dev/null")
+  for line in f:lines() do out[#out + 1] = line end
+  f:close(); table.sort(out)
+  return out
+end
+
+function M.scan_transcripts()
+  local projects = join(home_dir(), ".cursor/projects")
+  local prompts_by_day, sessions_by_day = {}, {}
+  if not isdir(projects) then return prompts_by_day, sessions_by_day end
+  -- */agent-transcripts/* directories
+  local f = io.popen("find " .. q(projects) .. " -mindepth 3 -maxdepth 3 -type d 2>/dev/null")
+  local dirs = {}
+  for line in f:lines() do dirs[#dirs + 1] = line end
+  f:close(); table.sort(dirs)
+  for _, transcript_dir in ipairs(dirs) do
+    local session_key = basename(transcript_dir)
+    if session_key ~= "subagents" then
+      local top_files = {}
+      local tf = io.popen("find " .. q(transcript_dir) .. " -maxdepth 1 -name '*.jsonl' -type f -print 2>/dev/null")
+      for line in tf:lines() do top_files[#top_files + 1] = line end
+      tf:close(); table.sort(top_files)
+      if #top_files > 0 then
+        local head_parts = {}
+        for _, p in ipairs(top_files) do head_parts[#head_parts + 1] = file_head(p) end
+        local day = session_day(table.concat(head_parts), top_files[1])
+        local prompts = 0
+        for _, p in ipairs(top_files) do prompts = prompts + transcript_prompt_count(p) end
+        local sub_files = {}
+        local sf = io.popen("find " .. q(join(transcript_dir, "subagents")) .. " -maxdepth 1 -name '*.jsonl' -type f -print 2>/dev/null")
+        for line in sf:lines() do sub_files[#sub_files + 1] = line end
+        sf:close(); table.sort(sub_files)
+        for _, p in ipairs(sub_files) do prompts = prompts + transcript_prompt_count(p) end
+        prompts_by_day[day] = (prompts_by_day[day] or 0) + prompts
+        sessions_by_day[day] = sessions_by_day[day] or {}
+        sessions_by_day[day][session_key] = true
+      end
+    end
+  end
+  return prompts_by_day, sessions_by_day
+end
+
+function M.scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids)
+  local db = join(join(join(join(home_dir(), ".config"), "Cursor"), "User/globalStorage"), "conversation-search.db")
+  if not isfile(db) then return end
+  local rows = sqlite_json_query(db, "SELECT id, branches, updated_at FROM conversations")
+  if rows == nil then return end
+  for _, row in ipairs(rows) do
+    local conversation_id = row.id
+    if conversation_id ~= nil and not all_session_ids[tostring(conversation_id)] then
+      local day = local_day_from_ms(row.updated_at)
+      local prompts = 0
+      local branches = row.branches
+      if type(branches) == "string" and trim(branches) ~= "" then
+        local payload = json_decode(branches)
+        local messages = payload
+        if type(payload) == "table" and is_obj(payload) then
+          messages = payload.messages or payload.requests or payload.branches
+        end
+        if type(messages) == "table" and not is_obj(messages) then
+          for _, message in ipairs(messages) do
+            if type(message) == "table" and not is_null(message) and message.role == "user" then
+              local content = message.content
+              if type(content) == "table" and not is_obj(content) then
+                for _, item in ipairs(content) do
+                  if type(item) == "table" and not is_null(item) and item.type == "text" then prompts = prompts + 1; break end
+                end
+              elseif type(content) == "string" and trim(content) ~= "" then
+                prompts = prompts + 1
+              end
+            end
+          end
+        end
+      end
+      prompts_by_day[day] = (prompts_by_day[day] or 0) + prompts
+      sessions_by_day[day] = sessions_by_day[day] or {}
+      sessions_by_day[day][tostring(conversation_id)] = true
+      all_session_ids[tostring(conversation_id)] = true
+    end
+  end
+end
+
+function M.scan_cache_paths()
+  local projects = join(home_dir(), ".cursor/projects")
+  local db = join(join(join(join(home_dir(), ".config"), "Cursor"), "User/globalStorage"), "conversation-search.db")
+  local digest = sha1_hex(home_dir() .. "\n" .. projects .. "\n" .. db):sub(1, 16)
+  local root = cache_root()
+  return join(root, "cursor-scan-" .. digest .. ".json"), join(root, "cursor-scan-" .. digest .. ".lock")
+end
+
+local function read_cached_stats(cache_file, max_age)
+  local cached = read_fresh_json(cache_file, max_age, false)
+  if type(cached) ~= "table" or is_null(cached) or cached.schemaVersion ~= 1 then return nil end
+  if cached.scanDate ~= today_str() then return nil end
+  local stats = cached.stats
+  if type(stats) ~= "table" or is_null(stats) then return nil end
+  for _, k in ipairs({ "todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage" }) do
+    if stats[k] == nil then return nil end
+  end
+  return stats
+end
+
+function M.local_stats()
+  local prompts_by_day, sessions_by_day = M.scan_transcripts()
+  local all_session_ids = {}
+  for _, ids in pairs(sessions_by_day) do for id in pairs(ids) do all_session_ids[id] = true end end
+  M.scan_conversation_db(prompts_by_day, sessions_by_day, all_session_ids)
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local recent_days, active_dates, total_prompts = {}, {}, 0
+  for day, n in pairs(prompts_by_day) do total_prompts = total_prompts + n end
+  for day in pairs(sessions_by_day) do active_dates[#active_dates + 1] = day end
+  table.sort(active_dates)
+  for _, day in ipairs(recent_dates) do
+    recent_days[#recent_days + 1] = obj({ date = day, messageCount = prompts_by_day[day] or 0 })
+  end
+  local function count(set) local n = 0; if set then for _ in pairs(set) do n = n + 1 end end; return n end
+  local total_sessions = 0; for _ in pairs(all_session_ids) do total_sessions = total_sessions + 1 end
+  return obj({
+    todayPrompts = prompts_by_day[today] or 0, todaySessions = count(sessions_by_day[today]),
+    todayTotalTokens = 0, todayTokensByModel = obj({}), recentDays = recent_days,
+    totalPrompts = total_prompts, totalSessions = total_sessions,
+    activeDays = #active_dates, activeDates = active_dates, modelUsage = obj({}) })
+end
+
+function M.cached_local_stats(max_age)
+  local ok, res = pcall(function()
+    local cache_file, lock_file = M.scan_cache_paths()
+    local cached = read_cached_stats(cache_file, max_age)
+    if cached then return cached end
+    local fd = acquire_file_lock(lock_file)
+    if not fd then error("cannot lock cache") end
+    cached = read_cached_stats(cache_file, max_age)
+    if cached then release_file_lock(fd); return cached end
+    local stats = M.local_stats()
+    local wok, werr = pcall(write_json_file, cache_file,
+      obj({ schemaVersion = 1, scanDate = today_str(), stats = stats }))
+    if not wok then
+      io.stderr:write(string.format("tam-agent-usage-cursor: could not write usage cache (%s)\n", tostring(werr)))
+    end
+    release_file_lock(fd)
+    return stats
+  end)
+  if ok then return res end
+  io.stderr:write(string.format("tam-agent-usage-cursor: cache unavailable (%s); scanning directly\n", tostring(res)))
+  return M.local_stats()
+end
+-- ---------------------------------------------------------------- live usage
+local function b64url_encode(raw)
+  local b64 = (raw:gsub(".", function(c)
+    local b = c:byte()
+    local bits = ""
+    for i = 7, 0, -1 do bits = bits .. (math.floor(b / 2 ^ i) % 2 == 1 and "1" or "0") end
+    return bits
+  end))
+  while #b64 % 6 ~= 0 do b64 = b64 .. "0" end
+  local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  local out = {}
+  for i = 1, #b64, 6 do
+    out[#out + 1] = chars:sub(tonumber(b64:sub(i, i + 5), 2) + 1, tonumber(b64:sub(i, i + 5), 2) + 1)
+  end
+  return (table.concat(out):gsub("+", "-"):gsub("/", "_"):gsub("=+$", ""))
+end
+local function b64url_decode_segment(seg)
+  local s = seg:gsub("-", "+"):gsub("_", "/")
+  while #s % 4 ~= 0 do s = s .. "=" end
+  local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  local rev = {}
+  for i = 1, #chars do rev[chars:sub(i, i)] = i - 1 end
+  local out = {}
+  for i = 1, #s, 4 do
+    local a, b, c, d = s:sub(i, i):match("(.)"), s:sub(i + 1, i + 1):match("(.)"), s:sub(i + 2, i + 2):match("(.)"), s:sub(i + 3, i + 3):match("(.)")
+    local v1, v2 = rev[a] or 0, rev[b] or 0
+    local v3 = c == "=" and 0 or (rev[c] or 0)
+    local v4 = d == "=" and 0 or (rev[d] or 0)
+    out[#out + 1] = string.char(v1 * 4 + math.floor(v2 / 16))
+    if c ~= "=" then out[#out + 1] = string.char((v2 % 16) * 16 + math.floor(v3 / 4)) end
+    if d ~= "=" then out[#out + 1] = string.char((v3 % 4) * 64 + v4) end
+  end
+  return table.concat(out)
+end
+local function b64url_payload(token)
+  local parts = {}
+  for part in tostring(token or ""):gmatch("[^%.]+") do parts[#parts + 1] = part end
+  if #parts < 2 then return obj({}) end
+  local v = json_decode(b64url_decode_segment(parts[2]))
+  if type(v) == "table" and is_obj(v) then return v end
+  return obj({})
+end
+local function token_expires_at_ms(access_token)
+  local exp = cursor_number(b64url_payload(access_token).exp) * 1000
+  return exp > 0 and exp or 0
+end
+M._token_expires_at_ms = token_expires_at_ms
+M._b64url_payload = b64url_payload
+
+function M.keyring_read()
+  local tool = which_cmd("secret-tool")
+  if not tool then return obj({}) end
+  local r = run_cmd({ tool, "lookup", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME }, { timeout = 5 })
+  if r.code ~= 0 or trim(r.out or "") == "" then return obj({}) end
+  local v = json_decode(r.out)
+  if type(v) == "table" and is_obj(v) then return v end
+  return obj({})
+end
+function M.keyring_write(payload)
+  local tool = which_cmd("secret-tool")
+  if not tool then error("secret-tool not found in PATH") end
+  local r = run_cmd({ tool, "store", "--label=" .. KEYRING_LABEL, "service", KEYRING_SERVICE,
+    "username", KEYRING_USERNAME }, { timeout = 5, input = json_encode(payload) })
+  if r.code ~= 0 then
+    local detail = trim(r.err or "")
+    if detail == "" then detail = "exit status " .. r.code end
+    error("secret-tool store failed: " .. detail)
+  end
+end
+function M.keyring_clear()
+  local tool = which_cmd("secret-tool")
+  if not tool then return false end
+  local r = run_cmd({ tool, "clear", "service", KEYRING_SERVICE, "username", KEYRING_USERNAME }, { timeout = 5 })
+  return r.code == 0
+end
+
+function M.refresh_access_token(refresh_token)
+  if not refresh_token or refresh_token == "" then return "", "" end
+  local body = json_encode(obj({ grant_type = "refresh_token", client_id = OAUTH_CLIENT_ID, refresh_token = refresh_token }))
+  local r = http_request(OAUTH_TOKEN_ENDPOINT, { method = "POST", body = body, timeout = 10,
+    headers = { ["Content-Type"] = "application/json", Accept = "application/json" } })
+  if r.transport or r.status ~= 200 then return "", "" end
+  local payload = json_decode(r.body or "")
+  if type(payload) ~= "table" or is_null(payload) then return "", "" end
+  local access = tostring(payload.access_token or payload.accessToken or "")
+  local new_refresh = tostring(payload.refresh_token or payload.refreshToken or refresh_token)
+  return access, new_refresh
+end
+
+local function urlencode(s)
+  return (tostring(s):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+local function uuid4()
+  local b = random_bytes(16)
+  local hex = (b:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+  local variant = string.format("%x", bit.band(tonumber(hex:sub(17, 18), 16), 0x3f) + 0x80)
+  return hex:sub(1, 8) .. "-" .. hex:sub(9, 12) .. "-4" .. hex:sub(14, 16) .. "-" .. variant .. hex:sub(19, 20) .. "-" .. hex:sub(21, 32)
+end
+
+function M.interactive_login(timeout_seconds)
+  timeout_seconds = timeout_seconds or 180
+  local verifier = b64url_encode(random_bytes(32))
+  local challenge = b64url_encode((sha256_hex(verifier):gsub("..", function(h) return string.char(tonumber(h, 16)) end)))
+  local login_uuid = uuid4()
+  local login_url = LOGIN_DEEP_CONTROL_URL .. "?challenge=" .. urlencode(challenge)
+    .. "&uuid=" .. urlencode(login_uuid) .. "&mode=login"
+  io.stderr:write(string.format("Open this URL in your browser to sign in to Grok Build (Cursor):\n  %s\n", login_url))
+  local opener = which_cmd("xdg-open")
+  if opener then
+    os.execute(q(opener) .. " " .. q(login_url) .. " >/dev/null 2>&1 </dev/null &")
+  end
+  local poll_url = AUTH_POLL_ENDPOINT .. "?uuid=" .. urlencode(login_uuid) .. "&verifier=" .. urlencode(verifier)
+  local deadline = monotonic() + timeout_seconds
+  io.stderr:write("Waiting for sign-in confirmation...\n")
+  while monotonic() < deadline do
+    local r = http_request(poll_url, { timeout = 10, headers = { Accept = "application/json" } })
+    if not r.transport then
+      if r.status == 404 or r.status == 428 then
+        -- keep polling
+      elseif r.status == 200 then
+        local payload = json_decode(r.body or "")
+        if type(payload) == "table" and is_obj(payload) and payload.accessToken then
+          local ok, err = pcall(M.keyring_write, obj({
+            accessToken = tostring(payload.accessToken or ""),
+            refreshToken = tostring(payload.refreshToken or "") }))
+          if not ok then error(err, 0) end
+          io.stderr:write("Signed in and stored Grok Build usage credentials in the keyring.\n")
+          return 0
+        end
+      else
+        io.stderr:write(string.format("tam-agent-usage-cursor: auth poll failed with HTTP %d\n", r.status))
+        return 1
+      end
+    end
+    sleep(2)
+  end
+  io.stderr:write("tam-agent-usage-cursor: timed out waiting for browser sign-in.\n")
+  return 1
+end
+
+local function normalize_percent(value)
+  local n = float_value(value)
+  if n == nil or n ~= n then return -1 end
+  if n > 1 then n = n / 100.0 end
+  if n < 0 then return 0.0 end
+  if n > 1 then return 1.0 end
+  return n
+end
+local function normalize_reset_at(value)
+  if value == nil or is_null(value) or trim(tostring(value)) == "" then return "" end
+  local raw = trim(tostring(value))
+  local millis = tonumber(raw)
+  if millis == nil then return raw end
+  if millis > 10000000000 then millis = millis / 1000 end
+  return iso_utc_from_ts(millis)
+end
+M._normalize_percent, M._normalize_reset_at = normalize_percent, normalize_reset_at
+
+function M.parse_usage_payload(payload)
+  if type(payload) ~= "table" or is_null(payload) then return {}, "" end
+  local limits = {}
+  local tier = tostring(payload.membershipType or "")
+  local cycle_end = normalize_reset_at(payload.billingCycleEnd)
+  local function add_plan_windows(plan, is_shape_a)
+    if type(plan) ~= "table" or is_null(plan) or next(plan) == nil then return end
+    local total_pct = normalize_percent(plan.totalPercentUsed)
+    if is_shape_a and total_pct < 0 and type(plan.used) == "number" and type(plan.limit) == "number" and plan.limit > 0 then
+      total_pct = normalize_percent(plan.used / plan.limit)
+    end
+    if total_pct >= 0 then
+      limits[#limits + 1] = obj({ label = "Monthly (billing cycle)", percent = total_pct, resetsAt = cycle_end })
+    end
+    local auto_pct = normalize_percent(plan.autoPercentUsed)
+    if auto_pct >= 0 then
+      limits[#limits + 1] = obj({ label = "Auto usage (billing cycle)", percent = auto_pct, resetsAt = cycle_end })
+    end
+    local api_pct = normalize_percent(plan.apiPercentUsed)
+    if api_pct >= 0 and (total_pct < 0 or api_pct > total_pct) then
+      limits[#limits + 1] = obj({ label = "API usage (billing cycle)", percent = api_pct, resetsAt = cycle_end })
+    end
+  end
+  local individual = payload.individualUsage
+  local plan_a = type(individual) == "table" and not is_null(individual) and individual.plan or nil
+  if type(plan_a) == "table" and plan_a ~= nil then add_plan_windows(plan_a, true) end
+  if #limits == 0 then
+    local plan_usage = payload.planUsage
+    if type(plan_usage) == "table" and not is_null(plan_usage) then add_plan_windows(plan_usage, false) end
+    local spend = payload.spendLimitUsage
+    if type(spend) == "table" and not is_null(spend) and type(spend.percent) == "number" then
+      local percent = normalize_percent(spend.percent)
+      if percent >= 0 then
+        limits[#limits + 1] = obj({ label = "Spend (billing cycle)", percent = percent, resetsAt = cycle_end })
+      end
+    end
+    local extra = payload.limits
+    if type(extra) == "table" and not is_obj(extra) then
+      for _, entry in ipairs(extra) do
+        if type(entry) == "table" and is_obj(entry) then
+          local percent = normalize_percent(entry.percent)
+          if percent >= 0 then
+            limits[#limits + 1] = obj({ label = tostring(entry.label or "Plan"), percent = percent,
+              resetsAt = normalize_reset_at(entry.resetsAt) })
+          end
+        end
+      end
+    end
+  end
+  return limits, tier
+end
+
+local function probe_endpoint(url, access_token, method, body, extra_headers)
+  local headers = { Authorization = "Bearer " .. access_token, Accept = "application/json" }
+  if extra_headers then for k, v in pairs(extra_headers) do headers[k] = v end end
+  local r = http_request(url, { method = method or "GET", body = body, headers = headers, timeout = 10 })
+  if r.transport then return obj({ ok = false, transport = true }) end
+  if r.status ~= 200 then return obj({ ok = false, status = r.status }) end
+  local payload = json_decode(r.body or "")
+  local limits, tier = M.parse_usage_payload(payload)
+  if #limits == 0 then return obj({ ok = false, empty = true }) end
+  return obj({ ok = true, limits = limits, tierLabel = tier })
+end
+
+function M.probe_limits(access_token)
+  local attempts = {
+    { USAGE_SUMMARY_ENDPOINT, "GET", nil, nil },
+    { USAGE_ENDPOINT, "POST", "{}", { ["Content-Type"] = "application/json", ["Connect-Protocol-Version"] = "1" } },
+  }
+  local last_err = obj({})
+  for _, att in ipairs(attempts) do
+    local res = probe_endpoint(att[1], access_token, att[2], att[3], att[4])
+    if res.ok then return res end
+    last_err = res
+    if res.status == 429 then break end
+  end
+  if last_err.transport then
+    return obj({ ok = false, transport = true,
+      helpText = "Couldn't reach Grok Build's usage endpoint. Retrying shortly. Local stats are still shown." })
+  end
+  local status = last_err.status
+  local help_text
+  if status == 429 then
+    help_text = "Grok Build's usage endpoint is rate limiting checks right now. Local stats are still shown."
+  elseif status == 401 then
+    help_text = "Stored Grok Build sign-in is no longer authorized. " .. AUTH_HELP
+  elseif status then
+    help_text = string.format("Grok Build's usage endpoint returned status %d. Local stats are still shown.", status)
+  else
+    help_text = "Grok Build's usage endpoint returned no limits. Local stats are still shown."
+  end
+  return obj({ ok = false, status = status, helpText = help_text })
+end
+
+local function usable_cached_limits(cached)
+  local entries = cached and cached.limits
+  if type(entries) ~= "table" or is_obj(entries) then return {} end
+  local now = os.time()
+  local out = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and not is_null(entry) then
+      local raw = tostring(entry.resetsAt or "")
+      if raw == "" then out[#out + 1] = entry
+      else
+        local ts = parse_iso_ts(raw)
+        if ts == nil or ts > now then out[#out + 1] = entry end
+      end
+    end
+  end
+  return out
+end
+local function cached_limits_updated_at(cached)
+  local raw = tostring(cached.limitsUpdatedAt or "")
+  if raw ~= "" then return raw end
+  local fetched_ms = cursor_number(cached.fetchedAtMs)
+  if fetched_ms > 0 then return iso_utc_from_ts(fetched_ms / 1000.0) end
   return ""
+end
 
-
-def format_local_stamp(iso_str):
-  if not iso_str:
-    return ""
-  try:
-    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-      dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M %Z")
-  except Exception:
-    return ""
-
-
-def collect_limits(force):
-  result = {
-    "limits": [],
-    "tierLabel": "",
-    "usageStatusText": "",
-    "authHelpText": AUTH_HELP,
-    "limitsUpdatedAt": "",
-    "limitsStale": False,
-  }
-
-  probe_cache = cache_root() / "cursor-limits.json"
-  cached = read_fresh_json(probe_cache, float("inf")) or {}
-  fallback = usable_cached_limits(cached)
-  cached_updated = cached_limits_updated_at(cached)
-  cached_tier = str(cached.get("tierLabel") or "")
-
-  def with_stale(status_text, help_text, transport=False):
-    if transport:
-      result["retryAdvised"] = True
-    if fallback:
-      result["limits"] = fallback
-      result["limitsStale"] = True
-      result["limitsUpdatedAt"] = cached_updated
-      result["tierLabel"] = cached_tier
-      result["usageStatusText"] = "Last known Grok Build limits"
-      stamp = format_local_stamp(cached_updated)
-      suffix = f" Showing last known reading from {stamp}." if stamp else " Showing last known reading."
-      result["authHelpText"] = help_text + suffix
-    else:
-      result["usageStatusText"] = status_text
-      result["authHelpText"] = help_text
+function M.collect_limits(force)
+  local result = obj({ limits = {}, tierLabel = "", usageStatusText = "", authHelpText = AUTH_HELP,
+    limitsUpdatedAt = "", limitsStale = false })
+  local probe_cache = join(cache_root(), "cursor-limits.json")
+  local cached = read_fresh_json(probe_cache, math.huge, true) or obj({})
+  if type(cached) ~= "table" or is_null(cached) then cached = obj({}) end
+  local fallback = usable_cached_limits(cached)
+  local cached_updated = cached_limits_updated_at(cached)
+  local cached_tier = tostring(cached.tierLabel or "")
+  local function with_stale(status_text, help_text, transport_flag)
+    if transport_flag then result.retryAdvised = true end
+    if #fallback > 0 then
+      result.limits = fallback; result.limitsStale = true
+      result.limitsUpdatedAt = cached_updated; result.tierLabel = cached_tier
+      result.usageStatusText = "Last known Grok Build limits"
+      local stamp = format_local_stamp(cached_updated)
+      local suffix = stamp ~= "" and (" Showing last known reading from " .. stamp .. ".") or " Showing last known reading."
+      result.authHelpText = help_text .. suffix
+    else
+      result.usageStatusText = status_text; result.authHelpText = help_text
+    end
     return result
-
-  creds = keyring_read()
-  access_token = str(creds.get("accessToken") or "")
-  refresh_token = str(creds.get("refreshToken") or "")
-  if not access_token and not refresh_token:
+  end
+  local creds = M.keyring_read()
+  local access_token = tostring(creds.accessToken or "")
+  local refresh_token = tostring(creds.refreshToken or "")
+  if access_token == "" and refresh_token == "" then
     return with_stale("Sign in for Grok Build limits", AUTH_HELP)
-
-  # Reuse a very recent live probe unless --force was requested.
-  fetched_at = number(cached.get("fetchedAtMs")) / 1000.0
-  if fallback and not force and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS:
-    result["limits"] = fallback
-    result["limitsUpdatedAt"] = cached_updated
-    result["tierLabel"] = cached_tier
+  end
+  local fetched_at = cursor_number(cached.fetchedAtMs) / 1000.0
+  if #fallback > 0 and not force and os.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS then
+    result.limits = fallback; result.limitsUpdatedAt = cached_updated; result.tierLabel = cached_tier
     return result
-
-  # Proactively refresh if access token is missing or near expiry.
-  expires_ms = token_expires_at_ms(access_token)
-  now_ms = time.time() * 1000.0
-  if (not access_token or (expires_ms > 0 and expires_ms <= now_ms + TOKEN_REFRESH_MARGIN_SECONDS * 1000)) and refresh_token:
-    new_access, new_refresh = refresh_access_token(refresh_token)
-    if new_access:
-      access_token = new_access
-      refresh_token = new_refresh
-      try:
-        keyring_write({"accessToken": access_token, "refreshToken": refresh_token})
-      except Exception:
-        pass
-
-  if not access_token:
-    return with_stale("Sign-in expired", "Stored Grok Build sign-in expired. " + AUTH_HELP)
-
-  probe = probe_limits(access_token)
-  if not probe["ok"] and probe.get("status") == 401 and refresh_token:
-    new_access, new_refresh = refresh_access_token(refresh_token)
-    if new_access:
-      access_token = new_access
-      refresh_token = new_refresh
-      try:
-        keyring_write({"accessToken": access_token, "refreshToken": refresh_token})
-      except Exception:
-        pass
-      probe = probe_limits(access_token)
-
-  if probe["ok"]:
-    updated_iso = datetime.now(timezone.utc).isoformat()
-    tier = probe.get("tierLabel") or cached_tier
-    result["limits"] = probe["limits"]
-    result["limitsUpdatedAt"] = updated_iso
-    result["tierLabel"] = tier
-    write_json(probe_cache, {
-      "fetchedAtMs": round(time.time() * 1000),
-      "limitsUpdatedAt": updated_iso,
-      "tierLabel": tier,
-      "limits": probe["limits"],
-    })
+  end
+  local expires_ms = token_expires_at_ms(access_token)
+  local now_ms = os.time() * 1000.0
+  if (access_token == "" or (expires_ms > 0 and expires_ms <= now_ms + TOKEN_REFRESH_MARGIN_SECONDS * 1000)) and refresh_token ~= "" then
+    local new_access, new_refresh = M.refresh_access_token(refresh_token)
+    if new_access ~= "" then
+      access_token, refresh_token = new_access, new_refresh
+      pcall(M.keyring_write, obj({ accessToken = access_token, refreshToken = refresh_token }))
+    end
+  end
+  if access_token == "" then
+    return with_stale("Sign-in expired", "Stored Grok Build sign-in expired. " .. AUTH_HELP)
+  end
+  local probe = M.probe_limits(access_token)
+  if not probe.ok and probe.status == 401 and refresh_token ~= "" then
+    local new_access, new_refresh = M.refresh_access_token(refresh_token)
+    if new_access ~= "" then
+      access_token, refresh_token = new_access, new_refresh
+      pcall(M.keyring_write, obj({ accessToken = access_token, refreshToken = refresh_token }))
+      probe = M.probe_limits(access_token)
+    end
+  end
+  if probe.ok then
+    local updated_iso = iso_now_utc()
+    local tier = probe.tierLabel or ""
+    if tier == "" then tier = cached_tier end
+    result.limits = probe.limits; result.limitsUpdatedAt = updated_iso; result.tierLabel = tier
+    write_json_file(probe_cache, obj({ fetchedAtMs = math.floor(os.time() * 1000),
+      limitsUpdatedAt = updated_iso, tierLabel = tier, limits = probe.limits }))
     return result
+  end
+  return with_stale("Grok Build limits unavailable", tostring(probe.helpText or ""), probe.transport or false)
+end
 
-  return with_stale(
-    "Grok Build limits unavailable",
-    probe["helpText"],
-    transport=bool(probe.get("transport")),
-  )
+function M.main(argv)
+  local force, limits_only, login, logout = false, false, false, false
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "--force" then force = true
+    elseif a == "--limits-only" then limits_only = true
+    elseif a == "--login" then login = true
+    elseif a == "--logout" then logout = true
+    elseif a == "-h" or a == "--help" then
+      print("usage: tam-agent-usage-cursor [-h] [--force] [--limits-only] [--login] [--logout]"); return 0
+    else
+      io.stderr:write("usage: tam-agent-usage-cursor [-h] [--force] [--limits-only] [--login] [--logout]\n")
+      io.stderr:write("tam-agent-usage-cursor: error: unrecognized arguments: " .. tostring(a) .. "\n")
+      os.exit(2)
+    end
+    i = i + 1
+  end
+  if logout then
+    M.keyring_clear()
+    io.stderr:write("Cleared stored Grok Build usage credentials.\n")
+    return 0
+  end
+  if login then return M.interactive_login() end
+  local max_age = force and 0 or (limits_only and LIMITS_ONLY_REUSE_SECONDS or SCAN_REUSE_SECONDS)
+  local stats = M.cached_local_stats(max_age)
+  local limits = M.collect_limits(force)
+  local record = obj({
+    schemaVersion = 1, id = M.AGENT_ID, name = M.AGENT_NAME, updatedAt = iso_now_utc(),
+    ready = true, hasLocalStats = true, tierLabel = limits.tierLabel or "",
+    usageStatusText = limits.usageStatusText, authHelpText = limits.authHelpText,
+    limits = limits.limits, limitsUpdatedAt = limits.limitsUpdatedAt,
+    limitsStale = limits.limitsStale, tokensAvailable = false, hasPromptStats = true, scope = "device" })
+  if limits.retryAdvised then record.retryAdvised = true end
+  for k, v in pairs(stats) do record[k] = v end
+  print(json_encode(record))
+  return 0
+end
 
-
-def main():
-  parser = argparse.ArgumentParser()
-  parser.add_argument("--force", action="store_true")
-  parser.add_argument("--limits-only", action="store_true")
-  parser.add_argument("--login", action="store_true", help="Sign in to Grok Build (Cursor) via browser and store tokens in the keyring")
-  parser.add_argument("--logout", action="store_true", help="Clear stored Grok Build usage tokens from the keyring")
-  args = parser.parse_args()
-
-  if args.logout:
-    keyring_clear()
-    print("Cleared stored Grok Build usage credentials.", file=sys.stderr)
-    return
-
-  if args.login:
-    sys.exit(interactive_login())
-
-  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
-  stats = cached_local_stats(max_age)
-  limits = collect_limits(args.force)
-
-  record = {
-    "schemaVersion": 1,
-    "id": AGENT_ID,
-    "name": AGENT_NAME,
-    "updatedAt": datetime.now(timezone.utc).isoformat(),
-    "ready": True,
-    "hasLocalStats": True,
-    "tierLabel": limits.get("tierLabel") or "",
-    "usageStatusText": limits["usageStatusText"],
-    "authHelpText": limits["authHelpText"],
-    "limits": limits["limits"],
-    "limitsUpdatedAt": limits["limitsUpdatedAt"],
-    "limitsStale": limits["limitsStale"],
-    # Grok Build exposes no local token ledger (the live plan usage covers the
-    # billing cycle instead); the prompt-mode panel uses this to show prompt
-    # charts where Claude/Codex/Muse show token charts.
-    "tokensAvailable": False,
-    "hasPromptStats": True,
-    "scope": "device",
-  }
-  if limits.get("retryAdvised"):
-    record["retryAdvised"] = True
-  record.update(stats)
-  print(json.dumps(record, separators=(",", ":")))
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "tam-agent-usage-cursor"
+end
+if is_main() then os.exit(M.main(arg) or 0) end
+return M
 
 
-if __name__ == "__main__":
-  main()
+

@@ -43,15 +43,13 @@ S.test("start, switch controls and restore the session", function()
         T.skip("Quickshell assets unavailable, pass a legacy prefix")
     end
     local dock_lua = isfile(host .. "/dock_start.lua")
-    local dock_py = isfile(host .. "/dock_start.py")
-    local have_host = (dock_lua or (rollback and dock_py)) and executable(shell_bin) and executable(menu_bin)
+    local have_host = dock_lua and executable(shell_bin) and executable(menu_bin)
     if rollback and (not have_host or not isfile(host .. "/session_start.py")) then T.skip("host scripts unavailable") end
     T.ok(have_host, "session host scripts unavailable")
     T.with_tempdir(function(dir)
         local env = D.env()
         local private_bin, config = dir .. "/bin", dir .. "/config/tamlinux/shell"
         env.HOME, env.XDG_CONFIG_HOME = dir .. "/home", dir .. "/config"
-        env.PYTHONDONTWRITEBYTECODE = "1"
         env.TAMLINUX_SURFACE_OWNER = nil
         env.TAMLINUX_DOCK, env.TAMLINUX_MENU_DEFAULT = binary, default
         D.checked({ "mkdir", "-p", private_bin, config, env.HOME })
@@ -70,8 +68,7 @@ S.test("start, switch controls and restore the session", function()
             local opts = { env = env, clear_env = true, timeout = 5 }
             local layout, settings, owner = config .. "/layout.json", config .. "/settings.json", config .. "/owner"
             local flag = env.HOME .. "/.local/state/tamlinux/toggles/bar-off"
-            local start = dock_lua and { "/usr/bin/luajit", "-E", host .. "/dock_start.lua" }
-                or { "/usr/bin/python3", "-IB", host .. "/dock_start.py" }
+            local start = { "/usr/bin/luajit", "-E", host .. "/dock_start.lua" }
             local function shell_call(namespace, ...)
                 return D.command({ "tam-shell", namespace, ... }, opts)
             end

@@ -386,11 +386,11 @@ static void request_fetch(void)
 	last_fetch = g_get_monotonic_time();
 	if (clock_offline())
 		return;
-	g_autofree char *helper = clock_plugin_helper("fetch-events.py");
+	g_autofree char *helper = clock_plugin_helper("fetch-events.lua");
 	if (!helper)
 		return;
 	const char *const keys[] = { "HOME", "TZ", "LANG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", NULL };
-	const char *const args[] = { "/usr/bin/python3", helper, NULL };
+	const char *const args[] = { "/usr/bin/luajit", helper, NULL };
 	fetch = clock_run(keys, args, 60000, fetch_done, NULL);
 }
 

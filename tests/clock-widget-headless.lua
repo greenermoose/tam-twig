@@ -22,7 +22,7 @@ local function stage_prefix(runtime)
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
-    for _, script in ipairs({ "fetch-events.py", "manage-event.py" }) do
+    for _, script in ipairs({ "fetch-events.lua", "manage-event.lua" }) do
         D.checked({ "cp", plugin_src .. "/" .. script, plugin_dir .. "/" .. script })
         D.checked({ "chmod", "+x", plugin_dir .. "/" .. script })
     end
@@ -149,22 +149,22 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"
             end, 5), "top-edge work areas did not appear")
 
-            -- Verify staged fetch-events.py ran automatically and wrote private events.json
+            -- Verify staged fetch-events.lua ran automatically and wrote private events.json
             local cached = D.wait_until(function()
                 local text = read_opt(events_json)
                 if text and text:find("Team standup", 1, true) and text:find("Dentist", 1, true) then
                     return text
                 end
             end, 8)
-            T.ok(cached, "staged fetch-events.py did not populate events.json")
+            T.ok(cached, "staged fetch-events.lua did not populate events.json")
             T.contains(cached, '"meetingUrl": "https://meet.example.com/abc-defg-hij"')
             T.contains(cached, '"isLocal": true')
             T.contains(cached, '"Release Day"')
 
-            -- Add a local event via staged manage-event.py and verify tam-dock refreshes cache
+            -- Add a local event via staged manage-event.lua and verify tam-dock refreshes cache
             local today_iso = os.date("%Y-%m-%d")
-            local manage_py = plugin_dir .. "/manage-event.py"
-            D.checked({ "/usr/bin/python3", manage_py, "add",
+            local manage_lua = plugin_dir .. "/manage-event.lua"
+            D.checked({ "/usr/bin/luajit", manage_lua, "add",
                 "--date=" .. today_iso,
                 "--summary=Staged Review",
                 "--start-time=16:00",
@@ -180,7 +180,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             local uid = refreshed:match('"id":%s*"([^"]+)"[^}]*"summary":%s*"Staged Review"')
                 or refreshed:match('"summary":%s*"Staged Review"[^}]*"id":%s*"([^"]+)"')
             T.ok(uid, "could not find UID for Staged Review in events.json")
-            D.checked({ "/usr/bin/python3", manage_py, "delete", "--uid=" .. uid }, opts)
+            D.checked({ "/usr/bin/luajit", manage_lua, "delete", "--uid=" .. uid }, opts)
             local removed = D.wait_until(function()
                 local text = read_opt(events_json)
                 if text and not text:find("Staged Review", 1, true) then return text end
@@ -284,7 +284,7 @@ tp.monitor{ output = "HEADLESS-1", mode = "1280x720@60", position = "0x0", scale
                 local text = read_opt(events_json)
                 if text and text:find("Dentist", 1, true) then return text end
             end, 8)
-            T.ok(cached, "user layout did not trigger staged fetch-events.py")
+            T.ok(cached, "user layout did not trigger staged fetch-events.lua")
             P.sleep(1.2)
 
             T.eq(call("shell", "toggle", "fred.clock"), "ok")

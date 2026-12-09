@@ -21,25 +21,39 @@ local function setup()
     ACTIVE = H.json_encode({ address = "0xa", pinned = false,
       size = { 900, 600 }, class = "test/app", workspace = { id = 1 } }),
   }
-  for _, name in ipairs({ "jq", "mkdir", "mktemp", "mv", "rm", "dirname", "readlink", "python3", "awk", "cat" }) do
+  for _, name in ipairs({ "jq", "mkdir", "mktemp", "mv", "rm", "dirname", "readlink", "awk", "cat" }) do
     local exe = H.which(name)
     if not exe then H.skip(name .. " unavailable") end
     H.symlink(exe, S.bin .. "/" .. name)
   end
-  local python = H.which("python3")
+  -- Fakes are LuaJIT scripts.
+  local luajit = H.which("luajit")
+  if not luajit then H.skip("luajit unavailable") end
   for _, name in ipairs({ "tam-pane", "wpctl", "tam-osd", "tam-shell", "tam-brightness-keyboard-mute",
     "tam-notification-send", "tam-hw-touchpad" }) do
-    H.write(S.bin .. "/" .. name, "#!" .. python .. "\n" .. [==[
-import json,os,sys
-name=sys.argv[0].split('/')[-1]
-with open(os.environ['CALL_LOG'],'a') as f:f.write(json.dumps([name,*sys.argv[1:]])+'\n')
-if name=='wpctl':sys.exit(7)
-if name=='tam-hw-touchpad':print('touchpad');sys.exit(0)
-if name=='tam-pane':
- if len(sys.argv)>=3 and sys.argv[1]=='msg' and sys.argv[2]=='monitors':
-  print(os.environ.get('MONITORS','monitor\tDP-1\tfocused=1\tlayout=dwindle'))
- elif len(sys.argv)>=3 and sys.argv[1]=='msg' and sys.argv[2]=='dispatch':
-  sys.exit(int(os.environ.get('IPC_EXIT','0')))
+    H.write(S.bin .. "/" .. name, "#!" .. luajit .. "\n" .. [==[
+local function jesc(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"' elseif c == '\\' then return '\\\\'
+    elseif c == '\n' then return '\\n' elseif c == '\t' then return '\\t'
+    elseif c == '\r' then return '\\r'
+    else return string.format('\\u%04x', c:byte()) end
+  end))
+end
+local name = (arg[0] or ""):match("[^/]*$")
+local line = { '"' .. jesc(name) .. '"' }
+for i = 1, #arg do line[#line + 1] = '"' .. jesc(arg[i]) .. '"' end
+local log = io.open(assert(os.getenv('CALL_LOG')), 'a')
+log:write('[' .. table.concat(line, ', ') .. ']\n'); log:close()
+if name == 'wpctl' then os.exit(7) end
+if name == 'tam-hw-touchpad' then print('touchpad'); os.exit(0) end
+if name == 'tam-pane' then
+  if arg[1] == 'msg' and arg[2] == 'monitors' then
+    print(os.getenv('MONITORS') or 'monitor\tDP-1\tfocused=1\tlayout=dwindle')
+  elseif arg[1] == 'msg' and arg[2] == 'dispatch' then
+    os.exit(tonumber(os.getenv('IPC_EXIT') or '0') or 0)
+  end
+end
 ]==])
     H.chmod("755", S.bin .. "/" .. name)
   end

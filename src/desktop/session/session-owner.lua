@@ -1,0 +1,296 @@
+#!/usr/bin/luajit
+-- Run one graphical session under the calling login's seat and VT.
+
+local ffi = require("ffi")
+
+local function script_dir()
+  local src = debug.getinfo(1, "S").source
+  if src and src:sub(1, 1) == "@" then
+    return src:sub(2):match("^(.*)/[^/]*$") or "."
+  end
+  return "."
+end
+
+local DIR = script_dir()
+
+-- The sibling gate module carries the shared subprocess runner.
+local gate = dofile(DIR .. "/wait-stopped.lua")
+
+ffi.cdef[[
+typedef struct { unsigned long fds_bits[16]; } TamWsSigSet;
+typedef struct { uint64_t ssi_signo; int64_t ssi_errno; int64_t ssi_code;
+  uint32_t ssi_pid; uint32_t ssi_uid; int32_t ssi_fd; uint32_t ssi_tid;
+  uint32_t ssi_band; uint32_t ssi_overrun; uint32_t ssi_trapno;
+  int32_t ssi_status; int32_t ssi_int; uint64_t ssi_ptr; uint64_t ssi_utime;
+  uint64_t ssi_stime; uint64_t ssi_addr; uint16_t ssi_addr_lsb; uint8_t pad[46]; } TamSoSiginfo;
+int sigemptyset(TamWsSigSet *set);
+int sigaddset(TamWsSigSet *set, int signum);
+int pthread_sigmask(int how, const TamWsSigSet *set, TamWsSigSet *oldset);
+int signalfd(int fd, const TamWsSigSet *mask, int flags);
+int flock(int fd, int operation);
+]]
+local C = ffi.C
+local O_CREAT = 64
+local O_RDWR = 2
+local O_NOFOLLOW = 131072
+local O_CLOEXEC = 524288
+local O_NONBLOCK = 2048
+local LOCK_EX = 2
+local LOCK_NB = 4
+local SIG_BLOCK = 0
+local SIGHUP, SIGINT, SIGTERM = 1, 2, 15
+
+local M = {}
+M.TARGET = "tam-pane-session.target"
+M.SCOPE = "tam-pane-session.scope"
+-- tam-pane and the programs it starts write their messages to stderr. Through
+-- systemd-cat they reach the journal with a timestamp and libtam's priority
+-- prefixes, instead of the console behind the desktop where nothing keeps them.
+M.JOURNAL = { "/usr/bin/systemd-cat", "--identifier=tam-pane", "--level-prefix=true", "--" }
+M.SYSTEMCTL = { "/usr/bin/systemctl", "--user" }
+M.SESSION_ENV = {
+  "WAYLAND_DISPLAY", "TAM_PANE_SOCKET", "DISPLAY", "TAMLINUX_SESSION",
+  "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE",
+  "XCURSOR_SIZE", "XCURSOR_THEME", "QT_QPA_PLATFORM", "GDK_BACKEND",
+  "MOZ_ENABLE_WAYLAND", "ELECTRON_OZONE_PLATFORM_HINT",
+  "TAMLINUX_VERSION_NOTES", "TAMLINUX_STAY_AWAKE_FILE", "TAM_PANE_BIN",
+}
+
+local function with_defaults(deps)
+  local merged = {
+    run = gate._run_cmd,
+    popen = gate._popen_cmd,
+    now = gate._now,
+    sleep = gate._sleep,
+    getenv = function(k) return os.getenv(k) end,
+    luajit = "/usr/bin/luajit",
+    wait_stopped_path = DIR .. "/wait-stopped.lua",
+    install_signals = M._install_signals,
+    stopping = M._stopping,
+    signal_sleep = M._signal_sleep,
+  }
+  if deps then
+    for k, v in pairs(deps) do merged[k] = v end
+  end
+  return merged
+end
+
+local function systemctl(...)
+  local argv = { "/usr/bin/systemctl", "--user" }
+  for _, a in ipairs({ ... }) do argv[#argv + 1] = a end
+  return argv
+end
+
+local function key_error(key)
+  error("'" .. key .. "'", 0)
+end
+
+-- ------------------------------------------------------------ signalfd
+function M._install_signals()
+  local mask = ffi.new("TamWsSigSet")
+  C.sigemptyset(mask)
+  C.sigaddset(mask, SIGHUP)
+  C.sigaddset(mask, SIGTERM)
+  C.sigaddset(mask, SIGINT)
+  C.pthread_sigmask(SIG_BLOCK, mask, nil)
+  local fd = C.signalfd(-1, mask, O_CLOEXEC + O_NONBLOCK)
+  return { fd = fd, stopped = false }
+end
+
+local function drain_signals(state)
+  if not state or not state.fd or state.fd < 0 then return end
+  local buf = ffi.new("TamSoSiginfo")
+  while true do
+    local n = C.read(state.fd, buf, ffi.sizeof(buf))
+    if n and n > 0 then
+      state.stopped = true
+    else
+      break
+    end
+  end
+end
+
+function M._stopping(state)
+  if not state then return false end
+  drain_signals(state)
+  return state.stopped == true
+end
+
+function M._signal_sleep(state, seconds)
+  if not state or not state.fd or state.fd < 0 then
+    gate._sleep(seconds)
+    return
+  end
+  local fds = ffi.new("TamWsPollFd[1]")
+  fds[0].fd = state.fd
+  fds[0].events = 1
+  C.poll(fds, 1, math.floor(seconds * 1000))
+  drain_signals(state)
+end
+
+function M._close_signals(state)
+  if state and state.fd and state.fd >= 0 then
+    C.close(state.fd)
+    state.fd = -1
+  end
+end
+
+function M.clear_environment(deps)
+  local d = with_defaults(deps)
+  local assignments = {}
+  for _, key in ipairs(M.SESSION_ENV) do assignments[#assignments + 1] = key .. "=" end
+  local first = { "/usr/bin/dbus-update-activation-environment" }
+  for _, a in ipairs(assignments) do first[#first + 1] = a end
+  local second = systemctl("unset-environment")
+  for _, key in ipairs(M.SESSION_ENV) do second[#second + 1] = key end
+  d.run(first, { timeout = 10 })
+  d.run(second, { timeout = 10 })
+end
+
+function M.ready(deps)
+  local d = with_defaults(deps)
+  local function env(key) return d.getenv(key) end
+  if not env("WAYLAND_DISPLAY") or env("WAYLAND_DISPLAY") == ""
+    or not env("TAM_PANE_SOCKET") or env("TAM_PANE_SOCKET") == "" then
+    error("compositor sockets are missing", 0)
+  end
+  local update = { "/usr/bin/dbus-update-activation-environment", "--systemd" }
+  for _, key in ipairs(M.SESSION_ENV) do
+    update[#update + 1] = key .. "=" .. (env(key) or "")
+  end
+  d.run(update, { timeout = 10, check = true })
+  -- Stop the previous frontend and GTK activation before taking new requests.
+  d.run(systemctl("stop", "xdg-desktop-portal.service",
+    "xdg-desktop-portal-gtk.service"), { timeout = 10, check = true })
+  local backend = "org.freedesktop.impl.portal.desktop.tamlinux"
+  local deadline = d.now() + 6
+  while d.run({ "/usr/bin/busctl", "--user", "--quiet", "status", backend },
+    { timeout = 2, stdout = "devnull", stderr = "devnull" }) ~= 0 do
+    if d.now() >= deadline then
+      io.stderr:write("Tamlinux: screen capture portal did not register\n")
+      break
+    end
+    d.sleep(0.1)
+  end
+  d.run(systemctl("start", M.TARGET), { timeout = 15, check = true })
+end
+
+function M.initialize(deps)
+  local d = with_defaults(deps)
+  local bin = d.getenv("TAMLINUX_BIN")
+  if not bin then key_error("TAMLINUX_BIN") end
+  d.run({ bin .. "/tam-theme-init" }, { check = true })
+  d.run({ bin .. "/tam-session-init" }, { check = true, stdout = "devnull" })
+  local ok = pcall(d.run, { bin .. "/tam-macro", "sync", "--pane-only" }, { check = true })
+  if not ok then
+    io.stderr:write("Tamlinux could not refresh tam-pane macros; using existing bindings.\n")
+  end
+end
+
+function M.run(argv, deps)
+  local d = with_defaults(deps)
+  local runtime = d.getenv("XDG_RUNTIME_DIR")
+  if not runtime then key_error("XDG_RUNTIME_DIR") end
+  local path = runtime .. "/tam-pane-session.lock"
+  local fd = C.open(path, O_CREAT + O_RDWR + O_NOFOLLOW + O_CLOEXEC, 384)
+  if fd < 0 then
+    local e = ffi.errno()
+    error(("[Errno %d] %s: '%s'"):format(e, ffi.string(C.strerror(e)), path), 0)
+  end
+  if C.flock(fd, LOCK_EX + LOCK_NB) ~= 0 then
+    local e = ffi.errno()
+    C.close(fd)
+    error(("[Errno %d] %s"):format(e, ffi.string(C.strerror(e))), 0)
+  end
+  local child = nil
+  local state = nil
+  local function stopping()
+    if d.stopping then return d.stopping(state) end
+    return state ~= nil and state.stopped == true
+  end
+  local function body()
+    d.run({ d.luajit, d.wait_stopped_path }, { timeout = 35, check = true })
+    ;(d.initialize or M.initialize)(d)
+    if d.install_signals then state = d.install_signals() end
+    local full = {
+      "/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect",
+      "--slice=session.slice", "--unit=" .. M.SCOPE,
+      "--property=PartOf=" .. M.TARGET, "--",
+    }
+    for _, a in ipairs(M.JOURNAL) do full[#full + 1] = a end
+    for _, a in ipairs(argv) do full[#full + 1] = a end
+    child = d.popen(full)
+    local deadline = d.now() + 30
+    local active = false
+    local last_code = child:poll()
+    while not stopping() and last_code == nil do
+      if not active then
+        active = d.run(systemctl("is-active", "--quiet", M.TARGET),
+          { timeout = 3 }) == 0
+        if not active and d.now() >= deadline then
+          error("graphical session did not become ready", 0)
+        end
+      end
+      if state and d.signal_sleep then
+        d.signal_sleep(state, active and 0.5 or 0.2)
+      else
+        d.sleep(active and 0.5 or 0.2)
+      end
+      last_code = child:poll()
+    end
+    return last_code or 0
+  end
+  local ok, res = pcall(body)
+  if child ~= nil then
+    local ok2, err2 = pcall(function()
+      d.run(systemctl("stop", M.TARGET), { timeout = 20, check = true })
+      if child:poll() == nil then
+        d.run(systemctl("stop", M.SCOPE), { timeout = 10 })
+      end
+      child:wait(5)
+    end)
+    local ok3, err3 = pcall(function()
+      ;(d.clear_environment or M.clear_environment)(d)
+    end)
+    M._close_signals(state)
+    C.close(fd)
+    if not ok3 then error(err3, 0) end
+    if not ok2 then error(err2, 0) end
+    if not ok then error(res, 0) end
+    return res
+  end
+  M._close_signals(state)
+  C.close(fd)
+  if not ok then error(res, 0) end
+  return res
+end
+
+local function main()
+  if #arg == 1 and arg[1] == "ready" then
+    M.ready()
+    return 0
+  elseif #arg > 1 and arg[1] == "run" then
+    local argv = {}
+    for i = 2, #arg do argv[#argv + 1] = arg[i] end
+    return M.run(argv)
+  end
+  error("expected ready or run COMMAND", 0)
+end
+
+local function is_main_script()
+  if not arg or not arg[0] then return false end
+  local src = debug.getinfo(1, "S").source:sub(2)
+  local function base(p) return p:match("([^/]+)$") or p end
+  return base(arg[0]) == base(src)
+end
+
+if is_main_script() then
+  local ok, code = pcall(main)
+  if not ok then
+    io.stderr:write("Tamlinux session: " .. tostring(code) .. "\n")
+    os.exit(1)
+  end
+  os.exit(code or 0)
+end
+
+return M

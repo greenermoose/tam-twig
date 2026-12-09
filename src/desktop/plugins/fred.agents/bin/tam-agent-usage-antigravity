@@ -1,505 +1,999 @@
-#!/usr/bin/python3
-# omarchy:summary=Print the Antigravity usage record as JSON
-# omarchy:args=[--force] [--limits-only]
-# omarchy:hidden=true
-"""Collect Antigravity usage into one display-ready JSON record.
+#!/usr/bin/luajit
+-- omarchy:summary=Print the Antigravity usage record as JSON
+-- omarchy:args=[--force] [--limits-only]
+-- omarchy:hidden=true
+-- tam-agent-usage-antigravity -- Collect Antigravity usage into one display-ready JSON record.
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
 
-Prompt and session counts come from local CLI history and summaries; live plan
-usage comes from agy's structured /usage command, which includes all model
-groups. Subscription tier comes from Google's Cloud Code endpoint,
-authorized with the OAuth access token agy keeps in the system keyring
-(service=gemini, username=antigravity), read read-only. Nothing sensitive is
-printed or written: the token exists only inside the Authorization header,
-and the record and limits cache carry only percentages and reset times.
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
 
-agy is invoked non-interactively (`agy --output-format json -p /usage`),
-which also handles credential refresh. The direct quota-summary endpoint
-can omit Google model groups even when it returns a successful response.
-"""
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
 
-import argparse
-import datetime as _dt
-import fcntl
-import hashlib
-import json
-import math
-import os
-import shutil
-import sqlite3
-import subprocess
-import sys
-import tempfile
-import time
-import urllib.request
-from datetime import datetime, timezone
-from pathlib import Path
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
 
-AGENT_ID = "antigravity"
-AGENT_NAME = "Antigravity"
-AUTH_HELP = "Start agy or sign in to restore live usage."
-LOAD_CODE_ASSIST_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
-PROBE_MIN_INTERVAL_SECONDS = 15
-LIMITS_SOURCE = "agy-usage-v1"
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
 
-SCAN_REUSE_SECONDS = 20
-LIMITS_ONLY_REUSE_SECONDS = 900
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
 
-MAX_FILE_BYTES = 128 * 1024 * 1024
-VOID_TS = "0001-01-01"
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
 
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
 
-def number(value):
-  try:
-    return int(value or 0)
-  except Exception:
-    return 0
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
+  return out
+end
+local function script_dir_of(path) return dirname(path) end
 
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
 
-def local_day_ms(value):
-  try:
-    ts = number(value)
-    if ts > 10_000_000_000:
-      ts = ts / 1000
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-  except Exception:
-    return datetime.now().strftime("%Y-%m-%d")
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
 
-
-def local_day_iso(value):
-  if not value or not isinstance(value, str) or value.startswith(VOID_TS):
-    return None
-  try:
-    dt = datetime.fromisoformat(value)
-    if dt.tzinfo is not None:
-      dt = dt.astimezone()
-    return dt.strftime("%Y-%m-%d")
-  except Exception:
-    return None
-
-
-def scan_history(prompts_by_day):
-  """Count prompts from history.jsonl, skipping slash_command rows."""
-  path = Path.home() / ".gemini" / "antigravity-cli" / "history.jsonl"
-  if not path.is_file():
-    return
-  try:
-    if path.stat().st_size > MAX_FILE_BYTES:
-      print("tam-agent-usage-antigravity: history.jsonl exceeds size cap; skipping", file=sys.stderr)
-      return
-  except OSError:
-    return
-  for raw in open(path, errors="replace"):
-    try:
-      entry = json.loads(raw)
-    except Exception:
-      continue
-    if not isinstance(entry, dict):
-      continue
-    if entry.get("type") == "slash_command":
-      continue
-    timestamp = entry.get("timestamp")
-    if not isinstance(timestamp, (int, float)):
-      continue
-    day = local_day_ms(timestamp)
-    prompts_by_day[day] = prompts_by_day.get(day, 0) + 1
-
-
-def scan_conversation_summaries(sessions_by_day, all_session_ids):
-  """Distinct conversations from conversation_summaries.db.
-
-  Read-only and WAL-tolerant; any failure only skips this session source and
-  never invalidates the history scan. A conversation whose day cannot be
-  resolved still counts toward the session total.
-  """
-  db = Path.home() / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
-  if not db.is_file():
-    return
-  try:
-    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-  except sqlite3.Error as exc:
-    print(f"tam-agent-usage-antigravity: could not open conversation_summaries.db ({exc})", file=sys.stderr)
-    return
-  try:
-    conn.execute("PRAGMA query_only = ON")
-    for row in conn.execute("SELECT conversation_id, last_user_input_time, last_modified_time FROM conversation_summaries"):
-      try:
-        conversation_id, last_user, last_modified = row
-        all_session_ids.add(conversation_id)
-        day = local_day_iso(last_user) or local_day_iso(last_modified)
-        if day is not None:
-          sessions_by_day.setdefault(day, set()).add(conversation_id)
-      except Exception:
-        continue
-  except sqlite3.Error as exc:
-    print(f"tam-agent-usage-antigravity: conversation_summaries.db scan failed ({exc})", file=sys.stderr)
-    return
-  finally:
-    try:
-      conn.close()
-    except Exception:
-      pass
-
-
-def cache_root():
-  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
-  root.mkdir(parents=True, exist_ok=True)
+-- ============================================================== agent common
+local function home_dir()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local f = io.popen("getent passwd " .. q(tostring(tonumber(io.popen("id -u"):read("*l")) or 0)) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if line then local home = line:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)"); if home and home ~= "" then return home end end
+  return "/"
+end
+M._home_dir = home_dir
+local function today_str() return os.date("%Y-%m-%d") end
+local function recent_date_strings()
+  local now = os.time()
+  local out = {}
+  for offset = 6, 0, -1 do out[#out + 1] = os.date("%Y-%m-%d", now - offset * 86400) end
+  return out
+end
+local function days_from_civil(y, m, d)
+  local yy = m <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+-- Parse ISO-8601 (Z or offset, optional fractional) to epoch seconds (UTC). nil on failure.
+local function parse_iso_ts(s)
+  if type(s) ~= "string" then return nil end
+  local body = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local offset = 0
+  local core = body
+  if body:sub(-1) == "Z" or body:sub(-1) == "z" then
+    core = body:sub(1, -2)
+  else
+    local i, j, sign, th, tm = body:find("([+%-])(%d%d):?(%d%d)$")
+    if i then
+      offset = (sign == "-" and -1 or 1) * (tonumber(th) * 3600 + tonumber(tm) * 60)
+      core = body:sub(1, i - 1)
+    end
+  end
+  local y, mo, d, hh, mi, ss, frac = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)$")
+  if not y then y, mo, d, hh, mi, ss = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)$") end
+  if not y then
+    local y2, mo2, d2 = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y2 then return nil end
+    return days_from_civil(tonumber(y2), tonumber(mo2), tonumber(d2)) * 86400 - offset
+  end
+  local ts = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+    + tonumber(hh) * 3600 + tonumber(mi) * 60 + tonumber(ss)
+  if frac then ts = ts + tonumber("0" .. frac) end
+  return ts - offset
+end
+M._parse_iso_ts = parse_iso_ts
+local function iso_utc_from_ts(ts)
+  return os.date("!%Y-%m-%dT%H:%M:%S+00:00", math.floor(ts))
+end
+M._iso_utc_from_ts = iso_utc_from_ts
+local function iso_now_utc() return iso_utc_from_ts(os.time()) end
+-- Local stamp like "%Y-%m-%d %H:%M %Z" for an ISO string; "" when unparsable.
+local function format_local_stamp(iso_str)
+  local ts = parse_iso_ts(iso_str or "")
+  if ts == nil then return "" end
+  return os.date("%Y-%m-%d %H:%M %Z", math.floor(ts))
+end
+local function local_day_from_ts(ts) return os.date("%Y-%m-%d", math.floor(ts)) end
+local function xdg_dir(envname, fallback_suffix)
+  local v = os.getenv(envname)
+  if v and v ~= "" then return v end
+  return join(home_dir(), fallback_suffix)
+end
+local function cache_root()
+  local root = join(join(xdg_dir("XDG_CACHE_HOME", ".cache"), "tamlinux"), "agents")
+  mkdir_p(root)
   return root
+end
+M._cache_root = cache_root
+local function runtime_path()
+  local parts = { os.getenv("PATH") or "", join(home_dir(), ".local/bin"),
+    join(home_dir(), ".npm-global/bin"), join(home_dir(), ".local/share/mise/shims") }
+  local out = {}
+  for _, p in ipairs(parts) do if p ~= "" then out[#out + 1] = p end end
+  return table.concat(out, ":")
+end
+M._runtime_path = runtime_path
+local function which_cmd(name, path)
+  local f = io.popen("PATH=" .. q(path or runtime_path()) .. " command -v " .. q(name) .. " 2>/dev/null")
+  local out = f:read("*l"); f:close()
+  if out and out ~= "" then return out end
+  return nil
+end
+M._which = which_cmd
+local function find_files(root, name_pat)
+  local out = {}
+  if not isdir(root) then return out end
+  local cmd = "find " .. q(root) .. " -name " .. q(name_pat) .. " -type f -print 2>/dev/null"
+  local f = io.popen(cmd)
+  for line in f:lines() do out[#out + 1] = line end
+  f:close()
+  table.sort(out)
+  return out
+end
+local function read_file_lines(path)
+  local lines = {}
+  local f = io.open(path, "rb")
+  if not f then return lines end
+  for line in f:lines() do lines[#lines + 1] = line end
+  f:close()
+  return lines
+end
+local function stat_mtime_size(path)
+  local f = io.popen("stat -c '%Y|%s' -- " .. q(path) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if not line then return nil, nil end
+  local mt, sz = line:match("^(%d+)|(%d+)$")
+  return tonumber(mt), tonumber(sz)
+end
+local function read_fresh_json(path, max_age, allow_future)
+  if max_age == nil or max_age <= 0 or not isfile(path) then return nil end
+  local mt = stat_mtime_size(path)
+  if mt == nil then return nil end
+  local age = os.time() - mt
+  if (allow_future or age >= 0) and age <= max_age then
+    local f = io.open(path, "rb"); if not f then return nil end
+    local data = f:read("*a") or ""; f:close()
+    local v = json_decode(data)
+    return v
+  end
+  return nil
+end
+M._read_fresh_json = read_fresh_json
+local function write_json_file(path, payload)
+  local dir = dirname(path)
+  mkdir_p(dir)
+  local tmp = join(dir, "." .. basename(path) .. "." .. random_hex(6) .. ".tmp")
+  local fd = fd_open(tmp, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then error("cannot write " .. path) end
+  fd_write_all(fd, json_encode(payload) .. "\n")
+  C.close(fd)
+  os.execute("chmod 0644 -- " .. q(tmp) .. " 2>/dev/null")
+  if C.rename(tmp, path) ~= 0 then C.unlink(tmp); error("cannot write " .. path) end
+end
+M._write_json_file = write_json_file
+local function acquire_file_lock(path)
+  mkdir_p(dirname(path))
+  local fd = fd_open(path, O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then return nil end
+  if C.flock(fd, LOCK_EX) ~= 0 then C.close(fd); return nil end
+  return fd
+end
+local function release_file_lock(fd) if fd then C.close(fd) end end
+local function num_value(v)
+  if type(v) == "number" then return math.floor(v) end
+  if type(v) == "string" then local n = tonumber(v); return n and math.floor(n) or 0 end
+  if v == true then return 1 end
+  return 0
+end
+local function float_value(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+  return nil
+end
+local function empty_bucket()
+  return obj({ inputTokens = 0, outputTokens = 0, cacheReadInputTokens = 0, cacheCreationInputTokens = 0 })
+end
+local function bucket_add(bucket, model, inp, outp, cr, cw)
+  local b = bucket[model]
+  if not b then b = empty_bucket(); bucket[model] = b end
+  b.inputTokens = b.inputTokens + inp
+  b.outputTokens = b.outputTokens + outp
+  b.cacheReadInputTokens = b.cacheReadInputTokens + cr
+  b.cacheCreationInputTokens = b.cacheCreationInputTokens + cw
+  return b
+end
+local function set_new() local s = {}; return s, function(set, v) set[v] = true end end
+local function sqlite_json_query(db_path, sql)
+  local r = run_cmd({ "sqlite3", "-readonly", "-json", db_path, sql }, { timeout = 10 })
+  if r.code ~= 0 then return nil end
+  local body = trim(r.out)
+  if body == "" then return {} end
+  local v = json_decode(body)
+  if type(v) ~= "table" or is_obj(v) then return nil end
+  return v
+end
+M._sqlite_json_query = sqlite_json_query
+-- HTTP via curl. Returns {status=, body=, headers=} or {transport=true}.
+local function http_request(url, opts)
+  opts = opts or {}
+  local headerf = tmp_path("ms-hdr")
+  local argv = { "curl", "-sS", "-m", tostring(opts.timeout or 10), "-D", headerf,
+    "-w", "\n%{http_code}" }
+  if opts.method and opts.method ~= "GET" then argv[#argv + 1] = "-X"; argv[#argv + 1] = opts.method end
+  if opts.headers then
+    for k, v in pairs(opts.headers) do argv[#argv + 1] = "-H"; argv[#argv + 1] = k .. ": " .. v end
+  end
+  if opts.body ~= nil then argv[#argv + 1] = "--data-binary"; argv[#argv + 1] = "@-"; end
+  argv[#argv + 1] = url
+  local r = run_cmd(argv, { timeout = (opts.timeout or 10) + 5, input = opts.body })
+  local headers = ""
+  local hf = io.open(headerf, "rb"); if hf then headers = hf:read("*a") or ""; hf:close() end
+  os.remove(headerf)
+  if r.code ~= 0 then return { transport = true } end
+  local body, status = r.out:match("^(.*)\n(%d%d%d)%s*$")
+  if not status then return { transport = true } end
+  return { status = tonumber(status), body = body, headers = headers }
+end
+M._http_request = http_request
+-- ================================================================ antigravity
+M.AGENT_ID = "antigravity"
+M.AGENT_NAME = "Antigravity"
+local AUTH_HELP = "Start agy or sign in to restore live usage."
+M.AUTH_HELP = AUTH_HELP
+local LOAD_CODE_ASSIST_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+local PROBE_MIN_INTERVAL_SECONDS = 15
+local LIMITS_SOURCE = "agy-usage-v1"
+M.LIMITS_SOURCE = LIMITS_SOURCE
+local SCAN_REUSE_SECONDS = 20
+local LIMITS_ONLY_REUSE_SECONDS = 900
+local MAX_FILE_BYTES = 128 * 1024 * 1024
+local VOID_TS = "0001-01-01"
 
+local function agy_number(v) return num_value(v) end
+local function local_day_ms(value)
+  local ts = agy_number(value)
+  if ts > 10000000000 then ts = ts / 1000 end
+  local ok, day = pcall(function() return local_day_from_ts(ts) end)
+  if ok and day then return day end
+  return today_str()
+end
+local function local_day_iso(value)
+  if not value or type(value) ~= "string" or value:sub(1, #VOID_TS) == VOID_TS then return nil end
+  local ts = parse_iso_ts(value)
+  if ts == nil then return nil end
+  if value:match("[Zz]$") or value:match("[+%-]%d%d:?%d%d$") then return local_day_from_ts(ts) end
+  local y, mo, d = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+  if y then return string.format("%s-%s-%s", y, mo, d) end
+  return nil
+end
 
-def scan_cache_paths():
-  home = Path.home()
-  history = home / ".gemini" / "antigravity-cli" / "history.jsonl"
-  db = home / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
-  digest = hashlib.sha1((str(home) + "\n" + str(history) + "\n" + str(db)).encode("utf-8")).hexdigest()[:16]
-  root = cache_root()
-  return root / f"antigravity-scan-{digest}.json", root / f"antigravity-scan-{digest}.lock"
+function M.scan_history(prompts_by_day)
+  local path = join(join(home_dir(), ".gemini"), "antigravity-cli/history.jsonl")
+  if not isfile(path) then return end
+  local _, sz = stat_mtime_size(path)
+  if sz and sz > MAX_FILE_BYTES then
+    io.stderr:write("tam-agent-usage-antigravity: history.jsonl exceeds size cap; skipping\n")
+    return
+  end
+  for _, raw in ipairs(read_file_lines(path)) do
+    local entry = json_decode(raw)
+    if type(entry) == "table" and is_obj(entry) and entry.type ~= "slash_command" then
+      local ts = entry.timestamp
+      if type(ts) == "number" then
+        local day = local_day_ms(ts)
+        prompts_by_day[day] = (prompts_by_day[day] or 0) + 1
+      end
+    end
+  end
+end
 
+function M.scan_conversation_summaries(sessions_by_day, all_session_ids)
+  local db = join(join(home_dir(), ".gemini"), "antigravity-cli/conversation_summaries.db")
+  if not isfile(db) then return end
+  local rows = sqlite_json_query(db, "SELECT conversation_id, last_user_input_time, last_modified_time FROM conversation_summaries")
+  if rows == nil then
+    io.stderr:write("tam-agent-usage-antigravity: conversation_summaries.db scan failed (sqlite error)\n")
+    return
+  end
+  for _, row in ipairs(rows) do
+    local conversation_id = row.conversation_id
+    if conversation_id ~= nil and not is_null(conversation_id) then
+      all_session_ids[tostring(conversation_id)] = true
+      local day = local_day_iso(row.last_user_input_time) or local_day_iso(row.last_modified_time)
+      if day ~= nil then
+        sessions_by_day[day] = sessions_by_day[day] or {}
+        sessions_by_day[day][tostring(conversation_id)] = true
+      end
+    end
+  end
+end
 
-def read_fresh_json(path, max_age_seconds):
-  if max_age_seconds <= 0 or not path.exists():
-    return None
-  try:
-    age = time.time() - path.stat().st_mtime
-    if 0 <= age <= max_age_seconds:
-      return json.loads(path.read_text(encoding="utf-8"))
-  except Exception:
-    return None
-  return None
+function M.scan_cache_paths()
+  local home = home_dir()
+  local history = join(join(home, ".gemini"), "antigravity-cli/history.jsonl")
+  local db = join(join(home, ".gemini"), "antigravity-cli/conversation_summaries.db")
+  local digest = sha1_hex(home .. "\n" .. history .. "\n" .. db):sub(1, 16)
+  local root = cache_root()
+  return join(root, "antigravity-scan-" .. digest .. ".json"), join(root, "antigravity-scan-" .. digest .. ".lock")
+end
 
-
-def write_json(path, payload):
-  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-  tmp = Path(tmp_name)
-  try:
-    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    tmp.chmod(0o644)
-    tmp.replace(path)
-  except BaseException:
-    tmp.unlink(missing_ok=True)
-    raise
-
-
-def read_cached_stats(cache_file, max_age_seconds):
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
-    return None
-  if cached.get("scanDate") != datetime.now().strftime("%Y-%m-%d"):
-    return None
-  stats = cached.get("stats")
-  if not isinstance(stats, dict):
-    return None
-  for key in ("todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage"):
-    if key not in stats:
-      return None
+local function read_cached_stats(cache_file, max_age)
+  local cached = read_fresh_json(cache_file, max_age, false)
+  if type(cached) ~= "table" or is_null(cached) or cached.schemaVersion ~= 1 then return nil end
+  if cached.scanDate ~= today_str() then return nil end
+  local stats = cached.stats
+  if type(stats) ~= "table" or is_null(stats) then return nil end
+  for _, k in ipairs({ "todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage" }) do
+    if stats[k] == nil then return nil end
+  end
   return stats
+end
 
+function M.local_stats()
+  local prompts_by_day = {}
+  M.scan_history(prompts_by_day)
+  local sessions_by_day, all_session_ids = {}, {}
+  M.scan_conversation_summaries(sessions_by_day, all_session_ids)
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local active_set = {}
+  for d in pairs(prompts_by_day) do active_set[d] = true end
+  for d in pairs(sessions_by_day) do active_set[d] = true end
+  local active_dates = {}
+  for d in pairs(active_set) do active_dates[#active_dates + 1] = d end
+  table.sort(active_dates)
+  local total_prompts = 0
+  for _, n in pairs(prompts_by_day) do total_prompts = total_prompts + n end
+  local total_sessions = 0; for _ in pairs(all_session_ids) do total_sessions = total_sessions + 1 end
+  local function count(set) local n = 0; if set then for _ in pairs(set) do n = n + 1 end end; return n end
+  local recent_days = {}
+  for _, day in ipairs(recent_dates) do
+    recent_days[#recent_days + 1] = obj({ date = day, messageCount = prompts_by_day[day] or 0 })
+  end
+  return obj({
+    todayPrompts = prompts_by_day[today] or 0, todaySessions = count(sessions_by_day[today]),
+    todayTotalTokens = 0, todayTokensByModel = obj({}), recentDays = recent_days,
+    totalPrompts = total_prompts, totalSessions = total_sessions,
+    activeDays = #active_dates, activeDates = active_dates, modelUsage = obj({}) })
+end
 
-def write_cached_stats(cache_file, stats):
-  try:
-    write_json(cache_file, {"schemaVersion": 1, "scanDate": datetime.now().strftime("%Y-%m-%d"), "stats": stats})
-  except Exception as exc:
-    print(f"tam-agent-usage-antigravity: could not write usage cache ({exc})", file=sys.stderr)
-
-
-def local_stats():
-  prompts_by_day = {}
-  scan_history(prompts_by_day)
-  sessions_by_day = {}
-  all_session_ids = set()
-  scan_conversation_summaries(sessions_by_day, all_session_ids)
-
-  now = datetime.now()
-  today = now.strftime("%Y-%m-%d")
-  recent_dates = [(now - _dt.timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
-  active_dates = set(prompts_by_day.keys()) | set(sessions_by_day.keys())
-  return {
-    "todayPrompts": prompts_by_day.get(today, 0),
-    "todaySessions": len(sessions_by_day.get(today, set())),
-    "todayTotalTokens": 0,
-    "todayTokensByModel": {},
-    "recentDays": [{"date": day, "messageCount": prompts_by_day.get(day, 0)} for day in recent_dates],
-    "totalPrompts": sum(prompts_by_day.values()),
-    "totalSessions": len(all_session_ids),
-    "activeDays": len(active_dates),
-    "activeDates": sorted(active_dates),
-    "modelUsage": {},
-  }
-
-
-def cached_local_stats(max_age):
-  try:
-    return _cached_local_stats(max_age)
-  except Exception as exc:
-    print(f"tam-agent-usage-antigravity: cache unavailable ({exc}); scanning directly", file=sys.stderr)
-    return local_stats()
-
-
-def _cached_local_stats(max_age):
-  cache_file, lock_file = scan_cache_paths()
-
-  cached = read_cached_stats(cache_file, max_age)
-  if cached is not None:
-    return cached
-
-  with lock_file.open("w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
+function M.cached_local_stats(max_age)
+  local ok, res = pcall(function()
+    local cache_file, lock_file = M.scan_cache_paths()
+    local cached = read_cached_stats(cache_file, max_age)
+    if cached then return cached end
+    local fd = acquire_file_lock(lock_file)
+    if not fd then error("cannot lock cache") end
     cached = read_cached_stats(cache_file, max_age)
-    if cached is not None:
-      return cached
-    stats = local_stats()
-    write_cached_stats(cache_file, stats)
+    if cached then release_file_lock(fd); return cached end
+    local stats = M.local_stats()
+    local wok, werr = pcall(write_json_file, cache_file,
+      obj({ schemaVersion = 1, scanDate = today_str(), stats = stats }))
+    if not wok then
+      io.stderr:write(string.format("tam-agent-usage-antigravity: could not write usage cache (%s)\n", tostring(werr)))
+    end
+    release_file_lock(fd)
     return stats
+  end)
+  if ok then return res end
+  io.stderr:write(string.format("tam-agent-usage-antigravity: cache unavailable (%s); scanning directly\n", tostring(res)))
+  return M.local_stats()
+end
 
-
-# ---------------------------------------------------------------- live usage
-#
-# Antigravity plan limits come from agy; only tier metadata uses the keyring.
-
-def runtime_env():
-  home = str(Path.home())
-  path_parts = [
-    os.environ.get("PATH", ""),
-    f"{home}/.local/bin",
-    f"{home}/.npm-global/bin",
-    f"{home}/.local/share/mise/shims",
-  ]
-  env = os.environ.copy()
-  env["PATH"] = os.pathsep.join(part for part in path_parts if part)
-  return env
-
-
-ENV = runtime_env()
-
-
-def keyring_auth():
-  """Read Antigravity's stored OAuth token from the system keyring.
-
-  Returns (access_token, expires_at_ts).
-  """
-  try:
-    proc = subprocess.run(
-      ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"],
-      capture_output=True, text=True, timeout=3, env=ENV
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-      return "", 0
-    data = json.loads(proc.stdout.strip())
-    token_info = data.get("token", {})
-    access_token = str(token_info.get("access_token") or "")
-    expiry_str = str(token_info.get("expiry") or "")
-    expiry_ts = 0
-    if expiry_str:
-      try:
-        dt = datetime.fromisoformat(expiry_str)
-        if dt.tzinfo is not None:
-          expiry_ts = dt.timestamp()
-      except Exception:
-        pass
+-- ---------------------------------------------------------------- live usage
+function M.keyring_auth()
+  local ok, token, expiry = pcall(function()
+    local tool = which_cmd("secret-tool", runtime_path())
+    if not tool then return "", 0 end
+    local r = run_cmd({ tool, "lookup", "service", "gemini", "username", "antigravity" },
+      { timeout = 3, env_override = { PATH = runtime_path() } })
+    if r.code ~= 0 or trim(r.out or "") == "" then return "", 0 end
+    local data = json_decode(trim(r.out))
+    if type(data) ~= "table" or is_null(data) then return "", 0 end
+    local token_info = (type(data.token) == "table" and not is_null(data.token)) and data.token or obj({})
+    local access_token = tostring(token_info.access_token or "")
+    local expiry_str = tostring(token_info.expiry or "")
+    local expiry_ts = 0
+    if expiry_str ~= "" then
+      local ts = parse_iso_ts(expiry_str)
+      if ts ~= nil and (expiry_str:match("[Zz]$") or expiry_str:match("[+%-]%d%d:?%d%d$")) then expiry_ts = ts end
+    end
     return access_token, expiry_ts
-  except Exception:
-    return "", 0
+  end)
+  if not ok then return "", 0 end
+  return token, expiry
+end
 
+function M.format_bucket_entry(gname, b)
+  local window = tostring(b.window or "")
+  local rem_raw = b.remainingFraction
+  if rem_raw == nil then rem_raw = b.remaining_fraction end
+  local rem = float_value(rem_raw)
+  if rem == nil or rem ~= rem or rem == math.huge or rem == -math.huge or rem < 0 or rem > 1 then
+    error("Invalid remaining quota fraction")
+  end
+  local used = math.floor(math.max(0.0, math.min(1.0, 1.0 - rem)) * 10000 + 0.5) / 10000
+  local reset = tostring(b.resetTime or b.reset_time or "")
+  local bname = tostring(b.displayName or b.name or "")
+  local prefix
+  local gl = gname:lower()
+  if gl == "gemini" or gl == "gemini models" then prefix = "Gemini"
+  elseif gl:find("claude", 1, true) or gl:find("gpt", 1, true) then prefix = "Claude & GPT"
+  else prefix = gname end
+  local wlabel
+  local bl = bname:lower()
+  if window == "5h" then wlabel = "5-hour"
+  elseif window == "weekly" then wlabel = "Weekly"
+  elseif bl:find("week", 1, true) then wlabel = "Weekly"
+  elseif bl:find("five hour", 1, true) or bname:find("5", 1, true) then wlabel = "5-hour"
+  else wlabel = bname end
+  local title = prefix .. " " .. wlabel
+  local label = string.format("%s (%s)", prefix, wlabel)
+  return obj({ label = label, title = title, percent = used, resetsAt = reset })
+end
 
-def format_bucket_entry(gname, b):
-  window = str(b.get("window") or "")
-  rem = float(b.get("remainingFraction", b.get("remaining_fraction")))
-  if not math.isfinite(rem) or not 0 <= rem <= 1:
-    raise ValueError("Invalid remaining quota fraction")
-  used = round(max(0.0, min(1.0, 1.0 - rem)), 4)
-  reset = str(b.get("resetTime", b.get("reset_time", "")) or "")
-  bname = str(b.get("displayName", b.get("name", "")) or "")
-
-  if gname.lower() in ("gemini", "gemini models"):
-    prefix = "Gemini"
-  elif "claude" in gname.lower() or "gpt" in gname.lower():
-    prefix = "Claude & GPT"
-  else:
-    prefix = gname
-
-  if window == "5h":
-    wlabel = "5-hour"
-  elif window == "weekly":
-    wlabel = "Weekly"
-  elif "week" in bname.lower():
-    wlabel = "Weekly"
-  elif "five hour" in bname.lower() or "5" in bname:
-    wlabel = "5-hour"
-  else:
-    wlabel = bname
-
-  title = f"{prefix} {wlabel}"
-  label = f"{prefix} ({wlabel})"
-  return {
-    "label": label,
-    "title": title,
-    "percent": used,
-    "resetsAt": reset,
-  }
-
-
-def probe_tier_http(access_token):
-  """Read subscription metadata; this endpoint is not a quota source."""
-  headers = {
-    "Authorization": f"Bearer {access_token}",
-    "Content-Type": "application/json",
-    "User-Agent": "Antigravity",
-  }
-
-  tier_label = ""
-  tier_req = urllib.request.Request(
-    LOAD_CODE_ASSIST_ENDPOINT,
-    data=json.dumps({"metadata": {"ideType": "ANTIGRAVITY"}}).encode("utf-8"),
-    headers=headers
-  )
-  try:
-    with urllib.request.urlopen(tier_req, timeout=5) as resp:
-      tier_data = json.loads(resp.read().decode("utf-8"))
-      paid = tier_data.get("paidTier")
-      if isinstance(paid, dict):
-        tier_label = str(paid.get("name") or "")
-      if not tier_label:
-        curr = tier_data.get("currentTier")
-        if isinstance(curr, dict):
-          tier_label = str(curr.get("name") or "")
-  except Exception:
-    pass
-
+function M.probe_tier_http(access_token)
+  local headers = { Authorization = "Bearer " .. access_token,
+    ["Content-Type"] = "application/json", ["User-Agent"] = "Antigravity" }
+  local body = json_encode(obj({ metadata = obj({ ideType = "ANTIGRAVITY" }) }))
+  local r = http_request(LOAD_CODE_ASSIST_ENDPOINT, { method = "POST", body = body, headers = headers, timeout = 5 })
+  if r.transport or r.status ~= 200 then return "" end
+  local tier_data = json_decode(r.body or "")
+  if type(tier_data) ~= "table" or is_null(tier_data) then return "" end
+  local tier_label = ""
+  local paid = tier_data.paidTier
+  if type(paid) == "table" and not is_null(paid) then tier_label = tostring(paid.name or "") end
+  if tier_label == "" then
+    local curr = tier_data.currentTier
+    if type(curr) == "table" and not is_null(curr) then tier_label = tostring(curr.name or "") end
+  end
   return tier_label
+end
 
+function M.probe_limits_cli()
+  local agy_bin = which_cmd("agy", runtime_path())
+  if not agy_bin then return obj({ ok = false, helpText = "agy CLI not found in PATH." }) end
+  local function fail()
+    return obj({ ok = false, helpText = "agy CLI did not return a valid quota report. Try /usage in agy." })
+  end
+  local r = run_cmd({ agy_bin, "--output-format", "json", "-p", "/usage" },
+    { timeout = 12, env_override = { PATH = runtime_path() } })
+  if r.code ~= 0 or trim(r.out or "") == "" then
+    if r.code == 124 or r.code == 137 then return fail() end
+    return obj({ ok = false, helpText = "agy CLI failed to return usage." })
+  end
+  local data = json_decode(trim(r.out))
+  if type(data) ~= "table" or is_null(data) then return fail() end
+  local command = data.command
+  if type(command) ~= "table" or is_null(command) or command.name ~= "usage" then return fail() end
+  local cdata = (type(command.data) == "table" and not is_null(command.data)) and command.data or obj({})
+  local groups = cdata.groups
+  if type(groups) ~= "table" or is_obj(groups) or #groups == 0 then return fail() end
+  local limits = {}
+  for _, group in ipairs(groups) do
+    if type(group) ~= "table" or is_null(group) then return fail() end
+    local gname = tostring(group.name or "")
+    local buckets = group.buckets
+    if gname == "" or type(buckets) ~= "table" or is_obj(buckets) or #buckets == 0 then return fail() end
+    for _, b in ipairs(buckets) do
+      local ok, entry = pcall(M.format_bucket_entry, gname, b)
+      if not ok then return fail() end
+      limits[#limits + 1] = entry
+    end
+  end
+  return obj({ ok = true, limits = limits })
+end
 
-def probe_limits_cli():
-  """Use agy's complete report, including separately metered model groups."""
-  agy_bin = shutil.which("agy", path=ENV.get("PATH"))
-  if not agy_bin:
-    return {"ok": False, "helpText": "agy CLI not found in PATH."}
-  try:
-    proc = subprocess.run(
-      [agy_bin, "--output-format", "json", "-p", "/usage"],
-      capture_output=True, text=True, timeout=12, env=ENV
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-      return {"ok": False, "helpText": "agy CLI failed to return usage."}
-    data = json.loads(proc.stdout.strip())
-    command = data.get("command", {})
-    if command.get("name") != "usage":
-      raise ValueError("Expected the usage command response")
-    groups = command.get("data", {}).get("groups", [])
-    if not isinstance(groups, list) or not groups:
-      raise ValueError("No quota groups returned")
-    limits = []
-    for group in groups:
-      gname = str(group.get("name") or "")
-      buckets = group.get("buckets")
-      if not gname or not isinstance(buckets, list) or not buckets:
-        raise ValueError("Invalid quota group")
-      for b in buckets:
-        limits.append(format_bucket_entry(gname, b))
-    return {"ok": True, "limits": limits}
-  except Exception:
-    return {"ok": False, "helpText": "agy CLI did not return a valid quota report. Try /usage in agy."}
+local function limit_window_open(entry, now_ts)
+  local raw = tostring(entry.resetsAt or "")
+  if raw == "" then return true end
+  local ts = parse_iso_ts(raw)
+  if ts == nil then return true end
+  return ts > now_ts
+end
+local function usable_cached_limits(cached)
+  local entries = cached and cached.limits
+  if type(entries) ~= "table" or is_obj(entries) then return {} end
+  local now = os.time()
+  local out = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and is_obj(entry) and limit_window_open(entry, now) then
+      out[#out + 1] = entry
+    end
+  end
+  return out
+end
 
-
-def limit_window_open(entry, now):
-  raw = str(entry.get("resetsAt") or "")
-  if raw == "":
-    return True
-  try:
-    resets_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-  except Exception:
-    return True
-  if resets_at.tzinfo is None:
-    resets_at = resets_at.replace(tzinfo=timezone.utc)
-  return resets_at > now
-
-
-def usable_cached_limits(cached):
-  entries = cached.get("limits")
-  if not isinstance(entries, list):
-    return []
-  now = datetime.now(timezone.utc)
-  return [entry for entry in entries if isinstance(entry, dict) and limit_window_open(entry, now)]
-
-
-def collect_limits(force):
-  result = {"limits": [], "tierLabel": "", "usageStatusText": "", "authHelpText": AUTH_HELP,
-            "limitsStale": False, "limitsUpdatedAt": ""}
-  probe_cache = cache_root() / "antigravity-limits.json"
-  cached = read_fresh_json(probe_cache, float("inf")) or {}
-  fallback = usable_cached_limits(cached)
-  tier_fallback = str(cached.get("tierLabel") or "")
-
-  fetched_at = number(cached.get("fetchedAtMs")) / 1000
-  if (fallback and cached.get("source") == LIMITS_SOURCE and not force
-      and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS):
-    result["limits"] = fallback
-    result["tierLabel"] = tier_fallback
-    result["limitsUpdatedAt"] = datetime.fromtimestamp(fetched_at, timezone.utc).isoformat()
+function M.collect_limits(force)
+  local result = obj({ limits = {}, tierLabel = "", usageStatusText = "", authHelpText = AUTH_HELP,
+    limitsStale = false, limitsUpdatedAt = "" })
+  local probe_cache = join(cache_root(), "antigravity-limits.json")
+  local cached = read_fresh_json(probe_cache, math.huge, true) or obj({})
+  if type(cached) ~= "table" or is_null(cached) then cached = obj({}) end
+  local fallback = usable_cached_limits(cached)
+  local tier_fallback = tostring(cached.tierLabel or "")
+  local fetched_at = agy_number(cached.fetchedAtMs) / 1000
+  if #fallback > 0 and cached.source == LIMITS_SOURCE and not force
+    and os.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS then
+    result.limits = fallback; result.tierLabel = tier_fallback
+    result.limitsUpdatedAt = iso_utc_from_ts(fetched_at)
     return result
-
-  cli_probe = probe_limits_cli()
-  if cli_probe.get("ok"):
-    # Read after /usage so any credential refresh has already completed.
-    access_token, _ = keyring_auth()
-    tier = probe_tier_http(access_token) if access_token else ""
-    result["limits"] = cli_probe["limits"]
-    result["tierLabel"] = tier or tier_fallback
-    fetched_at_ms = round(time.time() * 1000)
-    result["limitsUpdatedAt"] = datetime.fromtimestamp(fetched_at_ms / 1000, timezone.utc).isoformat()
-    write_json(probe_cache, {
-      "source": LIMITS_SOURCE,
-      "fetchedAtMs": fetched_at_ms,
-      "limits": result["limits"],
-      "tierLabel": result["tierLabel"]
-    })
+  end
+  local cli_probe = M.probe_limits_cli()
+  if cli_probe.ok then
+    local access_token = M.keyring_auth()
+    local tier = ""
+    if access_token ~= "" then tier = M.probe_tier_http(access_token) end
+    result.limits = cli_probe.limits
+    result.tierLabel = tier ~= "" and tier or tier_fallback
+    local fetched_at_ms = math.floor(os.time() * 1000)
+    result.limitsUpdatedAt = iso_utc_from_ts(fetched_at_ms / 1000)
+    write_json_file(probe_cache, obj({ source = LIMITS_SOURCE, fetchedAtMs = fetched_at_ms,
+      limits = result.limits, tierLabel = result.tierLabel }))
     return result
-
-  # Fallback to cached limits if still open
-  if fallback:
-    result["limits"] = fallback
-    result["tierLabel"] = tier_fallback
-    result["limitsStale"] = True
-    result["limitsUpdatedAt"] = datetime.fromtimestamp(fetched_at, timezone.utc).isoformat()
-    result["usageStatusText"] = "Antigravity limits last known; refresh failed"
-  else:
-    result["usageStatusText"] = "Antigravity limits unavailable"
-    result["authHelpText"] = cli_probe.get("helpText") or AUTH_HELP
-
+  end
+  if #fallback > 0 then
+    result.limits = fallback; result.tierLabel = tier_fallback; result.limitsStale = true
+    result.limitsUpdatedAt = iso_utc_from_ts(fetched_at)
+    result.usageStatusText = "Antigravity limits last known; refresh failed"
+  else
+    result.usageStatusText = "Antigravity limits unavailable"
+    result.authHelpText = tostring(cli_probe.helpText or AUTH_HELP)
+  end
   return result
+end
+
+function M.main(argv)
+  local force, limits_only = false, false
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "--force" then force = true
+    elseif a == "--limits-only" then limits_only = true
+    elseif a == "-h" or a == "--help" then
+      print("usage: tam-agent-usage-antigravity [-h] [--force] [--limits-only]"); return 0
+    else
+      io.stderr:write("usage: tam-agent-usage-antigravity [-h] [--force] [--limits-only]\n")
+      io.stderr:write("tam-agent-usage-antigravity: error: unrecognized arguments: " .. tostring(a) .. "\n")
+      os.exit(2)
+    end
+    i = i + 1
+  end
+  local max_age = force and 0 or (limits_only and LIMITS_ONLY_REUSE_SECONDS or SCAN_REUSE_SECONDS)
+  local stats = M.cached_local_stats(max_age)
+  local limits_info = M.collect_limits(force)
+  local record = obj({
+    schemaVersion = 1, id = M.AGENT_ID, name = M.AGENT_NAME, updatedAt = iso_now_utc(),
+    ready = true, hasLocalStats = true, tierLabel = limits_info.tierLabel,
+    usageStatusText = limits_info.usageStatusText, authHelpText = limits_info.authHelpText,
+    limits = limits_info.limits, limitsStale = limits_info.limitsStale,
+    limitsUpdatedAt = limits_info.limitsUpdatedAt, tokensAvailable = false,
+    hasPromptStats = true, scope = "device" })
+  for k, v in pairs(stats) do record[k] = v end
+  print(json_encode(record))
+  return 0
+end
+
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "tam-agent-usage-antigravity"
+end
+if is_main() then os.exit(M.main(arg) or 0) end
+return M
 
 
-def main():
-  parser = argparse.ArgumentParser()
-  parser.add_argument("--force", action="store_true")
-  parser.add_argument("--limits-only", action="store_true")
-  args = parser.parse_args()
-
-  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
-  stats = cached_local_stats(max_age)
-  limits_info = collect_limits(args.force)
-
-  record = {
-    "schemaVersion": 1,
-    "id": AGENT_ID,
-    "name": AGENT_NAME,
-    "updatedAt": datetime.now(timezone.utc).isoformat(),
-    "ready": True,
-    "hasLocalStats": True,
-    "tierLabel": limits_info["tierLabel"],
-    "usageStatusText": limits_info["usageStatusText"],
-    "authHelpText": limits_info["authHelpText"],
-    "limits": limits_info["limits"],
-    "limitsStale": limits_info["limitsStale"],
-    "limitsUpdatedAt": limits_info["limitsUpdatedAt"],
-    # Antigravity exposes no token ledger; the prompt-mode panel uses this to
-    # show prompt charts where Claude/Codex show token charts.
-    "tokensAvailable": False,
-    "hasPromptStats": True,
-    "scope": "device",
-  }
-  record.update(stats)
-  print(json.dumps(record, separators=(",", ":")))
-
-
-if __name__ == "__main__":
-  main()

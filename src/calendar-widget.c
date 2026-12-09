@@ -347,7 +347,7 @@ static void manage_done(tam_exec_result_t *result, void *data)
 static bool start_manage(struct agenda *agenda, GPtrArray *tail, const char *title,
 	const char *text)
 {
-	g_autofree char *script = clock_plugin_helper("manage-event.py");
+	g_autofree char *script = clock_plugin_helper("manage-event.lua");
 	const char *problem = clock_offline() ? "Event editing is off while offline." :
 		manage ? "Another calendar update is in progress." :
 		!script ? "The calendar helper is not installed." :
@@ -359,7 +359,7 @@ static bool start_manage(struct agenda *agenda, GPtrArray *tail, const char *tit
 		return false;
 	}
 	GPtrArray *argv = g_ptr_array_new();
-	g_ptr_array_add(argv, "/usr/bin/python3");
+	g_ptr_array_add(argv, "/usr/bin/luajit");
 	g_ptr_array_add(argv, script);
 	for (size_t i = 0; i < tail->len && g_ptr_array_index(tail, i); i++)
 		g_ptr_array_add(argv, g_ptr_array_index(tail, i));
@@ -851,7 +851,7 @@ static void submit_event(atom_widget *widget, void *data)
 	struct agenda *agenda = data;
 	g_autofree char *day = g_date_time_format(agenda->day, "%F");
 	const char *title = agenda->title ? atom_entry_text_get(agenda->title) : NULL;
-	g_autoptr(GPtrArray) argv = clock_add_args("manage-event.py", day, title, agenda->all_day,
+	g_autoptr(GPtrArray) argv = clock_add_args("manage-event.lua", day, title, agenda->all_day,
 		agenda->start ? atom_entry_text_get(agenda->start) : NULL,
 		agenda->end ? atom_entry_text_get(agenda->end) : NULL,
 		agenda->location ? atom_entry_text_get(agenda->location) : NULL);
@@ -1352,7 +1352,7 @@ static atom_widget *calendar_grid(atom_widget *parent, struct agenda *agenda, do
 	return canvas;
 }
 
-/* manage-event.py deletes from local.ics only, so other files keep their events. */
+/* manage-event.lua deletes from local.ics only, so other files keep their events. */
 static bool from_local_ics(dock_json *event)
 {
 	const char *path = string(event, "localPath", "");

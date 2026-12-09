@@ -1,23 +1,17 @@
 --- Registry, settings, and clock-adapter checks for the shell proof.
 local H = require("harness")
-local P = require("pydriver")
 
 local ROOT = H.ROOT
 local DESKTOP = ROOT .. "/src/desktop"
 local SHELL_HOST = DESKTOP .. "/shell/host"
 package.path = SHELL_HOST .. "/?.lua;" .. package.path
 local dock_start = require("dock_start")
+local registry = require("registry")
+local settings_store = require("settings_store")
 
 local T = H.suite("test_host")
 
-local PRE = ([==[
-import importlib.util, json, os, sys
-from pathlib import Path
-sys.path.insert(0, "HOSTDIR")
-import registry
-import settings_store
-from unittest.mock import patch
-]==]):gsub("HOSTDIR", SHELL_HOST)
+local LUAJIT = os.getenv("LUAJIT") or "luajit"
 
 local function manifest(root, plugin_id, entry)
   plugin_id = plugin_id or "fred.clock"
@@ -29,10 +23,10 @@ local function manifest(root, plugin_id, entry)
   }))
 end
 
-local function ev(script, opts)
-  -- NB: gsub chains return (string, count); only a table opts is honored.
-  if type(opts) ~= "table" then opts = { cwd = ROOT } end
-  return P.eval(PRE .. script, opts)
+local function resolved(path)
+  local r = H.run({ "realpath", "--", path })
+  H.eq(r.code, 0, r.err)
+  return (r.out:gsub("\n$", ""))
 end
 
 T("bundle version wins over legacy version file", function()
@@ -50,27 +44,18 @@ end)
 T("accepts a contained entry", function()
   local tmp = H.tmpdir("host-reg")
   manifest(tmp)
-  local out = ev(([==[
-record = registry.validate_directory(Path("ROOTDIR"))
-emit({"id": record["id"], "entry": record["entry"]})
-]==]):gsub("ROOTDIR", tmp))
-  H.eq(out.id, "fred.clock")
-  H.ok(out.entry:sub(-13) == "BarWidget.qml", out.entry)
+  local record = registry.validate_directory(tmp)
+  H.eq(record.id, "fred.clock")
+  H.ok(record.entry:sub(-13) == "BarWidget.qml", record.entry)
 end)
 
 T("rejects duplicate ids", function()
   local tmp = H.tmpdir("host-reg")
   manifest(tmp)
-  local out = ev(([==[
-seen = set()
-registry.validate_directory(Path("ROOTDIR"), seen)
-try:
-    registry.validate_directory(Path("ROOTDIR"), seen)
-    emit({"raised": None})
-except registry.RegistryError as error:
-    emit({"raised": "RegistryError", "message": str(error)})
-]==]):gsub("ROOTDIR", tmp))
-  H.eq(out.raised, "RegistryError")
+  local seen = {}
+  registry.validate_directory(tmp, seen)
+  H.raises_like(function() registry.validate_directory(tmp, seen) end,
+    "duplicate plugin id: fred.clock")
 end)
 
 T("accepts two plugins and rejects a repeated id", function()
@@ -81,81 +66,61 @@ T("accepts two plugins and rejects a repeated id", function()
   manifest(tmp .. "/second", "tamlinux.fixture")
   H.mkdirp(tmp .. "/again")
   manifest(tmp .. "/again", "fred.clock")
-  local out = ev(([==[
-records = registry.validate_directories([Path("R/first"), Path("R/second")])
-try:
-    registry.validate_directories([Path("R/first"), Path("R/again")])
-    emit({"ids": [r["id"] for r in records], "raised": None})
-except registry.RegistryError as error:
-    emit({"ids": [r["id"] for r in records], "raised": "RegistryError"})
-]==]):gsub("R/", tmp .. "/"))
-  H.eq(out.ids, { "fred.clock", "tamlinux.fixture" })
-  H.eq(out.raised, "RegistryError")
+  local records = registry.validate_directories({ tmp .. "/first", tmp .. "/second" })
+  local ids = {}
+  for _, r in ipairs(records) do ids[#ids + 1] = r.id end
+  H.eq(ids, { "fred.clock", "tamlinux.fixture" })
+  H.raises_like(function()
+    registry.validate_directories({ tmp .. "/first", tmp .. "/again" })
+  end, "duplicate plugin id: fred.clock")
 end)
 
 T("rejects malformed manifest", function()
   local tmp = H.tmpdir("host-reg")
   H.write(tmp .. "/manifest.json", "{")
-  local out = ev(([==[
-try:
-    registry.validate_directory(Path("ROOTDIR"))
-    emit({"raised": None})
-except registry.RegistryError:
-    emit({"raised": "RegistryError"})
-]==]):gsub("ROOTDIR", tmp))
-  H.eq(out.raised, "RegistryError")
+  H.raises_like(function() registry.validate_directory(tmp) end,
+    "malformed manifest: manifest.json")
 end)
 
 T("rejects missing entry", function()
   local tmp = H.tmpdir("host-reg")
   manifest(tmp, "fred.clock", "Missing.qml")
   os.remove(tmp .. "/BarWidget.qml")
-  local out = ev(([==[
-try:
-    registry.validate_directory(Path("ROOTDIR"))
-    emit({"raised": None})
-except registry.RegistryError:
-    emit({"raised": "RegistryError"})
-]==]):gsub("ROOTDIR", tmp))
-  H.eq(out.raised, "RegistryError")
+  H.raises_like(function() registry.validate_directory(tmp) end,
+    "entry point does not exist: Missing.qml")
 end)
 
 T("rejects parent escape and symlink", function()
-  local cases = { "escape", "linked", "jump" }
-  for _, kind in ipairs(cases) do
-    local tmp = H.tmpdir("host-reg")
-    local outs = ev(([==[
-import os
-root = Path("ROOTDIR")
-if "KIND" == "escape":
-    (root / "manifest.json").write_text(json.dumps({"schemaVersion": 1, "id": "fred.clock",
-        "kinds": ["bar-widget"], "entryPoints": {"barWidget": "../outside.qml"}}))
-elif "KIND" == "linked":
-    (root / "BarWidget.qml").write_text("import QtQuick\nItem {}\n")
-    (root / "manifest.json").write_text(json.dumps({"schemaVersion": 1, "id": "fred.clock",
-        "kinds": ["bar-widget"], "entryPoints": {"barWidget": "linked.qml"}}))
-    (root / "real.qml").write_text("Item {}\n")
-    (root / "linked.qml").symlink_to(root / "real.qml")
-else:
-    (root / "manifest.json").write_text(json.dumps({"schemaVersion": 1, "id": "fred.clock",
-        "kinds": ["bar-widget"], "entryPoints": {"barWidget": "sub/jump"}}))
-    (root / "secret").write_text("x")
-    (root / "sub").mkdir()
-    (root / "sub/jump").symlink_to(root / "secret")
-    (root / "BarWidget.qml").write_text("import QtQuick\nItem {}\n")
-try:
-    registry.validate_directory(root)
-    emit({"raised": None})
-except registry.RegistryError:
-    emit({"raised": "RegistryError"})
-]==]):gsub("ROOTDIR", tmp):gsub("KIND", kind))
-    H.eq(outs.raised, "RegistryError", kind)
+  local function write_manifest(root, entry)
+    H.write(root .. "/manifest.json", H.json_encode({
+      schemaVersion = 1, id = "fred.clock", kinds = { "bar-widget" },
+      entryPoints = { barWidget = entry },
+    }))
   end
+  -- escape
+  local tmp = H.tmpdir("host-reg")
+  write_manifest(tmp, "../outside.qml")
+  H.raises_like(function() registry.validate_directory(tmp) end, "entry point escapes")
+  -- linked entry file
+  tmp = H.tmpdir("host-reg")
+  H.write(tmp .. "/BarWidget.qml", "import QtQuick\nItem {}\n")
+  H.write(tmp .. "/real.qml", "Item {}\n")
+  H.symlink(tmp .. "/real.qml", tmp .. "/linked.qml")
+  write_manifest(tmp, "linked.qml")
+  H.raises_like(function() registry.validate_directory(tmp) end, "contains a symlink")
+  -- jump through a linked subdirectory component
+  tmp = H.tmpdir("host-reg")
+  H.write(tmp .. "/secret", "x")
+  H.mkdirp(tmp .. "/sub")
+  H.symlink(tmp .. "/secret", tmp .. "/sub/jump")
+  H.write(tmp .. "/BarWidget.qml", "import QtQuick\nItem {}\n")
+  write_manifest(tmp, "sub/jump")
+  H.raises_like(function() registry.validate_directory(tmp) end, "contains a symlink")
 end)
 
-local REGISTRY_CLI = { "python3", "-I", SHELL_HOST .. "/registry.py" }
+local REGISTRY_CLI = { LUAJIT, SHELL_HOST .. "/registry.lua" }
 
-local function run_registry(args, extra_env)
+local function run_registry(args)
   local argv = {}
   for _, a in ipairs(REGISTRY_CLI) do argv[#argv + 1] = a end
   for _, a in ipairs(args or {}) do argv[#argv + 1] = a end
@@ -205,12 +170,9 @@ T("entries follow a linked plugin directory", function()
   manifest(tmp .. "/store-fred.clock", "fred.clock")
   H.mkdirp(tmp .. "/plugins")
   H.symlink(tmp .. "/store-fred.clock", tmp .. "/plugins/fred.clock")
-  local out = ev(([==[
-entries, problems = registry.plugin_entries(Path("PDIR"))
-emit({"problems": problems, "entries": entries})
-]==]):gsub("PDIR", tmp .. "/plugins"))
-  H.eq(out.problems, {})
-  H.eq(out.entries, { ["fred.clock"] = tmp .. "/store-fred.clock/BarWidget.qml" })
+  local entries, problems = registry.plugin_entries(tmp .. "/plugins")
+  H.eq(problems, {})
+  H.eq(entries, { ["fred.clock"] = resolved(tmp .. "/store-fred.clock") .. "/BarWidget.qml" })
 end)
 
 T("usage and missing directory", function()
@@ -231,28 +193,26 @@ T("settings round trip and rejection", function()
   local dir = tmp .. "/settings"
   H.mkdirp(dir)
   H.chmod("700", dir)
-  local out = ev(([==[
-import stat as _stat
-path = settings_store.write_settings(Path("SETDIR"), {
-    "version": 1,
-    "entries": {"fred.clock": {"id": "fred.clock", "format": "HH:mm", "badgeMinutes": 60}},
-}, {"fred.clock"})
-mode = oct(_stat.S_IMODE(Path(path).stat().st_mode))
-loaded = settings_store.read_settings(path, {"fred.clock"})
-errors = []
-for doc in ({"version": 1, "entries": {"other": {"id": "other"}}},
-            {"version": 1, "entries": {"fred.clock": {"id": "fred.clock", "format": {"bad": True}}}}):
-    try:
-        settings_store.write_settings(Path("SETDIR"), doc, {"fred.clock"}) if "other" in doc["entries"] else settings_store.validate_document(doc, {"fred.clock"})
-        errors.append(None)
-    except settings_store.SettingsError:
-        errors.append("SettingsError")
-emit({"path": str(path), "mode": mode,
-      "format": loaded["entries"]["fred.clock"]["format"], "errors": errors})
-]==]):gsub("SETDIR", dir))
-  H.eq(out.mode, "0o600")
-  H.eq(out.format, "HH:mm")
-  H.eq(out.errors, { "SettingsError", "SettingsError" })
+  local allowed = { ["fred.clock"] = true }
+  local path = settings_store.write_settings(dir, {
+    version = 1,
+    entries = { ["fred.clock"] = { id = "fred.clock", format = "HH:mm", badgeMinutes = 60 } },
+  }, allowed)
+  H.eq(path, dir .. "/settings.json")
+  H.eq(H.stat_mode(path), "600")
+  local loaded = settings_store.read_settings(path, allowed)
+  H.eq(loaded.entries["fred.clock"].format, "HH:mm")
+  H.raises_like(function()
+    settings_store.write_settings(dir, {
+      version = 1, entries = { other = { id = "other" } },
+    }, allowed)
+  end, "SettingsError: unknown plugin id: other")
+  H.raises_like(function()
+    settings_store.validate_document({
+      version = 1,
+      entries = { ["fred.clock"] = { id = "fred.clock", format = { bad = true } } },
+    }, allowed)
+  end, "SettingsError: unsupported setting type for format")
 end)
 
 T("settings allows each registered id", function()
@@ -260,27 +220,22 @@ T("settings allows each registered id", function()
   local dir = tmp .. "/settings"
   H.mkdirp(dir)
   H.chmod("700", dir)
-  local out = ev(([==[
-allowed = {"fred.clock", "tamlinux.fixture"}
-path = settings_store.write_settings(Path("SETDIR"), {
-    "version": 1,
-    "entries": {
-        "fred.clock": {"id": "fred.clock", "format": "HH:mm"},
-        "tamlinux.fixture": {"id": "tamlinux.fixture", "marker": "step2"},
+  local allowed = { ["fred.clock"] = true, ["tamlinux.fixture"] = true }
+  local path = settings_store.write_settings(dir, {
+    version = 1,
+    entries = {
+      ["fred.clock"] = { id = "fred.clock", format = "HH:mm" },
+      ["tamlinux.fixture"] = { id = "tamlinux.fixture", marker = "step2" },
     },
-}, allowed)
-loaded = settings_store.read_settings(path, allowed)
-try:
+  }, allowed)
+  local loaded = settings_store.read_settings(path, allowed)
+  H.eq(loaded.entries["tamlinux.fixture"].marker, "step2")
+  H.raises_like(function()
     settings_store.validate_document({
-        "version": 1,
-        "entries": {"omarchy.osd": {"id": "omarchy.osd"}},
+      version = 1,
+      entries = { ["omarchy.osd"] = { id = "omarchy.osd" } },
     }, allowed)
-    emit({"marker": loaded["entries"]["tamlinux.fixture"]["marker"], "raised": None})
-except settings_store.SettingsError:
-    emit({"marker": loaded["entries"]["tamlinux.fixture"]["marker"], "raised": "SettingsError"})
-]==]):gsub("SETDIR", dir))
-  H.eq(out.marker, "step2")
-  H.eq(out.raised, "SettingsError")
+  end, "SettingsError: unknown plugin id: omarchy.osd")
 end)
 
 T("settings refuses a shared directory", function()
@@ -288,17 +243,12 @@ T("settings refuses a shared directory", function()
   local dir = tmp .. "/open"
   H.mkdirp(dir)
   H.chmod("755", dir)
-  local out = ev(([==[
-try:
-    settings_store.write_settings(Path("SETDIR"), {
-        "version": 1,
-        "entries": {"fred.clock": {"id": "fred.clock"}},
-    }, {"fred.clock"})
-    emit({"raised": None})
-except settings_store.SettingsError:
-    emit({"raised": "SettingsError"})
-]==]):gsub("SETDIR", dir))
-  H.eq(out.raised, "SettingsError")
+  H.raises_like(function()
+    settings_store.write_settings(dir, {
+      version = 1,
+      entries = { ["fred.clock"] = { id = "fred.clock" } },
+    }, { ["fred.clock"] = true })
+  end, "SettingsError: settings directory must be private")
 end)
 
 T("source version and missing metadata", function()

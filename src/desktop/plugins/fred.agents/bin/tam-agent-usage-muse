@@ -1,612 +1,1052 @@
-#!/usr/bin/python3
-# tamlinux:summary=Print the Muse usage record as JSON
-# tamlinux:args=[--force] [--limits-only]
-"""Collect Muse Code usage into one display-ready JSON record.
+#!/usr/bin/luajit
+-- tamlinux:summary=Print the Muse usage record as JSON
+-- tamlinux:args=[--force] [--limits-only]
+-- tam-agent-usage-muse -- Collect Muse Code usage into one display-ready JSON record.
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
 
-Local stats come from Muse session logs under
-$XDG_DATA_HOME/muse/sessions/*/*/*/*/session.jsonl; live subscription limits
-come from `muse usage --json`, with a fallback to recent quota-exhaustion
-events recorded in session logs when the server omits allowance data on an
-exhausted window.
-"""
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
 
-import argparse
-import fcntl
-import hashlib
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
-import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
 
-AGENT_ID = "muse"
-AGENT_NAME = "Muse"
-AUTH_HELP = "Run `muse login` to authenticate."
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
 
-SCAN_REUSE_SECONDS = 20
-LIMITS_ONLY_REUSE_SECONDS = 900
-PROBE_MIN_INTERVAL_SECONDS = 15
-MAX_FILE_BYTES = 128 * 1024 * 1024
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
 
-QUOTA_RESET_RE = re.compile(
-  r"(?:quota\s+exhausted|rate_limit_error).*?resets\s+at\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:?[0-9]{2}))",
-  re.IGNORECASE,
-)
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
 
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
 
-def number(value):
-  try:
-    return int(value or 0)
-  except Exception:
-    return 0
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
 
-
-def normalize_percent(value):
-  try:
-    n = float(value)
-  except Exception:
-    return -1.0
-  if n != n:
-    return -1.0
-  if n > 1.0:
-    n = n / 100.0
-  return min(max(n, 0.0), 1.0)
-
-
-def parse_iso_utc(raw):
-  text = str(raw or "").strip()
-  if not text:
-    return None
-  try:
-    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-      dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-  except Exception:
-    return None
-
-
-def normalize_reset_at(value):
-  if value is None or str(value).strip() == "":
-    return ""
-  if isinstance(value, (int, float)):
-    ts = float(value)
-    if ts > 10_000_000_000_000:
-      ts = ts / 1_000_000.0
-    elif ts > 10_000_000_000:
-      ts = ts / 1000.0
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
-  raw = str(value).strip()
-  try:
-    ts = float(raw)
-    if ts > 10_000_000_000_000:
-      ts = ts / 1_000_000.0
-    elif ts > 10_000_000_000:
-      ts = ts / 1000.0
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
-  except Exception:
-    pass
-  dt = parse_iso_utc(raw)
-  return dt.isoformat() if dt else raw
-
-
-def local_day_from_us(recorded_at, fallback_mtime):
-  if isinstance(recorded_at, (int, float)) and recorded_at > 0:
-    ts = float(recorded_at)
-    if ts > 10_000_000_000_000:
-      ts = ts / 1_000_000.0
-    elif ts > 10_000_000_000:
-      ts = ts / 1000.0
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-  return datetime.fromtimestamp(fallback_mtime).strftime("%Y-%m-%d")
-
-
-def runtime_env():
-  home = str(Path.home())
-  path_parts = [
-    os.environ.get("PATH", ""),
-    f"{home}/.local/bin",
-    f"{home}/.npm-global/bin",
-    f"{home}/.local/share/mise/shims",
-  ]
-  env = os.environ.copy()
-  env["PATH"] = os.pathsep.join(part for part in path_parts if part)
-  return env
-
-
-def muse_data_dir():
-  return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "muse"
-
-
-def cache_root():
-  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
-  root.mkdir(parents=True, exist_ok=True)
-  return root
-
-
-def scan_cache_paths():
-  sessions_dir = muse_data_dir() / "sessions"
-  digest = hashlib.sha1((str(Path.home()) + "\n" + str(sessions_dir)).encode("utf-8")).hexdigest()[:16]
-  root = cache_root()
-  return root / f"muse-scan-{digest}.json", root / f"muse-scan-{digest}.lock"
-
-
-def read_fresh_json(path, max_age_seconds):
-  if max_age_seconds <= 0 or not path.exists():
-    return None
-  try:
-    age = time.time() - path.stat().st_mtime
-    if 0 <= age <= max_age_seconds:
-      return json.loads(path.read_text(encoding="utf-8"))
-  except Exception:
-    return None
-  return None
-
-
-def write_json(path, payload):
-  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-  tmp = Path(tmp_name)
-  try:
-    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    tmp.chmod(0o644)
-    tmp.replace(path)
-  except BaseException:
-    tmp.unlink(missing_ok=True)
-    raise
-
-
-def scan_muse_sessions():
-  """Scan Muse session logs for token usage, prompt counts, and quota exhaustion."""
-  now = datetime.now()
-  today = now.strftime("%Y-%m-%d")
-  recent_dates = [(now - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
-  recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
-  today_tokens_by_model = {}
-  model_usage = {}
-  today_sessions = set()
-  total_sessions = set()
-  active_days = set()
-  today_prompts = 0
-  total_prompts = 0
-  today_total_tokens = 0
-  latest_completed_us = 0
-  latest_exhausted_us = 0
-  latest_exhausted_reset = ""
-
-  sessions_root = muse_data_dir() / "sessions"
-  if not sessions_root.is_dir():
-    return {
-      "todayPrompts": 0,
-      "todaySessions": 0,
-      "todayTotalTokens": 0,
-      "todayTokensByModel": {},
-      "recentDays": [recent[day] for day in recent_dates],
-      "totalPrompts": 0,
-      "totalSessions": 0,
-      "activeDays": 0,
-      "activeDates": [],
-      "modelUsage": {},
-      "_latestCompletedUs": 0,
-      "_latestExhaustedUs": 0,
-      "_latestExhaustedReset": "",
-    }
-
-  cutoff = time.time() - 30 * 24 * 60 * 60
-  files = []
-  for path in sessions_root.rglob("session.jsonl"):
-    try:
-      st = path.stat()
-      if st.st_mtime >= cutoff and st.st_size <= MAX_FILE_BYTES:
-        files.append((path, st.st_mtime))
-    except OSError:
-      continue
-
-  for path, mtime in sorted(files):
-    session_key = path.parent.name
-    try:
-      with path.open(errors="replace") as handle:
-        for raw in handle:
-          if (
-            "model_completed" not in raw
-            and "runtime.user_intent.accepted" not in raw
-            and "model_failure_terminal_intent" not in raw
-          ):
-            continue
-          try:
-            entry = json.loads(raw)
-          except Exception:
-            continue
-          if not isinstance(entry, dict):
-            continue
-          pt = entry.get("payload_type")
-          rec_us = number(entry.get("recorded_at"))
-          day = local_day_from_us(rec_us, mtime)
-
-          if pt == "runtime.user_intent.accepted":
-            total_prompts += 1
-            total_sessions.add(session_key)
-            active_days.add(day)
-            if day == today:
-              today_prompts += 1
-              today_sessions.add(session_key)
-            continue
-
-          if pt != "runtime.session":
-            continue
-          payload = entry.get("payload")
-          if not isinstance(payload, dict):
-            continue
-          event = payload.get("event")
-          if not isinstance(event, dict):
-            continue
-          kind = event.get("kind")
-
-          if kind == "model_completed":
-            usage = event.get("usage")
-            if not isinstance(usage, dict):
-              continue
-            cache_read = number(usage.get("cache_read_tokens") or usage.get("cached_tokens"))
-            cache_write = number(usage.get("cache_write_tokens"))
-            input_tokens = max(0, number(usage.get("input_tokens")) - cache_read - cache_write)
-            output_tokens = number(usage.get("output_tokens"))
-            total = input_tokens + output_tokens + cache_read + cache_write
-            if total <= 0:
-              continue
-            if rec_us > latest_completed_us:
-              latest_completed_us = rec_us
-            model = str(event.get("model") or "muse")
-            total_sessions.add(session_key)
-            active_days.add(day)
-            bucket = model_usage.setdefault(model, {
-              "inputTokens": 0,
-              "outputTokens": 0,
-              "cacheReadInputTokens": 0,
-              "cacheCreationInputTokens": 0,
-            })
-            bucket["inputTokens"] += input_tokens
-            bucket["outputTokens"] += output_tokens
-            bucket["cacheReadInputTokens"] += cache_read
-            bucket["cacheCreationInputTokens"] += cache_write
-            if day in recent:
-              recent[day]["messageCount"] += total
-            if day == today:
-              today_sessions.add(session_key)
-              today_total_tokens += total
-              today_tokens_by_model[model] = today_tokens_by_model.get(model, 0) + total
-          elif kind == "model_failure_terminal_intent":
-            reason = str(event.get("reason") or "")
-            match = QUOTA_RESET_RE.search(reason)
-            if match and rec_us >= latest_exhausted_us:
-              latest_exhausted_us = rec_us
-              latest_exhausted_reset = normalize_reset_at(match.group(1))
-    except OSError:
-      continue
-
-  return {
-    "todayPrompts": today_prompts,
-    "todaySessions": len(today_sessions),
-    "todayTotalTokens": today_total_tokens,
-    "todayTokensByModel": today_tokens_by_model,
-    "recentDays": [recent[day] for day in recent_dates],
-    "totalPrompts": total_prompts,
-    "totalSessions": len(total_sessions),
-    "activeDays": len(active_days),
-    "activeDates": sorted(active_days),
-    "modelUsage": model_usage,
-    "_latestCompletedUs": latest_completed_us,
-    "_latestExhaustedUs": latest_exhausted_us,
-    "_latestExhaustedReset": latest_exhausted_reset,
-  }
-
-
-def read_cached_stats(cache_file, max_age_seconds):
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
-    return None
-  if cached.get("scanDate") != datetime.now().strftime("%Y-%m-%d"):
-    return None
-  stats = cached.get("stats")
-  if not isinstance(stats, dict):
-    return None
-  required = ("todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage")
-  if not all(k in stats for k in required):
-    return None
-  return stats
-
-
-def write_cached_stats(cache_file, stats):
-  try:
-    write_json(cache_file, {"schemaVersion": 1, "scanDate": datetime.now().strftime("%Y-%m-%d"), "stats": stats})
-  except Exception as exc:
-    print(f"tam-agent-usage-muse: could not write usage cache ({exc})", file=sys.stderr)
-
-
-def cached_local_stats(max_age):
-  try:
-    cache_file, lock_file = scan_cache_paths()
-    cached = read_cached_stats(cache_file, max_age)
-    if cached is not None:
-      return cached
-    with lock_file.open("w") as lock:
-      fcntl.flock(lock, fcntl.LOCK_EX)
-      cached = read_cached_stats(cache_file, max_age)
-      if cached is not None:
-        return cached
-      stats = scan_muse_sessions()
-      write_cached_stats(cache_file, stats)
-      return stats
-  except Exception as exc:
-    print(f"tam-agent-usage-muse: cache unavailable ({exc}); scanning directly", file=sys.stderr)
-    return scan_muse_sessions()
-
-
-# ---------------------------------------------------------------- live limits
-
-
-def parse_window_entry(entry, default_label="Allowance"):
-  if not isinstance(entry, dict):
-    return None
-  raw_pct = None
-  for key in ("usedPercent", "used_percent", "percentUsed", "percent_used", "percent"):
-    if entry.get(key) is not None:
-      raw_pct = entry.get(key)
-      break
-  if raw_pct is None:
-    for key in ("remainingPercent", "remaining_percent"):
-      if entry.get(key) is not None:
-        rem = normalize_percent(entry.get(key))
-        if rem >= 0:
-          raw_pct = 1.0 - rem
-        break
-  if raw_pct is None and entry.get("used") is not None and entry.get("limit"):
-    try:
-      raw_pct = float(entry["used"]) / float(entry["limit"])
-    except Exception:
-      raw_pct = None
-  pct = normalize_percent(raw_pct)
-  if pct < 0:
-    return None
-  label = str(entry.get("label") or entry.get("title") or entry.get("name") or "").strip()
-  if not label:
-    mins = number(entry.get("windowDurationMins") or entry.get("window_duration_mins"))
-    if mins == 10080:
-      label = "Weekly (7-day)"
-    elif mins and mins % 60 == 0:
-      label = f"{mins // 60}h window"
-    elif mins:
-      label = f"{mins}m window"
-    else:
-      label = default_label
-  reset = (
-    entry.get("resetsAt")
-    or entry.get("resets_at")
-    or entry.get("resetAt")
-    or entry.get("reset_at")
-    or entry.get("windowResetsAt")
-    or entry.get("window_resets_at")
-  )
-  return {
-    "label": label,
-    "percent": pct,
-    "resetsAt": normalize_reset_at(reset),
-  }
-
-
-def parse_allowance(allowance):
-  """Normalize `muse usage --json` allowance shapes into limit windows."""
-  if not isinstance(allowance, dict):
-    return [], ""
-  tier = str(allowance.get("plan") or allowance.get("planType") or allowance.get("tier") or "")
-  limits = []
-  windows = allowance.get("windows") or allowance.get("limits")
-  if isinstance(windows, list):
-    for item in windows:
-      w = parse_window_entry(item)
-      if w:
-        limits.append(w)
-  if not limits:
-    for key, label in (("primary", "Session"), ("secondary", "Weekly"), ("session", "Session"), ("weekly", "Weekly"), ("monthly", "Monthly")):
-      sub = allowance.get(key)
-      if isinstance(sub, dict):
-        w = parse_window_entry(sub, default_label=label)
-        if w:
-          limits.append(w)
-  if not limits:
-    w = parse_window_entry(allowance, default_label="Allowance")
-    if w:
-      limits.append(w)
-  return limits, tier
-
-
-def usable_cached_limits(cached):
-  entries = cached.get("limits")
-  if not isinstance(entries, list):
-    return []
-  now = datetime.now(timezone.utc)
-  out = []
-  for entry in entries:
-    if not isinstance(entry, dict):
-      continue
-    raw = str(entry.get("resetsAt") or "")
-    if not raw:
-      out.append(entry)
-      continue
-    dt = parse_iso_utc(raw)
-    if dt is None or dt > now:
-      out.append(entry)
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
   return out
+end
+local function script_dir_of(path) return dirname(path) end
 
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
 
-def format_local_stamp(iso_str):
-  dt = parse_iso_utc(iso_str)
-  return dt.astimezone().strftime("%Y-%m-%d %H:%M %Z") if dt else ""
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
 
+-- ============================================================== agent common
+local function home_dir()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local f = io.popen("getent passwd " .. q(tostring(tonumber(io.popen("id -u"):read("*l")) or 0)) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if line then local home = line:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)"); if home and home ~= "" then return home end end
+  return "/"
+end
+M._home_dir = home_dir
+local function today_str() return os.date("%Y-%m-%d") end
+local function recent_date_strings()
+  local now = os.time()
+  local out = {}
+  for offset = 6, 0, -1 do out[#out + 1] = os.date("%Y-%m-%d", now - offset * 86400) end
+  return out
+end
+local function days_from_civil(y, m, d)
+  local yy = m <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+-- Parse ISO-8601 (Z or offset, optional fractional) to epoch seconds (UTC). nil on failure.
+local function parse_iso_ts(s)
+  if type(s) ~= "string" then return nil end
+  local body = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local offset = 0
+  local core = body
+  if body:sub(-1) == "Z" or body:sub(-1) == "z" then
+    core = body:sub(1, -2)
+  else
+    local i, j, sign, th, tm = body:find("([+%-])(%d%d):?(%d%d)$")
+    if i then
+      offset = (sign == "-" and -1 or 1) * (tonumber(th) * 3600 + tonumber(tm) * 60)
+      core = body:sub(1, i - 1)
+    end
+  end
+  local y, mo, d, hh, mi, ss, frac = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)$")
+  if not y then y, mo, d, hh, mi, ss = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)$") end
+  if not y then
+    local y2, mo2, d2 = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y2 then return nil end
+    return days_from_civil(tonumber(y2), tonumber(mo2), tonumber(d2)) * 86400 - offset
+  end
+  local ts = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+    + tonumber(hh) * 3600 + tonumber(mi) * 60 + tonumber(ss)
+  if frac then ts = ts + tonumber("0" .. frac) end
+  return ts - offset
+end
+M._parse_iso_ts = parse_iso_ts
+local function iso_utc_from_ts(ts)
+  return os.date("!%Y-%m-%dT%H:%M:%S+00:00", math.floor(ts))
+end
+M._iso_utc_from_ts = iso_utc_from_ts
+local function iso_now_utc() return iso_utc_from_ts(os.time()) end
+-- Local stamp like "%Y-%m-%d %H:%M %Z" for an ISO string; "" when unparsable.
+local function format_local_stamp(iso_str)
+  local ts = parse_iso_ts(iso_str or "")
+  if ts == nil then return "" end
+  return os.date("%Y-%m-%d %H:%M %Z", math.floor(ts))
+end
+local function local_day_from_ts(ts) return os.date("%Y-%m-%d", math.floor(ts)) end
+local function xdg_dir(envname, fallback_suffix)
+  local v = os.getenv(envname)
+  if v and v ~= "" then return v end
+  return join(home_dir(), fallback_suffix)
+end
+local function cache_root()
+  local root = join(join(xdg_dir("XDG_CACHE_HOME", ".cache"), "tamlinux"), "agents")
+  mkdir_p(root)
+  return root
+end
+M._cache_root = cache_root
+local function runtime_path()
+  local parts = { os.getenv("PATH") or "", join(home_dir(), ".local/bin"),
+    join(home_dir(), ".npm-global/bin"), join(home_dir(), ".local/share/mise/shims") }
+  local out = {}
+  for _, p in ipairs(parts) do if p ~= "" then out[#out + 1] = p end end
+  return table.concat(out, ":")
+end
+M._runtime_path = runtime_path
+local function which_cmd(name, path)
+  local f = io.popen("PATH=" .. q(path or runtime_path()) .. " command -v " .. q(name) .. " 2>/dev/null")
+  local out = f:read("*l"); f:close()
+  if out and out ~= "" then return out end
+  return nil
+end
+M._which = which_cmd
+local function find_files(root, name_pat)
+  local out = {}
+  if not isdir(root) then return out end
+  local cmd = "find " .. q(root) .. " -name " .. q(name_pat) .. " -type f -print 2>/dev/null"
+  local f = io.popen(cmd)
+  for line in f:lines() do out[#out + 1] = line end
+  f:close()
+  table.sort(out)
+  return out
+end
+local function read_file_lines(path)
+  local lines = {}
+  local f = io.open(path, "rb")
+  if not f then return lines end
+  for line in f:lines() do lines[#lines + 1] = line end
+  f:close()
+  return lines
+end
+local function stat_mtime_size(path)
+  local f = io.popen("stat -c '%Y|%s' -- " .. q(path) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if not line then return nil, nil end
+  local mt, sz = line:match("^(%d+)|(%d+)$")
+  return tonumber(mt), tonumber(sz)
+end
+local function read_fresh_json(path, max_age, allow_future)
+  if max_age == nil or max_age <= 0 or not isfile(path) then return nil end
+  local mt = stat_mtime_size(path)
+  if mt == nil then return nil end
+  local age = os.time() - mt
+  if (allow_future or age >= 0) and age <= max_age then
+    local f = io.open(path, "rb"); if not f then return nil end
+    local data = f:read("*a") or ""; f:close()
+    local v = json_decode(data)
+    return v
+  end
+  return nil
+end
+M._read_fresh_json = read_fresh_json
+local function write_json_file(path, payload)
+  local dir = dirname(path)
+  mkdir_p(dir)
+  local tmp = join(dir, "." .. basename(path) .. "." .. random_hex(6) .. ".tmp")
+  local fd = fd_open(tmp, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then error("cannot write " .. path) end
+  fd_write_all(fd, json_encode(payload) .. "\n")
+  C.close(fd)
+  os.execute("chmod 0644 -- " .. q(tmp) .. " 2>/dev/null")
+  if C.rename(tmp, path) ~= 0 then C.unlink(tmp); error("cannot write " .. path) end
+end
+M._write_json_file = write_json_file
+local function acquire_file_lock(path)
+  mkdir_p(dirname(path))
+  local fd = fd_open(path, O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then return nil end
+  if C.flock(fd, LOCK_EX) ~= 0 then C.close(fd); return nil end
+  return fd
+end
+local function release_file_lock(fd) if fd then C.close(fd) end end
+local function num_value(v)
+  if type(v) == "number" then return math.floor(v) end
+  if type(v) == "string" then local n = tonumber(v); return n and math.floor(n) or 0 end
+  if v == true then return 1 end
+  return 0
+end
+local function float_value(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+  return nil
+end
+local function empty_bucket()
+  return obj({ inputTokens = 0, outputTokens = 0, cacheReadInputTokens = 0, cacheCreationInputTokens = 0 })
+end
+local function bucket_add(bucket, model, inp, outp, cr, cw)
+  local b = bucket[model]
+  if not b then b = empty_bucket(); bucket[model] = b end
+  b.inputTokens = b.inputTokens + inp
+  b.outputTokens = b.outputTokens + outp
+  b.cacheReadInputTokens = b.cacheReadInputTokens + cr
+  b.cacheCreationInputTokens = b.cacheCreationInputTokens + cw
+  return b
+end
+local function set_new() local s = {}; return s, function(set, v) set[v] = true end end
+local function sqlite_json_query(db_path, sql)
+  local r = run_cmd({ "sqlite3", "-readonly", "-json", db_path, sql }, { timeout = 10 })
+  if r.code ~= 0 then return nil end
+  local body = trim(r.out)
+  if body == "" then return {} end
+  local v = json_decode(body)
+  if type(v) ~= "table" or is_obj(v) then return nil end
+  return v
+end
+M._sqlite_json_query = sqlite_json_query
+-- HTTP via curl. Returns {status=, body=, headers=} or {transport=true}.
+local function http_request(url, opts)
+  opts = opts or {}
+  local headerf = tmp_path("ms-hdr")
+  local argv = { "curl", "-sS", "-m", tostring(opts.timeout or 10), "-D", headerf,
+    "-w", "\n%{http_code}" }
+  if opts.method and opts.method ~= "GET" then argv[#argv + 1] = "-X"; argv[#argv + 1] = opts.method end
+  if opts.headers then
+    for k, v in pairs(opts.headers) do argv[#argv + 1] = "-H"; argv[#argv + 1] = k .. ": " .. v end
+  end
+  if opts.body ~= nil then argv[#argv + 1] = "--data-binary"; argv[#argv + 1] = "@-"; end
+  argv[#argv + 1] = url
+  local r = run_cmd(argv, { timeout = (opts.timeout or 10) + 5, input = opts.body })
+  local headers = ""
+  local hf = io.open(headerf, "rb"); if hf then headers = hf:read("*a") or ""; hf:close() end
+  os.remove(headerf)
+  if r.code ~= 0 then return { transport = true } end
+  local body, status = r.out:match("^(.*)\n(%d%d%d)%s*$")
+  if not status then return { transport = true } end
+  return { status = tonumber(status), body = body, headers = headers }
+end
+M._http_request = http_request
+-- ================================================================ muse agent
+M.AGENT_ID = "muse"
+M.AGENT_NAME = "Muse"
+M.AUTH_HELP = "Run `muse login` to authenticate."
+local AUTH_HELP = M.AUTH_HELP
+local SCAN_REUSE_SECONDS = 20
+local LIMITS_ONLY_REUSE_SECONDS = 900
+local PROBE_MIN_INTERVAL_SECONDS = 15
+local MAX_FILE_BYTES = 128 * 1024 * 1024
+M.SCAN_REUSE_SECONDS, M.LIMITS_ONLY_REUSE_SECONDS = SCAN_REUSE_SECONDS, LIMITS_ONLY_REUSE_SECONDS
 
-def probe_muse_usage():
-  env = runtime_env()
-  muse = shutil.which("muse", path=env.get("PATH"))
-  if not muse:
-    return {"ok": False, "retry": False, "helpText": "muse not found in PATH."}
-  try:
-    proc = subprocess.run(
-      [muse, "usage", "--json"],
-      capture_output=True,
-      text=True,
-      timeout=10,
-      env=env,
-    )
-  except subprocess.TimeoutExpired:
-    return {"ok": False, "retry": True, "helpText": "Timed out waiting for `muse usage --json`."}
-  except Exception as exc:
-    return {"ok": False, "retry": True, "helpText": f"Could not run muse: {exc}"}
+local function normalize_percent(value)
+  local n = float_value(value)
+  if n == nil or n ~= n then return -1.0 end
+  if n > 1.0 then n = n / 100.0 end
+  if n < 0 then return 0.0 end
+  if n > 1 then return 1.0 end
+  return n
+end
+M._normalize_percent = normalize_percent
 
-  out = (proc.stdout or "").strip()
-  if not out:
-    err = (proc.stderr or "").strip()
-    return {"ok": False, "retry": proc.returncode != 0, "helpText": err or AUTH_HELP}
-  try:
-    payload = json.loads(out)
-  except Exception:
-    return {"ok": False, "retry": False, "helpText": "Invalid JSON from `muse usage --json`."}
-  if not isinstance(payload, dict):
-    return {"ok": False, "retry": False, "helpText": "Unexpected response from `muse usage --json`."}
+local function normalize_reset_at(value)
+  if value == nil or is_null(value) or trim(tostring(value)) == "" then return "" end
+  local ts = nil
+  if type(value) == "number" then ts = value
+  else ts = tonumber(trim(tostring(value))) end
+  if ts ~= nil then
+    if ts > 10000000000000 then ts = ts / 1000000.0
+    elseif ts > 10000000000 then ts = ts / 1000.0 end
+    return iso_utc_from_ts(ts)
+  end
+  local raw = trim(tostring(value))
+  if parse_iso_ts(raw) ~= nil then
+    -- Python: dt.astimezone(utc).isoformat() -- seconds precision here.
+    return iso_utc_from_ts(parse_iso_ts(raw))
+  end
+  return raw
+end
+M._normalize_reset_at = normalize_reset_at
 
-  allowance = payload.get("allowance")
-  if isinstance(allowance, dict):
-    limits, tier = parse_allowance(allowance)
-    if limits:
-      return {"ok": True, "limits": limits, "tierLabel": tier}
+local function local_day_from_us(recorded_at, fallback_mtime)
+  if type(recorded_at) == "number" and recorded_at > 0 then
+    local ts = recorded_at
+    if ts > 10000000000000 then ts = ts / 1000000.0
+    elseif ts > 10000000000 then ts = ts / 1000.0 end
+    return local_day_from_ts(ts)
+  end
+  return local_day_from_ts(fallback_mtime)
+end
 
-  reason = str(payload.get("reason") or "")
-  hint = str(payload.get("hint") or "")
-  return {
-    "ok": False,
-    "retry": False,
-    "reason": reason,
-    "helpText": hint or AUTH_HELP,
-  }
+local function muse_data_dir()
+  return join(xdg_dir("XDG_DATA_HOME", ".local/share"), "muse")
+end
+function M.scan_cache_paths()
+  local sessions_dir = join(muse_data_dir(), "sessions")
+  local digest = sha1_hex(home_dir() .. "\n" .. sessions_dir):sub(1, 16)
+  local root = cache_root()
+  return join(root, "muse-scan-" .. digest .. ".json"), join(root, "muse-scan-" .. digest .. ".lock")
+end
 
+function M.scan_muse_sessions()
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local recent = {}
+  for _, day in ipairs(recent_dates) do recent[day] = obj({ date = day, messageCount = 0 }) end
+  local today_tokens_by_model = obj({})
+  local model_usage = obj({})
+  local today_sessions, total_sessions, active_days = {}, {}, {}
+  local today_prompts, total_prompts, today_total_tokens = 0, 0, 0
+  local latest_completed_us, latest_exhausted_us, latest_exhausted_reset = 0, 0, ""
+  local function finish()
+    local recent_days = {}
+    for _, day in ipairs(recent_dates) do recent_days[#recent_days + 1] = recent[day] end
+    local active_sorted = {}
+    for d in pairs(active_days) do active_sorted[#active_sorted + 1] = d end
+    table.sort(active_sorted)
+    local ts_count, tdn_count = 0, 0
+    for _ in pairs(total_sessions) do ts_count = ts_count + 1 end
+    for _ in pairs(today_sessions) do tdn_count = tdn_count + 1 end
+    return obj({
+      todayPrompts = today_prompts, todaySessions = tdn_count,
+      todayTotalTokens = today_total_tokens, todayTokensByModel = today_tokens_by_model,
+      recentDays = recent_days, totalPrompts = total_prompts, totalSessions = ts_count,
+      activeDays = #active_sorted, activeDates = active_sorted, modelUsage = model_usage,
+      _latestCompletedUs = latest_completed_us, _latestExhaustedUs = latest_exhausted_us,
+      _latestExhaustedReset = latest_exhausted_reset })
+  end
+  local sessions_root = join(muse_data_dir(), "sessions")
+  if not isdir(sessions_root) then return finish() end
+  local cutoff = os.time() - 30 * 86400
+  local files = {}
+  for _, path in ipairs(find_files(sessions_root, "session.jsonl")) do
+    local mt, sz = stat_mtime_size(path)
+    if mt and mt >= cutoff and sz and sz <= MAX_FILE_BYTES then
+      files[#files + 1] = { path = path, mtime = mt }
+    end
+  end
+  table.sort(files, function(a, b) return a.path < b.path end)
+  for _, item in ipairs(files) do
+    local path, mtime = item.path, item.mtime
+    local session_key = basename(dirname(path))
+    for _, raw in ipairs(read_file_lines(path)) do
+      if raw:find("model_completed", 1, true) or raw:find("runtime.user_intent.accepted", 1, true)
+        or raw:find("model_failure_terminal_intent", 1, true) then
+        local entry = json_decode(raw)
+        if type(entry) == "table" and is_obj(entry) then
+          local pt = entry.payload_type
+          local rec_us = num_value(entry.recorded_at)
+          local day = local_day_from_us(rec_us, mtime)
+          if pt == "runtime.user_intent.accepted" then
+            total_prompts = total_prompts + 1
+            total_sessions[session_key] = true
+            active_days[day] = true
+            if day == today then today_prompts = today_prompts + 1; today_sessions[session_key] = true end
+          elseif pt == "runtime.session" and type(entry.payload) == "table" and not is_null(entry.payload)
+            and type(entry.payload.event) == "table" and not is_null(entry.payload.event) then
+            local event = entry.payload.event
+            local kind = event.kind
+            if kind == "model_completed" and type(event.usage) == "table" and not is_null(event.usage) then
+              local usage = event.usage
+              local cache_read = num_value(usage.cache_read_tokens or usage.cached_tokens)
+              local cache_write = num_value(usage.cache_write_tokens)
+              local input_tokens = math.max(0, num_value(usage.input_tokens) - cache_read - cache_write)
+              local output_tokens = num_value(usage.output_tokens)
+              local total = input_tokens + output_tokens + cache_read + cache_write
+              if total > 0 then
+                if rec_us > latest_completed_us then latest_completed_us = rec_us end
+                local model = tostring(event.model or "muse")
+                if model == "" then model = "muse" end
+                total_sessions[session_key] = true
+                active_days[day] = true
+                bucket_add(model_usage, model, input_tokens, output_tokens, cache_read, cache_write)
+                if recent[day] then recent[day].messageCount = recent[day].messageCount + total end
+                if day == today then
+                  today_sessions[session_key] = true
+                  today_total_tokens = today_total_tokens + total
+                  today_tokens_by_model[model] = (today_tokens_by_model[model] or 0) + total
+                end
+              end
+            elseif kind == "model_failure_terminal_intent" then
+              local reason = tostring(event.reason or "")
+              local reset = reason:match("[Qq][Uu][Oo][Tt][Aa]%s+[Ee][Xx][Hh][Aa][Uu][Ss][Tt][Ee][Dd].-[Rr][Ee][Ss][Ee][Tt][Ss]%s+[Aa][Tt]%s+([0-9][0-9][0-9][0-9]%-[0-9][0-9]%-[0-9][0-9]T[0-9:.]+Z)")
+                or reason:match("[Qq][Uu][Oo][Tt][Aa]%s+[Ee][Xx][Hh][Aa][Uu][Ss][Tt][Ee][Dd].-[Rr][Ee][Ss][Ee][Tt][Ss]%s+[Aa][Tt]%s+([0-9][0-9][0-9][0-9]%-[0-9][0-9]%-[0-9][0-9]T[0-9:.]+[+%-][0-9][0-9]:?[0-9][0-9])")
+                or reason:match("rate_limit_error.-[Rr][Ee][Ss][Ee][Tt][Ss]%s+[Aa][Tt]%s+([0-9][0-9][0-9][0-9]%-[0-9][0-9]%-[0-9][0-9]T[0-9:.]+Z)")
+                or reason:match("rate_limit_error.-[Rr][Ee][Ss][Ee][Tt][Ss]%s+[Aa][Tt]%s+([0-9][0-9][0-9][0-9]%-[0-9][0-9]%-[0-9][0-9]T[0-9:.]+[+%-][0-9][0-9]:?[0-9][0-9])")
+              if reset and rec_us >= latest_exhausted_us then
+                latest_exhausted_us = rec_us
+                latest_exhausted_reset = normalize_reset_at(reset)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return finish()
+end
 
-def exhausted_fallback_limit(stats):
-  reset_iso = str(stats.get("_latestExhaustedReset") or "")
-  exhausted_us = number(stats.get("_latestExhaustedUs"))
-  completed_us = number(stats.get("_latestCompletedUs"))
-  if not reset_iso or exhausted_us <= 0 or exhausted_us < completed_us:
-    return None
-  reset_dt = parse_iso_utc(reset_iso)
-  if reset_dt is None or reset_dt <= datetime.now(timezone.utc):
-    return None
-  return {
-    "label": "Allowance",
-    "percent": 1.0,
-    "resetsAt": reset_dt.isoformat(),
-  }
+local function read_cached_stats(cache_file, max_age)
+  local cached = read_fresh_json(cache_file, max_age, false)
+  if type(cached) ~= "table" or is_null(cached) or cached.schemaVersion ~= 1 then return nil end
+  if cached.scanDate ~= today_str() then return nil end
+  local stats = cached.stats
+  if type(stats) ~= "table" or is_null(stats) then return nil end
+  for _, k in ipairs({ "todayPrompts", "todaySessions", "todayTotalTokens", "recentDays", "totalPrompts", "totalSessions", "activeDays", "activeDates", "modelUsage" }) do
+    if stats[k] == nil then return nil end
+  end
+  return stats
+end
+local function write_cached_stats(cache_file, stats)
+  local ok, err = pcall(write_json_file, cache_file,
+    obj({ schemaVersion = 1, scanDate = today_str(), stats = stats }))
+  if not ok then io.stderr:write(string.format("tam-agent-usage-muse: could not write usage cache (%s)\n", tostring(err))) end
+end
 
+function M.cached_local_stats(max_age)
+  local ok, res = pcall(function()
+    local cache_file, lock_file = M.scan_cache_paths()
+    local cached = read_cached_stats(cache_file, max_age)
+    if cached then return cached end
+    local fd = acquire_file_lock(lock_file)
+    if not fd then error("cannot lock cache") end
+    local again = read_cached_stats(cache_file, max_age)
+    if again then release_file_lock(fd); return again end
+    local stats = M.scan_muse_sessions()
+    write_cached_stats(cache_file, stats)
+    release_file_lock(fd)
+    return stats
+  end)
+  if ok then return res end
+  io.stderr:write(string.format("tam-agent-usage-muse: cache unavailable (%s); scanning directly\n", tostring(res)))
+  return M.scan_muse_sessions()
+end
+-- ---------------------------------------------------------------- live limits
+function M.parse_window_entry(entry, default_label)
+  default_label = default_label or "Allowance"
+  if type(entry) ~= "table" or is_null(entry) then return nil end
+  local raw_pct = nil
+  for _, key in ipairs({ "usedPercent", "used_percent", "percentUsed", "percent_used", "percent" }) do
+    if entry[key] ~= nil and not is_null(entry[key]) then raw_pct = entry[key]; break end
+  end
+  if raw_pct == nil then
+    for _, key in ipairs({ "remainingPercent", "remaining_percent" }) do
+      if entry[key] ~= nil and not is_null(entry[key]) then
+        local rem = normalize_percent(entry[key])
+        if rem >= 0 then raw_pct = 1.0 - rem end
+        break
+      end
+    end
+  end
+  if raw_pct == nil and entry.used ~= nil and not is_null(entry.used) and entry.limit then
+    local u, l = float_value(entry.used), float_value(entry.limit)
+    if u and l and l ~= 0 then raw_pct = u / l end
+  end
+  local pct = normalize_percent(raw_pct)
+  if pct < 0 then return nil end
+  local label = trim(tostring(entry.label or entry.title or entry.name or ""))
+  if label == "" then
+    local mins = num_value(entry.windowDurationMins or entry.window_duration_mins)
+    if mins == 10080 then label = "Weekly (7-day)"
+    elseif mins ~= 0 and mins % 60 == 0 then label = string.format("%dh window", math.floor(mins / 60))
+    elseif mins ~= 0 then label = string.format("%dm window", mins)
+    else label = default_label end
+  end
+  local reset = entry.resetsAt or entry.resets_at or entry.resetAt or entry.reset_at
+    or entry.windowResetsAt or entry.window_resets_at
+  return obj({ label = label, percent = pct, resetsAt = normalize_reset_at(reset) })
+end
 
-def collect_limits(stats, force):
-  result = {
-    "limits": [],
-    "tierLabel": "",
-    "usageStatusText": "",
-    "authHelpText": "",
-    "limitsUpdatedAt": "",
-    "limitsStale": False,
-    "retryAdvised": False,
-  }
+function M.parse_allowance(allowance)
+  if type(allowance) ~= "table" or is_null(allowance) then return {}, "" end
+  local tier = tostring(allowance.plan or allowance.planType or allowance.tier or "")
+  local limits = {}
+  local windows = allowance.windows or allowance.limits
+  if type(windows) == "table" and not is_obj(windows) then
+    for _, item in ipairs(windows) do
+      local w = M.parse_window_entry(item)
+      if w then limits[#limits + 1] = w end
+    end
+  end
+  if #limits == 0 then
+    for _, pair in ipairs({ { "primary", "Session" }, { "secondary", "Weekly" }, { "session", "Session" }, { "weekly", "Weekly" }, { "monthly", "Monthly" } }) do
+      local sub = allowance[pair[1]]
+      if type(sub) == "table" and not is_null(sub) then
+        local w = M.parse_window_entry(sub, pair[2])
+        if w then limits[#limits + 1] = w end
+      end
+    end
+  end
+  if #limits == 0 then
+    local w = M.parse_window_entry(allowance, "Allowance")
+    if w then limits[#limits + 1] = w end
+  end
+  return limits, tier
+end
 
-  probe_cache = cache_root() / "muse-limits.json"
-  cached = read_fresh_json(probe_cache, float("inf")) or {}
-  fallback = usable_cached_limits(cached)
-  cached_updated = str(cached.get("limitsUpdatedAt") or "")
-  cached_tier = str(cached.get("tierLabel") or "")
+local function usable_cached_limits(cached)
+  local entries = cached and cached.limits
+  if type(entries) ~= "table" or is_obj(entries) then return {} end
+  local now = os.time()
+  local out = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and not is_null(entry) then
+      local raw = tostring(entry.resetsAt or "")
+      if raw == "" then out[#out + 1] = entry
+      else
+        local ts = parse_iso_ts(raw)
+        if ts == nil or ts > now then out[#out + 1] = entry end
+      end
+    end
+  end
+  return out
+end
+M._usable_cached_limits = usable_cached_limits
 
-  fetched_at = number(cached.get("fetchedAtMs")) / 1000.0
-  if fallback and not force and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS:
-    result["limits"] = fallback
-    result["limitsUpdatedAt"] = cached_updated
-    result["tierLabel"] = cached_tier
+function M.probe_muse_usage()
+  local muse = which_cmd("muse", runtime_path())
+  if not muse then return obj({ ok = false, retry = false, helpText = "muse not found in PATH." }) end
+  local r = run_cmd({ muse, "usage", "--json" }, { timeout = 10, env_override = { PATH = runtime_path() } })
+  if r.code == 124 or r.code == 137 then
+    return obj({ ok = false, retry = true, helpText = "Timed out waiting for `muse usage --json`." })
+  end
+  local out = trim(r.out or "")
+  if out == "" then
+    return obj({ ok = false, retry = r.code ~= 0, helpText = trim(r.err or "") ~= "" and trim(r.err) or AUTH_HELP })
+  end
+  local payload = json_decode(out)
+  if payload == nil then return obj({ ok = false, retry = false, helpText = "Invalid JSON from `muse usage --json`." }) end
+  if type(payload) ~= "table" or is_null(payload) then
+    return obj({ ok = false, retry = false, helpText = "Unexpected response from `muse usage --json`." })
+  end
+  local allowance = payload.allowance
+  if type(allowance) == "table" and not is_null(allowance) then
+    local limits, tier = M.parse_allowance(allowance)
+    if #limits > 0 then return obj({ ok = true, limits = limits, tierLabel = tier }) end
+  end
+  local reason = tostring(payload.reason or "")
+  local hint = tostring(payload.hint or "")
+  return obj({ ok = false, retry = false, reason = reason, helpText = hint ~= "" and hint or AUTH_HELP })
+end
+
+local function exhausted_fallback_limit(stats)
+  local reset_iso = tostring(stats._latestExhaustedReset or "")
+  local exhausted_us = num_value(stats._latestExhaustedUs)
+  local completed_us = num_value(stats._latestCompletedUs)
+  if reset_iso == "" or exhausted_us <= 0 or exhausted_us < completed_us then return nil end
+  local ts = parse_iso_ts(reset_iso)
+  if ts == nil or ts <= os.time() then return nil end
+  return obj({ label = "Allowance", percent = 1.0, resetsAt = iso_utc_from_ts(ts) })
+end
+M._exhausted_fallback_limit = exhausted_fallback_limit
+
+function M.collect_limits(stats, force)
+  local result = obj({ limits = {}, tierLabel = "", usageStatusText = "", authHelpText = "",
+    limitsUpdatedAt = "", limitsStale = false, retryAdvised = false })
+  local probe_cache = join(cache_root(), "muse-limits.json")
+  local cached = read_fresh_json(probe_cache, math.huge, true) or obj({})
+  if type(cached) ~= "table" or is_null(cached) then cached = obj({}) end
+  local fallback = usable_cached_limits(cached)
+  local cached_updated = tostring(cached.limitsUpdatedAt or "")
+  local cached_tier = tostring(cached.tierLabel or "")
+  local fetched_at = num_value(cached.fetchedAtMs) / 1000.0
+  if #fallback > 0 and not force and os.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS then
+    result.limits = fallback; result.limitsUpdatedAt = cached_updated; result.tierLabel = cached_tier
     return result
-
-  probe = probe_muse_usage()
-  if probe["ok"]:
-    updated_iso = datetime.now(timezone.utc).isoformat()
-    tier = probe.get("tierLabel") or cached_tier
-    result["limits"] = probe["limits"]
-    result["limitsUpdatedAt"] = updated_iso
-    result["tierLabel"] = tier
-    write_json(probe_cache, {
-      "fetchedAtMs": round(time.time() * 1000),
-      "limitsUpdatedAt": updated_iso,
-      "tierLabel": tier,
-      "limits": probe["limits"],
-    })
+  end
+  local probe = M.probe_muse_usage()
+  if probe.ok then
+    local updated_iso = iso_now_utc()
+    local tier = probe.tierLabel or cached_tier
+    if tier == "" then tier = cached_tier end
+    result.limits = probe.limits; result.limitsUpdatedAt = updated_iso; result.tierLabel = tier
+    local okw = pcall(write_json_file, probe_cache, obj({
+      fetchedAtMs = math.floor(os.time() * 1000), limitsUpdatedAt = updated_iso,
+      tierLabel = tier, limits = probe.limits }))
     return result
-
-  # When out of Muse tokens, `muse usage --json` returns allowance=null
-  # (reason="server_sent_no_usage"). Fall back to the recorded quota
-  # exhaustion event in session.jsonl if its reset time is still in the future.
-  exhausted = exhausted_fallback_limit(stats)
-  if exhausted is not None:
-    result["limits"] = [exhausted]
-    result["limitsUpdatedAt"] = datetime.now(timezone.utc).isoformat()
-    result["tierLabel"] = cached_tier
+  end
+  local exhausted = exhausted_fallback_limit(stats)
+  if exhausted ~= nil then
+    result.limits = { exhausted }
+    result.limitsUpdatedAt = iso_now_utc()
+    result.tierLabel = cached_tier
     return result
-
-  if probe.get("retry"):
-    result["retryAdvised"] = True
-  if fallback:
-    result["limits"] = fallback
-    result["limitsStale"] = True
-    result["limitsUpdatedAt"] = cached_updated
-    result["tierLabel"] = cached_tier
-    result["usageStatusText"] = "Last known Muse limits"
-    stamp = format_local_stamp(cached_updated)
-    suffix = f" Showing last known reading from {stamp}." if stamp else ""
-    result["authHelpText"] = (probe.get("helpText") or AUTH_HELP) + suffix
-  elif probe.get("reason") != "server_sent_no_usage":
-    result["usageStatusText"] = "Muse limits unavailable"
-    result["authHelpText"] = probe.get("helpText") or AUTH_HELP
+  end
+  if probe.retry then result.retryAdvised = true end
+  if #fallback > 0 then
+    result.limits = fallback; result.limitsStale = true
+    result.limitsUpdatedAt = cached_updated; result.tierLabel = cached_tier
+    result.usageStatusText = "Last known Muse limits"
+    local stamp = format_local_stamp(cached_updated)
+    local suffix = stamp ~= "" and (" Showing last known reading from " .. stamp .. ".") or ""
+    result.authHelpText = tostring(probe.helpText or AUTH_HELP) .. suffix
+  elseif probe.reason ~= "server_sent_no_usage" then
+    result.usageStatusText = "Muse limits unavailable"
+    result.authHelpText = tostring(probe.helpText or AUTH_HELP)
+  end
   return result
+end
+
+function M.main(argv)
+  local force, limits_only = false, false
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "--force" then force = true
+    elseif a == "--limits-only" then limits_only = true
+    elseif a == "-h" or a == "--help" then
+      print("usage: tam-agent-usage-muse [-h] [--force] [--limits-only]"); return 0
+    else
+      io.stderr:write("usage: tam-agent-usage-muse [-h] [--force] [--limits-only]\n")
+      io.stderr:write("tam-agent-usage-muse: error: unrecognized arguments: " .. tostring(a) .. "\n")
+      os.exit(2)
+    end
+    i = i + 1
+  end
+  local max_age = force and 0 or (limits_only and LIMITS_ONLY_REUSE_SECONDS or SCAN_REUSE_SECONDS)
+  local stats = M.cached_local_stats(max_age)
+  local limits = M.collect_limits(stats, force)
+  local record = obj({
+    schemaVersion = 1, id = M.AGENT_ID, name = M.AGENT_NAME, updatedAt = iso_now_utc(),
+    ready = true, hasLocalStats = true, tokensAvailable = true, hasPromptStats = true,
+    tierLabel = limits.tierLabel or "", usageStatusText = limits.usageStatusText,
+    authHelpText = limits.authHelpText, limits = limits.limits,
+    limitsUpdatedAt = limits.limitsUpdatedAt, limitsStale = limits.limitsStale })
+  if limits.retryAdvised then record.retryAdvised = true end
+  for k, v in pairs(stats) do
+    if tostring(k):sub(1, 1) ~= "_" then record[k] = v end
+  end
+  print(json_encode(record))
+  return 0
+end
+
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "tam-agent-usage-muse"
+end
+if is_main() then os.exit(M.main(arg) or 0) end
+return M
 
 
-def main():
-  parser = argparse.ArgumentParser()
-  parser.add_argument("--force", action="store_true")
-  parser.add_argument("--limits-only", action="store_true")
-  args = parser.parse_args()
 
-  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
-  stats = cached_local_stats(max_age)
-  limits = collect_limits(stats, args.force)
-
-  public_stats = {k: v for k, v in stats.items() if not k.startswith("_")}
-  record = {
-    "schemaVersion": 1,
-    "id": AGENT_ID,
-    "name": AGENT_NAME,
-    "updatedAt": datetime.now(timezone.utc).isoformat(),
-    "ready": True,
-    "hasLocalStats": True,
-    "tokensAvailable": True,
-    "hasPromptStats": True,
-    "tierLabel": limits.get("tierLabel") or "",
-    "usageStatusText": limits["usageStatusText"],
-    "authHelpText": limits["authHelpText"],
-    "limits": limits["limits"],
-    "limitsUpdatedAt": limits["limitsUpdatedAt"],
-    "limitsStale": limits["limitsStale"],
-  }
-  if limits.get("retryAdvised"):
-    record["retryAdvised"] = True
-  record.update(public_stats)
-  print(json.dumps(record, separators=(",", ":")))
-
-
-if __name__ == "__main__":
-  main()

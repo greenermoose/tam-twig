@@ -1,243 +1,795 @@
-#!/usr/bin/env python3
-"""Archive and summarize the read-only compositor shadow trial.
+#!/usr/bin/luajit
+--- Archive and summarize the read-only compositor shadow trial.
+--- collect: save journal records in private XDG state, deduplicated by cursor.
+--- summary: report evidence span, differences, missing coverage, gaps.
+--- event KIND --start ISO --end ISO --note TEXT: attest a physical event.
+--- Event entries are human/agent evidence notes, never inferred from a
+--- successful command. No command here controls the compositor.
+local ffi = require("ffi")
 
+local M = {}
+M.MARKER = "TAMLINUX_EVIDENCE protocol-shadow "
+M.KINDS = { "display-sleep-wake", "suspend-resume", "output-disconnect-reconnect",
+  "workspace-move", "desktop-mode-change", "cold-boot" }
+M.GAP_SECONDS = 180
+M.MAX_BYTES = 64 * 1024 * 1024
+M.MAX_RECORDS = 50000
+M.JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+
+local function fail(name, msg) error({ name = name, message = msg }, 0) end
+M._fail = fail
+local function vfail(msg) fail("ValueError", msg) end
+
+-- Minimal JSON codec (sorted-key encode, like json.dumps(sort_keys=True)).
+local function json_escape(s)
+  return (s:gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"' elseif c == '\\' then return '\\\\'
+    elseif c == '\n' then return '\\n' elseif c == '\t' then return '\\t'
+    elseif c == '\r' then return '\\r' elseif c == '\b' then return '\\b'
+    elseif c == '\f' then return '\\f'
+    else return string.format('\\u%04x', c:byte()) end
+  end))
+end
+local function num_str(v)
+  if v == math.floor(v) and math.abs(v) < 2 ^ 53 then
+    return string.format("%d", v)
+  end
+  local s = string.format("%.17g", v)
+  return s
+end
+local function is_array(t)
+  local n = #t
+  for k in pairs(t) do if type(k) ~= "number" then return false end end
+  return n > 0 or next(t) == nil
+end
+function M.json_encode(v, indent)
+  if v == M.JSON_NULL or v == nil then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "number" then return num_str(v) end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "table" then
+    if is_array(v) then
+      local p = {}
+      for i = 1, #v do p[#p + 1] = M.json_encode(v[i], indent) end
+      if indent then
+        if #p == 0 then return "[]" end
+        local pad = string.rep(" ", indent + 2)
+        return "[\n" .. pad .. table.concat(p, ",\n" .. pad) .. "\n"
+          .. string.rep(" ", indent) .. "]"
+      end
+      return "[" .. table.concat(p, ", ") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys)
+    local p = {}
+    for _, k in ipairs(keys) do
+      local val = M.json_encode(v[k], indent and indent + 2 or nil)
+      p[#p + 1] = '"' .. json_escape(tostring(k)) .. '": '
+        .. (indent and val or val)
+      if not indent then p[#p] = '"' .. json_escape(tostring(k)) .. '": ' .. val end
+    end
+    if indent then
+      if #p == 0 then return "{}" end
+      local pad = string.rep(" ", indent + 2)
+      return "{\n" .. pad .. table.concat(p, ",\n" .. pad) .. "\n"
+        .. string.rep(" ", indent) .. "}"
+    end
+    return "{" .. table.concat(p, ", ") .. "}"
+  end
+  error("cannot JSON-encode " .. t, 0)
+end
+
+function M.json_decode(s)
+  if type(s) ~= "string" then vfail("JSON text must be a string") end
+  local pos, len = 1, #s
+  local function err(m) vfail("JSON error at " .. pos .. ": " .. m) end
+  local function ws() while pos <= len and s:sub(pos, pos):find("%s") do pos = pos + 1 end end
+  local parse_value
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == '\\' then
+        local e = s:sub(pos + 1, pos + 1)
+        local map = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
+        if e == 'u' then
+          local hex = s:sub(pos + 2, pos + 5)
+          if not hex:match("^%x%x%x%x$") then err("bad unicode escape") end
+          local cp = tonumber(hex, 16)
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == '\\u' then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(0xC0 + cp / 64, 0x80 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(0xE0 + cp / 4096, 0x80 + (cp / 64) % 64, 0x80 + cp % 64)
+          else out[#out + 1] = string.char(0xF0 + cp / 262144, 0x80 + (cp / 4096) % 64, 0x80 + (cp / 64) % 64, 0x80 + cp % 64) end
+        elseif map[e] then out[#out + 1] = map[e]; pos = pos + 2
+        else err("bad escape") end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    err("unterminated string")
+  end
+  parse_value = function()
+    ws()
+    local c = s:sub(pos, pos)
+    if c == '"' then return parse_string()
+    elseif c == '{' then
+      pos = pos + 1; local obj = {}; ws()
+      if s:sub(pos, pos) == '}' then pos = pos + 1; return obj end
+      while true do
+        ws(); if s:sub(pos, pos) ~= '"' then err("expected object key") end
+        local k = parse_string(); ws()
+        if s:sub(pos, pos) ~= ':' then err("expected :") end
+        pos = pos + 1; obj[k] = parse_value(); ws()
+        local d = s:sub(pos, pos)
+        if d == ',' then pos = pos + 1 elseif d == '}' then pos = pos + 1; return obj
+        else err("expected , or }") end
+      end
+    elseif c == '[' then
+      pos = pos + 1; local arr = {}; ws()
+      if s:sub(pos, pos) == ']' then pos = pos + 1; return arr end
+      while true do
+        arr[#arr + 1] = parse_value(); ws()
+        local d = s:sub(pos, pos)
+        if d == ',' then pos = pos + 1 elseif d == ']' then pos = pos + 1; return arr
+        else err("expected , or ]") end
+      end
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return M.JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][+%-]?%d+", pos)
+        or s:match("^%-?%d+%.?%d*", pos)
+      if not num then err("bad value") end
+      pos = pos + #num; return tonumber(num)
+    end
+  end
+  local v = parse_value()
+  ws()
+  if pos <= len then err("trailing characters") end
+  return v
+end
+
+-- ISO timestamp -> epoch seconds (timezone required, as in the Python).
+local function days_from_civil(y, m, d)
+  local yy = y - (m <= 2 and 1 or 0)
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+function M.timestamp(value)
+  if type(value) ~= "string" then vfail("event timestamps require a timezone") end
+  local s = value:gsub("Z$", "+00:00"):gsub("z$", "+00:00")
+  local y, mo, d, h, mi, sec, frac, tz = s:match(
+    "^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)(%.%d+)?(.*)$")
+  if not y then vfail("Invalid isoformat string: " .. value) end
+  if tz == "" or tz == nil then vfail("event timestamps require a timezone") end
+  local off = 0
+  if tz ~= "+00:00" then
+    local sign, th, tm = tz:match("^([+%-])(%d%d):?(%d%d)$")
+    if not sign then
+      local th2 = tz:match("^([+%-])(%d%d)$")
+      if not th2 then vfail("Invalid isoformat string: " .. value) end
+      sign, th, tm = tz:match("^([+%-])(%d%d)$"); tm = "0"
+      th = th2:match("%d%d")
+      sign = th2:sub(1, 1); th = th2:sub(2, 3)
+    end
+    off = tonumber(th) * 3600 + tonumber(tm) * 60
+    if sign == "-" then off = -off end
+  end
+  y, mo, d, h, mi, sec = tonumber(y), tonumber(mo), tonumber(d),
+    tonumber(h), tonumber(mi), tonumber(sec)
+  if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 60 then
+    vfail("Invalid isoformat string: " .. value)
+  end
+  return days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec
+    + (frac and tonumber("0" .. frac) or 0) - off
+end
+
+-- SQLite3 through FFI (libsqlite3 is present on the target).
+ffi.cdef[[
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+int sqlite3_open(const char *filename, sqlite3 **ppDb);
+int sqlite3_close(sqlite3 *db);
+int sqlite3_exec(sqlite3 *db, const char *sql, void *cb, void *arg, char **errmsg);
+int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int nByte, sqlite3_stmt **ppStmt, const char **pzTail);
+int sqlite3_step(sqlite3_stmt *stmt);
+int sqlite3_finalize(sqlite3_stmt *stmt);
+int sqlite3_bind_text(sqlite3_stmt *stmt, int idx, const char *text, int n, void *destructor);
+int sqlite3_bind_double(sqlite3_stmt *stmt, int idx, double v);
+int sqlite3_column_count(sqlite3_stmt *stmt);
+const char *sqlite3_column_text(sqlite3_stmt *stmt, int col);
+double sqlite3_column_double(sqlite3_stmt *stmt, int col);
+int sqlite3_column_type(sqlite3_stmt *stmt, int col);
+void sqlite3_free(void *p);
+int sqlite3_changes(sqlite3 *db);
+int sqlite3_reset(sqlite3_stmt *stmt);
+]]
+local sql = ffi.load("libsqlite3.so.0")
+local SQLITE_OK, SQLITE_ROW, SQLITE_DONE = 0, 100, 101
+local SQLITE_TRANSIENT = ffi.cast("void *", -1)
+
+local DB = {}
+DB.__index = DB
+
+local function sql_fail(db)
+  local msg = "sqlite error"
+  fail("sqlite3.Error", msg)
+end
+
+function DB:exec(statement)
+  local errp = ffi.new("char *[1]")
+  local rc = sql.sqlite3_exec(self.ptr, statement, nil, nil, errp)
+  if rc ~= SQLITE_OK then
+    local m = errp[0] ~= nil and ffi.string(errp[0]) or ("sqlite rc " .. rc)
+    if errp[0] ~= nil then sql.sqlite3_free(ffi.cast("void *", errp[0])) end
+    fail("sqlite3.Error", m)
+  end
+end
+
+local function prepare(self, statement)
+  local stmt = ffi.new("sqlite3_stmt *[1]")
+  local rc = sql.sqlite3_prepare_v2(self.ptr, statement, -1, stmt, nil)
+  if rc ~= SQLITE_OK then fail("sqlite3.Error", "sqlite prepare rc " .. rc) end
+  return stmt[0]
+end
+
+function DB:query(statement, binds)
+  local stmt = prepare(self, statement)
+  for i, b in ipairs(binds or {}) do
+    if type(b) == "number" then sql.sqlite3_bind_double(stmt, i, b)
+    else sql.sqlite3_bind_text(stmt, i, tostring(b), #tostring(b), SQLITE_TRANSIENT) end
+  end
+  local rows = {}
+  while true do
+    local rc = sql.sqlite3_step(stmt)
+    if rc == SQLITE_ROW then
+      local row = {}
+      for c = 0, sql.sqlite3_column_count(stmt) - 1 do
+        local p = sql.sqlite3_column_text(stmt, c)
+        if p == nil then row[#row + 1] = nil else row[#row + 1] = ffi.string(p) end
+      end
+      rows[#rows + 1] = row
+    elseif rc == SQLITE_DONE then break
+    else sql.sqlite3_finalize(stmt); fail("sqlite3.Error", "sqlite step rc " .. rc) end
+  end
+  sql.sqlite3_finalize(stmt)
+  return rows
+end
+
+function DB:insert(sql_text, rows)
+  local stmt = prepare(self, sql_text)
+  local changed = 0
+  for _, row in ipairs(rows) do
+    sql.sqlite3_reset(stmt)
+    for i, b in ipairs(row) do
+      if type(b) == "number" then sql.sqlite3_bind_double(stmt, i, b)
+      else sql.sqlite3_bind_text(stmt, i, tostring(b), #tostring(b), SQLITE_TRANSIENT) end
+    end
+    local rc = sql.sqlite3_step(stmt)
+    if rc ~= SQLITE_ROW and rc ~= SQLITE_DONE then
+      sql.sqlite3_finalize(stmt); fail("sqlite3.Error", "sqlite insert rc " .. rc)
+    end
+    changed = changed + sql.sqlite3_changes(self.ptr)
+  end
+  sql.sqlite3_finalize(stmt)
+  return changed
+end
+
+function DB:close()
+  if self.ptr ~= nil then sql.sqlite3_close(self.ptr); self.ptr = nil end
+end
+
+function DB:count_records()
+  local r = self:query("SELECT count(*) FROM records")
+  return tonumber(r[1][1]) or 0
+end
+
+function M.database(path)
+  local parent = path:match("^(.*)/[^/]*$") or "."
+  os.execute("mkdir -p " .. "'" .. parent:gsub("'", "'\\''") .. "'")
+  os.execute("chmod 700 " .. "'" .. parent:gsub("'", "'\\''") .. "' 2>/dev/null")
+  -- Refuse a symlink database (O_NOFOLLOW equivalent).
+  local probe = io.open(path, "rb")
+  if probe then
+    probe:close()
+    local link = io.popen("test -L " .. "'" .. path:gsub("'", "'\\''") .. "' && echo yes")
+    local islink = link:read("*l"); link:close()
+    if islink then vfail("refusing a symlink database") end
+  end
+  local fd = io.open(path, "ab")
+  if not fd then fail("OSError", "cannot open database: " .. path) end
+  fd:close()
+  os.execute("chmod 600 " .. "'" .. path:gsub("'", "'\\''") .. "' 2>/dev/null")
+  local dbp = ffi.new("sqlite3 *[1]")
+  local rc = sql.sqlite3_open(path, dbp)
+  if rc ~= SQLITE_OK then fail("sqlite3.Error", "cannot open database rc " .. rc) end
+  local db = setmetatable({ ptr = dbp[0], path = path }, DB)
+  db:exec("CREATE TABLE IF NOT EXISTS records (cursor TEXT PRIMARY KEY, "
+    .. "time REAL NOT NULL, boot TEXT NOT NULL, invocation TEXT NOT NULL, payload TEXT NOT NULL)")
+  db:exec("CREATE TABLE IF NOT EXISTS events (kind TEXT NOT NULL, start REAL NOT NULL, "
+    .. "end REAL NOT NULL, identity TEXT NOT NULL, note TEXT NOT NULL, "
+    .. "UNIQUE(kind, start, end, identity))")
+  return db
+end
+
+local function is_int(v)
+  return type(v) == "number" and v == math.floor(v)
+end
+
+function M.parse_record(line)
+  if type(line) ~= "string" then
+    if type(line) == "table" then line = M.json_encode(line) end
+  end
+  if #line > 16384 then vfail("oversized journal record") end
+  local entry = M.json_decode(line)
+  if type(entry) ~= "table" then vfail("invalid journal record") end
+  local message = entry.MESSAGE or ""
+  if type(message) == "table" then
+    -- journalctl JSON byte-array form; must be a plain integer array.
+    local n = #message
+    for k in pairs(message) do
+      if type(k) ~= "number" then vfail("invalid journal message byte array") end
+    end
+    if n > 4096 then vfail("invalid journal message byte array") end
+    local bytes = {}
+    for i = 1, n do
+      local b = message[i]
+      if not is_int(b) or b < 0 or b > 255 then
+        vfail("invalid journal message byte array")
+      end
+      bytes[#bytes + 1] = string.char(b)
+    end
+    message = table.concat(bytes)
+    -- Python's bytes.decode("utf-8") rejects malformed sequences.
+    local i = 1
+    while i <= #message do
+      local b = message:byte(i)
+      local need, lo, hi = 0, 0x80, 0xBF
+      if b < 0x80 then need = 0
+      elseif b >= 0xC2 and b <= 0xDF then need = 1
+      elseif b == 0xE0 then need = 2; lo = 0xA0
+      elseif b >= 0xE1 and b <= 0xEC then need = 2
+      elseif b == 0xED then need = 2; hi = 0x9F
+      elseif b >= 0xEE and b <= 0xEF then need = 2
+      elseif b == 0xF0 then need = 3; lo = 0x90
+      elseif b >= 0xF1 and b <= 0xF3 then need = 3
+      elseif b == 0xF4 then need = 3; hi = 0x8F
+      else vfail("invalid journal message byte array") end
+      for j = 1, need do
+        local cb = message:byte(i + j)
+        if not cb or cb < (j == 1 and lo or 0x80) or cb > (j == 1 and hi or 0xBF) then
+          vfail("invalid journal message byte array")
+        end
+      end
+      i = i + need + 1
+    end
+  end
+  if type(message) ~= "string" then return nil end
+  local marker_at = message:find(M.MARKER, 1, true)
+  if not marker_at then return nil end
+  local payload = M.json_decode(message:sub(marker_at + #M.MARKER))
+  if type(payload) ~= "table" or payload.schema ~= 1 then
+    vfail("unknown shadow record schema")
+  end
+  for _, spec in ipairs({ { "identity", 64 }, { "revision", 40 } }) do
+    local v = tostring(payload[spec[1]] or "")
+    if not v:match("^%x+$") or #v ~= spec[2]
+      or v:match("[^0-9a-f]") then
+      vfail("shadow record lacks a production " .. spec[1])
+    end
+  end
+  local status = payload.status
+  if status ~= "equal" and status ~= "different"
+    and status ~= "unready" and status ~= "settling" then
+    vfail("invalid shadow status")
+  end
+  local reasons = payload.differences
+  if type(reasons) ~= "table" or #reasons > 2 then vfail("invalid shadow differences") end
+  for _, r in ipairs(reasons) do
+    if r ~= "outputs" and r ~= "workspaces" and r ~= "not-ready" then
+      vfail("invalid shadow differences")
+    end
+  end
+  if (status == "equal" and #reasons > 0)
+    or (status == "different" and #reasons == 0) then
+    vfail("inconsistent shadow status")
+  end
+  for _, field in ipairs({ "sequence", "comparisons", "outputs", "workspaces" }) do
+    local v = payload[field]
+    if not is_int(v) or v < 0 or v > 2147483647 then
+      vfail("invalid shadow counter: " .. field)
+    end
+  end
+  if payload.outputs > 64 or payload.workspaces > 64 then
+    vfail("shadow list count exceeds bounds")
+  end
+  local problems = payload.problems
+  if type(problems) ~= "table" or #problems > 8 then vfail("invalid shadow problems") end
+  for _, p in ipairs(problems) do
+    if type(p) ~= "string" or not p:match("^[a-z%-]+$") or #p > 40 then
+      vfail("invalid shadow problems")
+    end
+  end
+  local cursor = entry.__CURSOR
+  if type(cursor) ~= "string" or cursor == "" or #cursor > 2048 then
+    vfail("missing/invalid journal cursor")
+  end
+  local rt = tonumber(entry.__REALTIME_TIMESTAMP)
+  if rt == nil then vfail("invalid journal timestamp") end
+  local when = math.floor(rt) / 1000000
+  if not (when > 0 and when < 1e12) then vfail("invalid journal timestamp") end
+  return { cursor, when, tostring(entry._BOOT_ID or ""),
+    tostring(entry._SYSTEMD_INVOCATION_ID or ""), M.json_encode(payload) }
+end
+
+local function shell_q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+
+-- Default journalctl runner: writes stdout to outfile, returns code, stderr.
+function M.default_runner(argv, outfile)
+  local errf = outfile .. ".err"
+  local parts = { "timeout", "-s", "KILL", "45" }
+  for _, a in ipairs(argv) do parts[#parts + 1] = shell_q(a) end
+  local cmd = table.concat(parts, " ") .. " >" .. shell_q(outfile)
+    .. " 2>" .. shell_q(errf)
+  local st = os.execute(cmd)
+  local code = 0
+  if type(st) == "number" then
+    code = st >= 256 and math.floor(st / 256) or st
+  end
+  local f = io.open(errf, "rb")
+  local err = f and f:read("*a") or ""
+  if f then f:close(); os.remove(errf) end
+  return code, err
+end
+
+function DB:collect(runner)
+  runner = runner or M.default_runner
+  local rows_q = self:query("SELECT max(time) FROM records")
+  local latest = rows_q[1] and tonumber(rows_q[1][1]) or nil
+  local since = latest and (latest - 300) or (os.time() - 86400)
+  local argv = { "journalctl", "--user", "-u", "tamlinux-shell.service",
+    "--no-pager", "--output=json", "--grep=" .. M.MARKER,
+    "--since=@" .. string.format("%d", math.floor(since)) }
+  local outfile = os.tmpname()
+  local ok, code, err = pcall(function()
+    return runner(argv, outfile)
+  end)
+  if not ok then
+    os.remove(outfile)
+    if type(code) == "table" and code.name == "CalledProcessError" then error(code, 0) end
+    fail("CalledProcessError", tostring(code))
+  end
+  local f = io.open(outfile, "rb")
+  local size = 0
+  if f then size = #f:read("*a"); f:seek("set", 0) end
+  if code == 1 and size == 0 and (err or ""):gsub("%s+", "") == "" then
+    if f then f:close() end
+    os.remove(outfile)
+    return 0
+  end
+  if code ~= 0 then
+    if f then f:close() end
+    os.remove(outfile)
+    fail("CalledProcessError",
+      ("Command '%s' returned non-zero exit status %s."):format(
+        table.concat(argv, " "), code)
+      .. ((err and err ~= "") and ("\n" .. err) or ""))
+  end
+  if size > M.MAX_BYTES then
+    if f then f:close() end
+    os.remove(outfile)
+    vfail("journal capture exceeds 64 MiB; shorten the collection interval")
+  end
+  local rows = {}
+  if f then
+    for line in f:lines() do
+      local rec = M.parse_record(line)
+      if rec then rows[#rows + 1] = rec end
+      if #rows > M.MAX_RECORDS then
+        f:close(); os.remove(outfile)
+        vfail("journal capture exceeds 50000 records")
+      end
+    end
+    f:close()
+  end
+  os.remove(outfile)
+  self:exec("BEGIN")
+  local ok2, result = pcall(function()
+    local n = self:insert(
+      "INSERT OR IGNORE INTO records VALUES (?, ?, ?, ?, ?)", rows)
+    self:exec("COMMIT")
+    return n
+  end)
+  if not ok2 then
+    pcall(function() self:exec("ROLLBACK") end)
+    error(result, 0)
+  end
+  return result
+end
+
+local function event_supported(rows, start, finish)
+  local before, after = {}, {}
+  for _, row in ipairs(rows) do
+    if row.time >= start - M.GAP_SECONDS and row.time <= start then
+      before[#before + 1] = row
+    end
+    if row.time >= finish and row.time <= finish + M.GAP_SECONDS then
+      after[#after + 1] = row
+    end
+  end
+  if #before == 0 or #after == 0 then return false end
+  if not (before[#before].status == "equal" and after[1].status == "equal") then
+    return false
+  end
+  for _, row in ipairs(rows) do
+    if row.time >= start and row.time <= finish and row.status ~= "equal" then
+      return false
+    end
+  end
+  return true
+end
+M.event_supported = event_supported
+
+function DB:summarize(now, identity)
+  local rows = {}
+  for _, r in ipairs(self:query(
+      "SELECT time, boot, invocation, payload FROM records ORDER BY time, cursor")) do
+    local row = M.json_decode(r[4])
+    row.time, row.boot, row.invocation = tonumber(r[1]), r[2], r[3]
+    rows[#rows + 1] = row
+  end
+  if #rows == 0 then
+    return { readyForAuthority = false, blockers = { "no archived shadow records" } }
+  end
+  identity = identity or rows[#rows].identity
+  local boundary = 0
+  for i, row in ipairs(rows) do
+    if row.identity ~= identity then boundary = i end
+  end
+  local kept = {}
+  for i = boundary + 1, #rows do
+    if rows[i].identity == identity then kept[#kept + 1] = rows[i] end
+  end
+  rows = kept
+  if #rows == 0 then
+    return { readyForAuthority = false,
+      blockers = { "identity is not the latest continuous trial" } }
+  end
+  local first_equal
+  for i, row in ipairs(rows) do
+    if row.status == "equal" then first_equal = i; break end
+  end
+  if not first_equal then
+    return { identity = identity, readyForAuthority = false,
+      blockers = { "no ready equal comparison" } }
+  end
+  local trimmed = {}
+  for i = first_equal, #rows do trimmed[#trimmed + 1] = rows[i] end
+  rows = trimmed
+  local raw_events = {}
+  for _, r in ipairs(self:query(
+      "SELECT kind, start, end, note FROM events WHERE identity=? ORDER BY start",
+      { identity })) do
+    raw_events[#raw_events + 1] =
+      { r[1], tonumber(r[2]), tonumber(r[3]), r[4] }
+  end
+  local valid_events = {}
+  for _, e in ipairs(raw_events) do
+    if e[2] >= rows[1].time and e[2] <= e[3] and e[3] <= now
+      and event_supported(rows, e[2], e[3]) then
+      valid_events[#valid_events + 1] = e
+    end
+  end
+  local counts = {}
+  for _, kind in ipairs(M.KINDS) do
+    local previous_end, count = -1.0, 0
+    for _, e in ipairs(valid_events) do
+      if e[1] == kind and e[2] > previous_end then
+        count = count + 1; previous_end = e[3]
+      end
+    end
+    counts[kind] = count
+  end
+  local gaps, missing = {}, 0
+  for i = 1, #rows - 1 do
+    local left, right = rows[i], rows[i + 1]
+    if left.boot == right.boot and left.invocation == right.invocation then
+      if right.sequence ~= left.sequence + 1 then missing = missing + 1 end
+    end
+    if right.time - left.time > M.GAP_SECONDS then
+      local explained = false
+      for _, e in ipairs(valid_events) do
+        if (e[1] == "suspend-resume" or e[1] == "cold-boot")
+          and e[2] >= left.time and e[2] <= left.time + M.GAP_SECONDS
+          and e[3] >= right.time - M.GAP_SECONDS and e[3] <= right.time then
+          explained = true; break
+        end
+      end
+      if not explained then
+        gaps[#gaps + 1] = { start = left.time, ["end"] = right.time }
+      end
+    end
+  end
+  local span = math.max(0, rows[#rows].time - rows[1].time)
+  local bad = 0
+  local revisions, seen = {}, {}
+  for _, row in ipairs(rows) do
+    if row.status ~= "equal" then bad = bad + 1 end
+    if not seen[row.revision] then
+      seen[row.revision] = true; revisions[#revisions + 1] = row.revision
+    end
+  end
+  table.sort(revisions)
+  local blockers = {}
+  if span < 14 * 86400 then blockers[#blockers + 1] = "14-day observation period incomplete" end
+  if now - rows[#rows].time > M.GAP_SECONDS then
+    blockers[#blockers + 1] = "latest heartbeat is stale"
+  end
+  if bad > 0 then
+    blockers[#blockers + 1] = "differences, unready state or sustained settling require review"
+  end
+  if #gaps > 0 then blockers[#blockers + 1] = "unexplained gaps in archived heartbeats" end
+  if missing > 0 then blockers[#blockers + 1] = "missing or reordered journal sequences" end
+  for _, kind in ipairs(M.KINDS) do
+    if counts[kind] < 3 then
+      blockers[#blockers + 1] = "required event coverage incomplete"; break
+    end
+  end
+  local gap_examples = {}
+  for i = 1, math.min(10, #gaps) do gap_examples[i] = gaps[i] end
+  return {
+    identity = identity, revisions = revisions,
+    firstEqual = rows[1].time, lastRecord = rows[#rows].time,
+    observedDays = math.floor(span / 86400 * 10000 + 0.5) / 10000,
+    records = #rows, nonEqualRecords = bad, events = counts,
+    sequenceGaps = missing,
+    unsupportedEvents = #raw_events - #valid_events,
+    unexplainedGapCount = #gaps, gapExamples = gap_examples,
+    readyForAuthority = #blockers == 0, blockers = blockers,
+  }
+end
+M.summarize = function(db, now, identity) return db:summarize(now, identity) end
+M.collect = function(db, runner) return db:collect(runner) end
+M.DB = DB
+
+ffi.cdef[[
+struct timespec_shadow { long tv_sec; long tv_nsec; };
+int clock_getpid(void);
+int clock_gettime(int clk_id, void *tp);
+]]
+local function now_secs()
+  local ts = ffi.new("struct timespec_shadow")
+  ffi.C.clock_gettime(0, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+M._now = now_secs
+
+local USAGE = [[usage: protocol-shadow [-h] [--database DATABASE]
+       {collect,summary,event} ...
+Archive and summarize the read-only compositor shadow trial.
 collect: save journal records in private XDG state, deduplicated by cursor.
 summary: report evidence span, differences, missing coverage and logging gaps.
 event KIND --start ISO --end ISO --note TEXT: attest an observed physical event.
+]]
 
-Event entries are human/agent evidence notes, never inferred from a successful
-command. They count only with equal records before and after the interval and
-no disagreement inside it. No command here controls the compositor.
-"""
-from __future__ import annotations
+function M.main(argv)
+  argv = argv or {}
+  local database, rest = nil, {}
+  local i = 1
+  while i <= #argv do
+    if argv[i] == "--database" then
+      database = argv[i + 1]; i = i + 2
+    elseif argv[i]:match("^%-%-database=") then
+      database = argv[i]:sub(#"--database=" + 1); i = i + 1
+    elseif argv[i] == "-h" or argv[i] == "--help" then
+      io.stdout:write(USAGE); return 0
+    else
+      rest[#rest + 1] = argv[i]; i = i + 1
+    end
+  end
+  local command = rest[1]
+  if not command then
+    io.stderr:write(USAGE)
+    io.stderr:write("protocol-shadow: error: the following arguments are required: command\n")
+    return 2
+  end
+  local state = os.getenv("XDG_STATE_HOME")
+  if not state or state == "" then
+    state = (os.getenv("HOME") or "") .. "/.local/state"
+  end
+  database = database or (state .. "/tamlinux/protocol-shadow/evidence.sqlite3")
+  local ok, result = pcall(function()
+    local db = M.database(database)
+    local ok2, res = pcall(function()
+      if command == "collect" then
+        return M.json_encode({ archived = db:collect() }) .. "\n"
+      elseif command == "summary" then
+        local identity
+        local j = 2
+        while j <= #rest do
+          if rest[j] == "--identity" then identity = rest[j + 1]; j = j + 2
+          elseif rest[j]:match("^%-%-identity=") then
+            identity = rest[j]:sub(#"--identity=" + 1); j = j + 1
+          else j = j + 1 end
+        end
+        return M.json_encode(db:summarize(now_secs(), identity), 0) .. "\n"
+      elseif command == "event" then
+        local kind, start_s, end_s, note
+        local j = 2
+        while j <= #rest do
+          local a = rest[j]
+          if a == "--start" then start_s = rest[j + 1]; j = j + 2
+          elseif a == "--end" then end_s = rest[j + 1]; j = j + 2
+          elseif a == "--note" then note = rest[j + 1]; j = j + 2
+          elseif a:match("^%-%-start=") then start_s = a:sub(9); j = j + 1
+          elseif a:match("^%-%-end=") then end_s = a:sub(7); j = j + 1
+          elseif a:match("^%-%-note=") then note = a:sub(8); j = j + 1
+          elseif not kind then kind = a; j = j + 1
+          else j = j + 1 end
+        end
+        local valid_kind = false
+        for _, k in ipairs(M.KINDS) do if k == kind then valid_kind = true end end
+        if not valid_kind then
+          error({ name = "__usage__", message = "invalid choice: " .. tostring(kind) }, 0)
+        end
+        if not start_s or not end_s or not note then
+          error({ name = "__usage__",
+            message = "the following arguments are required: --start, --end, --note" }, 0)
+        end
+        local start, finish = M.timestamp(start_s), M.timestamp(end_s)
+        local now = now_secs()
+        if not (start > 0 and start <= finish and finish <= now)
+          or not (note and #note >= 1 and #note <= 1024) then
+          vfail("invalid event interval or note length")
+        end
+        local summary = db:summarize(now)
+        if not summary.identity then
+          vfail("collect production shadow records before recording events")
+        end
+        db:insert("INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+          { { kind, start, finish, summary.identity, note } })
+        return "Event attestation recorded; summary checks its comparison coverage.\n"
+      else
+        error({ name = "__usage__", message = "invalid choice: " .. command }, 0)
+      end
+    end)
+    db:close()
+    if not ok2 then error(res, 0) end
+    return res
+  end)
+  if not ok then
+    if type(result) == "table" and result.name == "__usage__" then
+      io.stderr:write(USAGE)
+      io.stderr:write("protocol-shadow: error: " .. result.message .. "\n")
+      return 2
+    end
+    local msg = type(result) == "table" and result.message or tostring(result)
+    io.stderr:write("protocol-shadow: " .. msg .. "\n")
+    return 1
+  end
+  io.stdout:write(result)
+  return 0
+end
 
-import argparse
-import datetime as dt
-import json
-import os
-import re
-import sqlite3
-import subprocess
-import tempfile
-import time
-from pathlib import Path
-
-MARKER = "TAMLINUX_EVIDENCE protocol-shadow "
-KINDS = ("display-sleep-wake", "suspend-resume", "output-disconnect-reconnect",
-         "workspace-move", "desktop-mode-change", "cold-boot")
-GAP_SECONDS = 180
-MAX_BYTES = 64 * 1024 * 1024
-MAX_RECORDS = 50000
-
-
-def timestamp(value: str) -> float:
-    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        raise ValueError("event timestamps require a timezone")
-    return parsed.timestamp()
-
-
-def database(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise ValueError("refusing a symlink database")
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    os.close(fd)
-    db = sqlite3.connect(path)
-    db.execute("CREATE TABLE IF NOT EXISTS records (cursor TEXT PRIMARY KEY, "
-               "time REAL NOT NULL, boot TEXT NOT NULL, invocation TEXT NOT NULL, payload TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS events (kind TEXT NOT NULL, start REAL NOT NULL, "
-               "end REAL NOT NULL, identity TEXT NOT NULL, note TEXT NOT NULL, "
-               "UNIQUE(kind, start, end, identity))")
-    return db
-
-
-def parse_record(line: str) -> tuple | None:
-    if len(line) > 16384:
-        raise ValueError("oversized journal record")
-    entry = json.loads(line)
-    message = entry.get("MESSAGE", "")
-    # journalctl JSON encodes non-printable messages (including Quickshell's
-    # ANSI color escapes) as byte arrays rather than strings.
-    if isinstance(message, list):
-        if len(message) > 4096 or any(type(byte) is not int or not 0 <= byte <= 255 for byte in message):
-            raise ValueError("invalid journal message byte array")
-        message = bytes(message).decode("utf-8")
-    if not isinstance(message, str) or MARKER not in message:
-        return None
-    payload = json.loads(message.split(MARKER, 1)[1])
-    if not isinstance(payload, dict) or payload.get("schema") != 1:
-        raise ValueError("unknown shadow record schema")
-    for field, length in (("identity", 64), ("revision", 40)):
-        if not re.fullmatch(r"[0-9a-f]{" + str(length) + r"}", str(payload.get(field, ""))):
-            raise ValueError("shadow record lacks a production " + field)
-    status = payload.get("status")
-    if status not in ("equal", "different", "unready", "settling"):
-        raise ValueError("invalid shadow status")
-    reasons = payload.get("differences")
-    if not isinstance(reasons, list) or len(reasons) > 2 or any(
-        reason not in ("outputs", "workspaces", "not-ready") for reason in reasons
-    ):
-        raise ValueError("invalid shadow differences")
-    if (status == "equal" and reasons) or (status == "different" and not reasons):
-        raise ValueError("inconsistent shadow status")
-    for field in ("sequence", "comparisons", "outputs", "workspaces"):
-        value = payload.get(field)
-        if type(value) is not int or not 0 <= value <= 2147483647:
-            raise ValueError("invalid shadow counter: " + field)
-    if payload["outputs"] > 64 or payload["workspaces"] > 64:
-        raise ValueError("shadow list count exceeds bounds")
-    problems = payload.get("problems")
-    if not isinstance(problems, list) or len(problems) > 8 or any(
-        not isinstance(reason, str) or not re.fullmatch(r"[a-z-]{1,40}", reason) for reason in problems
-    ):
-        raise ValueError("invalid shadow problems")
-    cursor = entry.get("__CURSOR")
-    if not isinstance(cursor, str) or not cursor or len(cursor) > 2048:
-        raise ValueError("missing/invalid journal cursor")
-    when = int(entry["__REALTIME_TIMESTAMP"]) / 1000000
-    if not 0 < when < 1e12:
-        raise ValueError("invalid journal timestamp")
-    return cursor, when, str(entry.get("_BOOT_ID", "")), str(entry.get("_SYSTEMD_INVOCATION_ID", "")), json.dumps(payload, sort_keys=True)
-
-
-def collect(db: sqlite3.Connection) -> int:
-    # Re-read an overlap instead of trusting a cursor which may have been
-    # vacuumed. Cursor uniqueness makes retries/overlaps idempotent.
-    latest = db.execute("SELECT max(time) FROM records").fetchone()[0]
-    since = (latest - 300) if latest is not None else time.time() - 86400
-    argv = ["journalctl", "--user", "-u", "tamlinux-shell.service", "--no-pager",
-            "--output=json", "--grep=" + MARKER, "--since=@" + str(int(since))]
-    with tempfile.TemporaryFile() as output:
-        result = subprocess.run(argv, stdout=output, stderr=subprocess.PIPE, timeout=45, check=False)
-        if result.returncode == 1 and output.tell() == 0 and not result.stderr.strip():
-            return 0
-        if result.returncode != 0:
-            raise subprocess.CalledProcessError(result.returncode, argv, stderr=result.stderr)
-        if output.tell() > MAX_BYTES:
-            raise ValueError("journal capture exceeds 64 MiB; shorten the collection interval")
-        output.seek(0)
-        rows = []
-        for line in output:
-            record = parse_record(line.decode("utf-8"))
-            if record:
-                rows.append(record)
-            if len(rows) > MAX_RECORDS:
-                raise ValueError("journal capture exceeds 50000 records")
-    before = db.total_changes
-    with db:
-        db.executemany("INSERT OR IGNORE INTO records VALUES (?, ?, ?, ?, ?)", rows)
-    return db.total_changes - before
+local function is_main()
+  return arg and arg[0] and arg[0]:match("protocol%-shadow$") ~= nil
+end
+if is_main() then os.exit(M.main(arg)) end
+return M
 
 
-def event_supported(records: list[dict], start: float, end: float) -> bool:
-    before = [row for row in records if start - GAP_SECONDS <= row["time"] <= start]
-    after = [row for row in records if end <= row["time"] <= end + GAP_SECONDS]
-    inside = [row for row in records if start <= row["time"] <= end]
-    return bool(before and after and before[-1]["status"] == after[0]["status"] == "equal"
-                and all(row["status"] == "equal" for row in inside))
 
-
-def summarize(db: sqlite3.Connection, now: float, identity: str | None = None) -> dict:
-    rows = [dict(json.loads(payload), time=when, boot=boot, invocation=invocation)
-            for when, boot, invocation, payload in db.execute(
-                "SELECT time, boot, invocation, payload FROM records ORDER BY time, cursor")]
-    if not rows:
-        return {"readyForAuthority": False, "blockers": ["no archived shadow records"]}
-    identity = identity or rows[-1]["identity"]
-    # A return to an old identity starts a new period; never join separated runs.
-    boundary = max((i + 1 for i, row in enumerate(rows) if row["identity"] != identity), default=0)
-    rows = [row for row in rows[boundary:] if row["identity"] == identity]
-    if not rows:
-        return {"readyForAuthority": False, "blockers": ["identity is not the latest continuous trial"]}
-    first_equal = next((i for i, row in enumerate(rows) if row["status"] == "equal"), None)
-    if first_equal is None:
-        return {"identity": identity, "readyForAuthority": False, "blockers": ["no ready equal comparison"]}
-    rows = rows[first_equal:]
-    raw_events = list(db.execute("SELECT kind, start, end, note FROM events WHERE identity=? ORDER BY start", (identity,)))
-    valid_events = [(kind, start, end, note) for kind, start, end, note in raw_events
-                    if rows[0]["time"] <= start <= end <= now and event_supported(rows, start, end)]
-    counts = {kind: sum(event[0] == kind for event in valid_events) for kind in KINDS}
-    # Repeated or overlapping attestations cannot create three occurrences.
-    for kind in KINDS:
-        previous_end = -1.0
-        counts[kind] = 0
-        for event_kind, start, end, _ in valid_events:
-            if event_kind == kind and start > previous_end:
-                counts[kind] += 1
-                previous_end = end
-    gaps = []
-    missing_records = 0
-    for left, right in zip(rows, rows[1:]):
-        if (left["boot"], left["invocation"]) == (right["boot"], right["invocation"]):
-            if right["sequence"] != left["sequence"] + 1:
-                missing_records += 1
-        if right["time"] - left["time"] > GAP_SECONDS:
-            explained = any(kind in ("suspend-resume", "cold-boot")
-                            and left["time"] <= start <= left["time"] + GAP_SECONDS
-                            and right["time"] - GAP_SECONDS <= end <= right["time"]
-                            for kind, start, end, _ in valid_events)
-            if not explained:
-                gaps.append({"start": left["time"], "end": right["time"]})
-    span = max(0, rows[-1]["time"] - rows[0]["time"])
-    bad = [row for row in rows if row["status"] != "equal"]
-    blockers = []
-    if span < 14 * 86400:
-        blockers.append("14-day observation period incomplete")
-    if now - rows[-1]["time"] > GAP_SECONDS:
-        blockers.append("latest heartbeat is stale")
-    if bad:
-        blockers.append("differences, unready state or sustained settling require review")
-    if gaps:
-        blockers.append("unexplained gaps in archived heartbeats")
-    if missing_records:
-        blockers.append("missing or reordered journal sequences")
-    if any(count < 3 for count in counts.values()):
-        blockers.append("required event coverage incomplete")
-    return {"identity": identity, "revisions": sorted({row["revision"] for row in rows}),
-            "firstEqual": rows[0]["time"], "lastRecord": rows[-1]["time"],
-            "observedDays": round(span / 86400, 4), "records": len(rows),
-            "nonEqualRecords": len(bad), "events": counts,
-            "sequenceGaps": missing_records,
-            "unsupportedEvents": len(raw_events) - len(valid_events),
-            "unexplainedGapCount": len(gaps), "gapExamples": gaps[:10],
-            "readyForAuthority": not blockers, "blockers": blockers}
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    parser.add_argument("--database", type=Path, default=state / "tamlinux/protocol-shadow/evidence.sqlite3")
-    sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("collect")
-    summary = sub.add_parser("summary")
-    summary.add_argument("--identity")
-    event = sub.add_parser("event")
-    event.add_argument("kind", choices=KINDS)
-    event.add_argument("--start", required=True)
-    event.add_argument("--end", required=True)
-    event.add_argument("--note", required=True)
-    args = parser.parse_args()
-    try:
-        with database(args.database) as db:
-            if args.command == "collect":
-                print(json.dumps({"archived": collect(db)}))
-            elif args.command == "summary":
-                print(json.dumps(summarize(db, time.time(), args.identity), indent=2))
-            else:
-                start, end = timestamp(args.start), timestamp(args.end)
-                if not 0 < start <= end <= time.time() or not 1 <= len(args.note) <= 1024:
-                    raise ValueError("invalid event interval or note length")
-                result = summarize(db, time.time())
-                if "identity" not in result:
-                    raise ValueError("collect production shadow records before recording events")
-                db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)",
-                           (args.kind, start, end, result["identity"], args.note))
-                print("Event attestation recorded; summary checks its comparison coverage.")
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
-        parser.exit(1, f"protocol-shadow: {error}\n")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -142,17 +142,17 @@ static void calendar_helpers(const char *dir)
 	/* Helper resolution honors TAMLINUX_PLUGINS_DIR and TAMLINUX_BIN and rejects relative paths. */
 	g_autofree char *plugins_root = g_build_filename(dir, "plugins", NULL);
 	g_autofree char *plugin_dir = g_build_filename(plugins_root, "fred.clock", NULL);
-	g_autofree char *fetch_py = g_build_filename(plugin_dir, "fetch-events.py", NULL);
+	g_autofree char *fetch_lua = g_build_filename(plugin_dir, "fetch-events.lua", NULL);
 	assert(g_mkdir_with_parents(plugin_dir, 0700) == 0);
-	assert(tam_fs_write_atomic(fetch_py, "#!/usr/bin/python3\n", 19, 0, 0700) == 0);
+	assert(tam_fs_write_atomic(fetch_lua, "#!/usr/bin/luajit\n", 18, 0, 0700) == 0);
 	g_setenv("TAMLINUX_PLUGINS_DIR", plugins_root, true);
-	g_autofree char *found_plugin = clock_plugin_helper("fetch-events.py");
-	assert(found_plugin && !strcmp(found_plugin, fetch_py));
+	g_autofree char *found_plugin = clock_plugin_helper("fetch-events.lua");
+	assert(found_plugin && !strcmp(found_plugin, fetch_lua));
 	assert(!clock_plugin_helper("missing.py"));
 	g_setenv("TAMLINUX_PLUGINS_DIR", "relative/plugins", true);
-	assert(!clock_plugin_helper("fetch-events.py"));
+	assert(!clock_plugin_helper("fetch-events.lua"));
 	g_unsetenv("TAMLINUX_PLUGINS_DIR");
-	assert(g_unlink(fetch_py) == 0 && g_rmdir(plugin_dir) == 0 && g_rmdir(plugins_root) == 0);
+	assert(g_unlink(fetch_lua) == 0 && g_rmdir(plugin_dir) == 0 && g_rmdir(plugins_root) == 0);
 
 	g_autofree char *bin_dir = g_build_filename(dir, "bin", NULL);
 	g_autofree char *journal_bin = g_build_filename(bin_dir, "tam-launch-journal", NULL);

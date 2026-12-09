@@ -1,240 +1,641 @@
-#!/usr/bin/env python3
-"""tam-macro — Tamlinux text-expansion macro CLI and injection engine.
+#!/usr/bin/env luajit
+-- tam-macro -- Tamlinux text-expansion macro CLI and injection engine.
+local ffi = require("ffi")
+local bit = require("bit")
 
-Subcommands:
-  run <KEY>                          Injects the text macro for KEY into the active window.
-  sync                               Generates ~/.config/tamlinux/hypr/macros.lua and reloads Hyprland.
-  list [--json]                      Lists all configured macros.
-  add <KEY> <TEXT> [--desc <DESC>]   Adds or updates a macro.
-  remove <KEY>                       Removes a macro by key.
-"""
+ffi.cdef[[
+typedef int pid_t;
+typedef unsigned long size_t;
+typedef unsigned int mode_t;
+typedef unsigned long dev_t;
+typedef unsigned long ino_t;
+typedef unsigned long nlink_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+typedef long off_t;
+typedef long blksize_t;
+typedef long blkcnt_t;
+struct timespec { long tv_sec; long tv_nsec; };
+struct stat {
+  dev_t st_dev; ino_t st_ino; nlink_t st_nlink; mode_t st_mode; uid_t st_uid; gid_t st_gid;
+  int __pad0; dev_t st_rdev; off_t st_size; blksize_t st_blksize; blkcnt_t st_blocks;
+  struct timespec st_atim; struct timespec st_mtim; struct timespec st_ctim; long __glibc_reserved[3];
+};
+int mkdir(const char *path, mode_t mode);
+int fsync(int fd);
+int flock(int fd, int operation);
+int close(int fd);
+int unlink(const char *path);
+int rename(const char *oldpath, const char *newpath);
+int mkstemp(char *template);
+char *mkdtemp(char *template);
+pid_t fork(void);
+int setpgid(pid_t pid, pid_t group);
+int waitpid(pid_t pid, int *status, int options);
+int kill(int pid, int sig);
+int chdir(const char *path);
+int open(const char *path, int flags, ...);
+int dup2(int fd, int target);
+int execvp(const char *path, char *const argv[]);
+void _exit(int status);
+int clock_gettime(int clk, struct timespec *tp);
+int nanosleep(const struct timespec *req, struct timespec *rem);
+uid_t getuid(void);
+pid_t getpid(void);
+int access(const char *path, int mode);
+int fchmod(int fd, mode_t mode);
+unsigned int xkb_keysym_from_name(const char *name, int flags);
+int xkb_keysym_get_name(unsigned int keysym, char *buffer, size_t size);
+]]
+local C = ffi.C
+local M = {}
+M.VERSION = "0.5.0"
+local MAX_MACRO_TEXT = 10000
+M.MAX_MACRO_TEXT = MAX_MACRO_TEXT
 
-from __future__ import annotations
+local function dexp(msg) return { __tam_error = true, msg = msg } end
+local function raise(msg) error(dexp(msg), 0) end
+M._raise = raise
 
-import argparse
-import ctypes
-import ctypes.util
-import fcntl
-from functools import lru_cache
-import re
-import shlex
-from contextlib import contextmanager
-import json
-import os
-import pwd
-import subprocess
-import sys
-import tempfile
-import time
-from pathlib import Path
+local function sleep(sec)
+  local whole = math.floor(sec)
+  C.nanosleep(ffi.new("struct timespec", { whole, math.floor((sec - whole) * 1e9) }), nil)
+end
+local function monotonic()
+  local t = ffi.new("struct timespec[1]")
+  C.clock_gettime(1, t)
+  return tonumber(t[0].tv_sec) + tonumber(t[0].tv_nsec) / 1e9
+end
+local function errno_msg()
+  return ffi.string(ffi.C.strerror(ffi.errno()))
+end
+ffi.cdef[[char *strerror(int errnum);]]
 
-VERSION = "0.5.0"
-MAX_MACRO_TEXT = 10000
+local function mkdir_p(path)
+  if path == "" or path == "." then return true end
+  local parts = {}
+  for p in path:gmatch("[^/]+") do parts[#parts + 1] = p end
+  local cur = path:sub(1, 1) == "/" and "" or "."
+  for _, p in ipairs(parts) do
+    cur = cur .. "/" .. p
+    if C.mkdir(cur, tonumber("777", 8)) ~= 0 then
+      local e = ffi.errno()
+      if e ~= 17 then raise(cur .. ": " .. errno_msg()) end
+    end
+  end
+  return true
+end
+local function dirname(path) return path:match("^(.*)/[^/]*$") or "." end
+local function basename(path) return path:match("[^/]*$") end
+local function is_abs(path) return path:sub(1, 1) == "/" end
+local function join_path(a, b)
+  if a:sub(-1) == "/" then return a .. b end
+  return a .. "/" .. b
+end
+local function path_exists(path) return C.access(path, 0) == 0 end
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then raise(path .. ": " .. errno_msg()) end
+  local data = f:read("*a"); f:close()
+  return data
+end
+local function try_read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read("*a"); f:close()
+  return data
+end
 
-KEY_TO_XKB: dict[str, str] = {
-    "/": "slash",
-    ".": "period",
-    ",": "comma",
-    "-": "minus",
-    "=": "equal",
-    ";": "semicolon",
-    "'": "apostrophe",
-    "[": "bracketleft",
-    "]": "bracketright",
-    "\\": "backslash",
-    "`": "grave",
-    " ": "space",
-    "+": "plus",
-    "*": "asterisk",
-    ":": "colon",
-    "<": "less",
-    ">": "greater",
-    "?": "question",
-    "!": "exclam",
-    "@": "at",
-    "#": "numbersign",
-    "$": "dollar",
-    "%": "percent",
-    "^": "asciicircum",
-    "&": "ampersand",
-    "(": "parenleft",
-    ")": "parenright",
-    "_": "underscore",
-    "{": "braceleft",
-    "}": "braceright",
-    "|": "bar",
-    "~": "asciitilde",
-    '"': "quotedbl",
+-- Minimal JSON (RFC 8259), Python-compatible shapes.
+local json = {}
+json.null = setmetatable({}, { __tostring = function() return "null" end })
+local function json_array(t) return setmetatable(t or {}, { __json_array = true }) end
+json.array = json_array
+local function is_array(t)
+  if type(t) ~= "table" then return false end
+  local mt = getmetatable(t)
+  if mt and mt.__json_array then return true end
+  local n = #t
+  if n == 0 then return false end
+  local c = 0
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end
+    c = c + 1
+  end
+  return c == n
+end
+json.is_array = is_array
+local ESC = { ['"'] = '\\"', ['\\'] = '\\\\', ['\b'] = '\\b', ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
+local function enc_str(s)
+  if not s:find('[%z\1-\31"\\]') then return '"' .. s .. '"' end
+  local out = { '"' }
+  for i = 1, #s do
+    local c = s:sub(i, i); local b = s:byte(i)
+    if ESC[c] then out[#out + 1] = ESC[c]
+    elseif b < 0x20 then out[#out + 1] = string.format("\\u%04x", b)
+    else out[#out + 1] = c end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+local function enc_val(v, opts, depth)
+  if v == nil or v == json.null then return "null" end
+  local tv = type(v)
+  if tv == "boolean" then return v and "true" or "false" end
+  if tv == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then raise("json: non-finite number") end
+    if math.floor(v) == v and math.abs(v) < 2^53 then return string.format("%.0f", v) end
+    local s = tostring(v)
+    if tonumber(s) == v then return s end
+    s = string.format("%.15g", v)
+    if tonumber(s) == v then return s end
+    return string.format("%.17g", v)
+  end
+  if tv == "string" then return enc_str(v) end
+  if tv == "cdata" then return tostring(v) end
+  if tv ~= "table" then raise("json: unsupported type " .. tv) end
+  local indent = opts.indent
+  local item_sep = opts.item_sep or (indent and "," or ", ")
+  local kv_sep = opts.kv_sep or ": "
+  if is_array(v) then
+    local n = #v
+    if n == 0 then return "[]" end
+    local parts = {}
+    local pad = indent and ("\n" .. string.rep(" ", indent * (depth + 1))) or ""
+    local close_pad = indent and ("\n" .. string.rep(" ", indent * depth)) or ""
+    for i = 1, n do parts[i] = pad .. enc_val(v[i], opts, depth + 1) end
+    return "[" .. table.concat(parts, item_sep) .. close_pad .. "]"
+  end
+  local keys = {}
+  local mt = getmetatable(v)
+  if mt and mt.__order and not opts.sort_keys then
+    local seen = {}
+    for _, k in ipairs(mt.__order) do if v[k] ~= nil then keys[#keys + 1] = k; seen[k] = true end end
+    for k in pairs(v) do if not seen[k] then keys[#keys + 1] = k end end
+  else
+    for k in pairs(v) do keys[#keys + 1] = k end
+  end
+  if #keys == 0 then return "{}" end
+  if opts.sort_keys then table.sort(keys) end
+  local parts = {}
+  local pad = indent and ("\n" .. string.rep(" ", indent * (depth + 1))) or ""
+  local close_pad = indent and ("\n" .. string.rep(" ", indent * depth)) or ""
+  for i = 1, #keys do
+    local k = keys[i]
+    parts[i] = pad .. enc_str(tostring(k)) .. kv_sep .. enc_val(v[k], opts, depth + 1)
+  end
+  return "{" .. table.concat(parts, item_sep) .. close_pad .. "}"
+end
+function json.encode(v, opts)
+  opts = opts or {}
+  if opts.compact then opts = { sort_keys = opts.sort_keys, item_sep = ",", kv_sep = ":" } end
+  return enc_val(v, opts, 0)
+end
+local function utf8_cp(cp)
+  if cp < 0x80 then return string.char(cp) end
+  if cp < 0x800 then return string.char(0xc0 + bit.rshift(cp, 6), 0x80 + bit.band(cp, 0x3f)) end
+  if cp < 0x10000 then return string.char(0xe0 + bit.rshift(cp, 12), 0x80 + bit.band(bit.rshift(cp, 6), 0x3f), 0x80 + bit.band(cp, 0x3f)) end
+  return string.char(0xf0 + bit.rshift(cp, 18), 0x80 + bit.band(bit.rshift(cp, 12), 0x3f), 0x80 + bit.band(bit.rshift(cp, 6), 0x3f), 0x80 + bit.band(cp, 0x3f))
+end
+function json.decode(str)
+  if type(str) ~= "string" then raise("json: expected string") end
+  local len, pos = #str, 1
+  local function skip_ws()
+    while pos <= len do local b = str:byte(pos); if b == 32 or b == 9 or b == 10 or b == 13 then pos = pos + 1 else break end end
+  end
+  local parse_value
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = str:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = str:sub(pos + 1, pos + 1); pos = pos + 2
+        if e == '"' then out[#out + 1] = '"'
+        elseif e == "\\" then out[#out + 1] = "\\"
+        elseif e == "/" then out[#out + 1] = "/"
+        elseif e == "b" then out[#out + 1] = "\b"
+        elseif e == "f" then out[#out + 1] = "\f"
+        elseif e == "n" then out[#out + 1] = "\n"
+        elseif e == "r" then out[#out + 1] = "\r"
+        elseif e == "t" then out[#out + 1] = "\t"
+        elseif e == "u" then
+          local hex = str:sub(pos, pos + 3); pos = pos + 4
+          local cp = tonumber(hex, 16) or 0
+          if cp >= 0xd800 and cp <= 0xdbff and str:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(str:sub(pos + 2, pos + 5), 16) or 0
+            if lo >= 0xdc00 and lo <= 0xdfff then cp = 0x10000 + (cp - 0xd800) * 0x400 + (lo - 0xdc00); pos = pos + 6 end
+          end
+          out[#out + 1] = utf8_cp(cp)
+        else raise("json: invalid escape") end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    raise("json: unterminated string")
+  end
+  parse_value = function()
+    skip_ws()
+    if pos > len then raise("json: unexpected end") end
+    local c = str:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local obj = {}
+      skip_ws(); if str:sub(pos, pos) == "}" then pos = pos + 1; return obj end
+      while true do
+        skip_ws(); local k = parse_string(); skip_ws()
+        if str:sub(pos, pos) ~= ":" then raise("json: expected ':'") end
+        pos = pos + 1; obj[k] = parse_value(); skip_ws()
+        local ch = str:sub(pos, pos)
+        if ch == "," then pos = pos + 1 elseif ch == "}" then pos = pos + 1; return obj else raise("json: expected ',' or '}'") end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local arr = json_array({})
+      skip_ws(); if str:sub(pos, pos) == "]" then pos = pos + 1; return arr end
+      while true do
+        arr[#arr + 1] = parse_value(); skip_ws()
+        local ch = str:sub(pos, pos)
+        if ch == "," then pos = pos + 1 elseif ch == "]" then pos = pos + 1; return arr else raise("json: expected ',' or ']'") end
+      end
+    elseif c == '"' then return parse_string()
+    elseif str:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif str:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif str:sub(pos, pos + 3) == "null" then pos = pos + 4; return json.null
+    else
+      local s = str:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or str:match("^%-?%d+%.?%d*", pos)
+      if not s then raise("json: invalid value") end
+      pos = pos + #s; return tonumber(s)
+    end
+  end
+  local v = parse_value(); skip_ws()
+  if pos <= len then raise("json: trailing characters") end
+  return v
+end
+function json.loads(s)
+  local ok, v = pcall(json.decode, s)
+  if ok then return v end
+  -- Python json error messages differ; keep prefix recognizable.
+  raise("Expecting value: line 1 column 1 (char 0)")
+end
+M.json = json
+
+-- subprocess: fork/execvp, temp-file capture, optional timeout/env/stdin.
+local function cmd_repr(argv)
+  local parts = {}
+  for i, a in ipairs(argv) do parts[i] = string.format("%q", tostring(a)):gsub("\\\n", "\\n") end
+  -- Python repr uses single quotes usually; keep readable bracket form.
+  local q = {}
+  for i, a in ipairs(argv) do
+    local s = tostring(a):gsub("\\", "\\\\"):gsub("'", "\\'")
+    q[i] = "'" .. s .. "'"
+  end
+  return "[" .. table.concat(q, ", ") .. "]"
+end
+M._cmd_repr = cmd_repr
+local function run_capture(argv, opts)
+  opts = opts or {}
+  assert(#argv > 0, "empty argv")
+  local cmd = {}
+  if opts.env then
+    cmd[#cmd + 1] = "/usr/bin/env"
+    if opts.clear_env then cmd[#cmd + 1] = "-i" end
+    cmd[#cmd + 1] = "--"
+    for k, v in pairs(opts.env) do cmd[#cmd + 1] = k .. "=" .. tostring(v) end
+  end
+  local base = #cmd
+  for i, v in ipairs(argv) do cmd[base + i] = v end
+  local cargv = ffi.new("char *[?]", #cmd + 1)
+  for i, v in ipairs(cmd) do
+    assert(not tostring(v):find("\0", 1, true), "invalid subprocess argument")
+    cargv[i - 1] = ffi.cast("char *", tostring(v))
+  end
+  local tmpl = (os.getenv("TMPDIR") or "/tmp") .. "/tam-proc-XXXXXX"
+  local buf = ffi.new("char[?]", #tmpl + 1, tmpl)
+  if C.mkdtemp(buf) == nil then raise("mkdtemp failed") end
+  local dir = ffi.string(buf)
+  local in_path, out_path, err_path = dir .. "/stdin", dir .. "/stdout", dir .. "/stderr"
+  local function cleanup() os.execute("/bin/rm -rf -- '" .. dir:gsub("'", "'\\''") .. "'") end
+  local okp, errp = pcall(function()
+    if opts.stdin ~= nil then local f = assert(io.open(in_path, "wb")); f:write(opts.stdin); f:close() end
+    local f = assert(io.open(out_path, "wb")); f:close()
+    f = assert(io.open(err_path, "wb")); f:close()
+  end)
+  if not okp then cleanup(); error(errp, 0) end
+  local pid = C.fork()
+  if pid == 0 then
+    C.setpgid(0, 0)
+    local paths = { opts.stdin ~= nil and in_path or "/dev/null", out_path, err_path }
+    for i = 1, 3 do
+      local flags = i == 1 and 0 or 1025
+      local fd = C.open(paths[i], flags)
+      if fd < 0 or C.dup2(fd, i - 1) < 0 then C._exit(127) end
+      if fd ~= i - 1 then C.close(fd) end
+    end
+    if opts.cwd then if C.chdir(opts.cwd) ~= 0 then C._exit(127) end end
+    C.execvp(cmd[1], cargv)
+    C._exit(127)
+  end
+  if pid < 0 then cleanup(); raise("fork failed") end
+  C.setpgid(pid, pid)
+  local timeout = opts.timeout
+  local deadline = timeout and (monotonic() + timeout) or nil
+  local code, timed_out = nil, false
+  while true do
+    local status = ffi.new("int[1]")
+    local r
+    repeat r = C.waitpid(pid, status, 1) until r >= 0 or ffi.errno() ~= 4
+    if r > 0 then
+      local sig = bit.band(status[0], 127)
+      code = sig == 0 and bit.rshift(status[0], 8) or -sig
+      break
+    end
+    if deadline and monotonic() >= deadline then
+      timed_out = true
+      C.kill(-pid, 9)
+      local st2 = ffi.new("int[1]")
+      repeat r = C.waitpid(pid, st2, 0) until r >= 0 or ffi.errno() ~= 4
+      local sig = bit.band(st2[0], 127)
+      code = sig == 0 and bit.rshift(st2[0], 8) or -sig
+      break
+    end
+    sleep(0.005)
+  end
+  local stdout = try_read_file(out_path) or ""
+  local stderr = try_read_file(err_path) or ""
+  cleanup()
+  if timed_out and opts.check then
+    raise("Command " .. cmd_repr(argv) .. " timed out after " .. tostring(opts.timeout) .. " seconds")
+  end
+  if opts.check and not timed_out and code ~= 0 then
+    raise("Command " .. cmd_repr(argv) .. " returned non-zero exit status " .. tostring(code) .. ".")
+  end
+  return { code = code, stdout = stdout, stderr = stderr, timed_out = timed_out or nil }
+end
+M._run_capture = run_capture
+M._deps = {
+  run = function(argv, opts) return run_capture(argv, opts) end,
+  sleep = sleep,
+  pwd_home = function()
+    local uid = tonumber(C.getuid())
+    local f = io.open("/etc/passwd", "r")
+    if f then
+      for line in f:lines() do
+        local u, _p, id, _g, _gecos, home = line:match("^([^:]*):([^:]*):([^:]*):([^:]*):([^:]*):([^:]*)")
+        if tonumber(id) == uid then f:close(); return home end
+      end
+      f:close()
+    end
+    return ""
+  end,
 }
+local function deps_run(argv, opts) return M._deps.run(argv, opts) end
 
+local KEY_TO_XKB = {
+  ["/"] = "slash", ["."] = "period", [","] = "comma", ["-"] = "minus", ["="] = "equal",
+  [";"] = "semicolon", ["'"] = "apostrophe", ["["] = "bracketleft", ["]"] = "bracketright",
+  ["\\"] = "backslash", ["`"] = "grave", [" "] = "space", ["+"] = "plus", ["*"] = "asterisk",
+  [":"] = "colon", ["<"] = "less", [">"] = "greater", ["?"] = "question", ["!"] = "exclam",
+  ["@"] = "at", ["#"] = "numbersign", ["$"] = "dollar", ["%"] = "percent", ["^"] = "asciicircum",
+  ["&"] = "ampersand", ["("] = "parenleft", [")"] = "parenright", ["_"] = "underscore",
+  ["{"] = "braceleft", ["}"] = "braceright", ["|"] = "bar", ["~"] = "asciitilde", ['"'] = "quotedbl",
+}
+local xkb_lib = nil
+local function load_xkb()
+  if xkb_lib then return xkb_lib end
+  local name = os.getenv("TAMLINUX_XKBCOMMON")
+  local candidates = {}
+  if name and name ~= "" then candidates[#candidates + 1] = name end
+  candidates[#candidates + 1] = "libxkbcommon.so.0"
+  candidates[#candidates + 1] = "xkbcommon"
+  local last_err
+  for _, cand in ipairs(candidates) do
+    local ok, lib = pcall(ffi.load, cand)
+    if ok then xkb_lib = lib; return lib end
+    last_err = lib
+  end
+  raise(tostring(last_err))
+end
+local xkb_cache = {}
+function M.to_xkb_keysym(key)
+  if type(key) ~= "string" then raise("Key must be text") end
+  if xkb_cache[key] then
+    local v = xkb_cache[key]
+    if type(v) == "table" then raise(v.msg) end
+    return v
+  end
+  local function fail(msg) xkb_cache[key] = dexp(msg); raise(msg) end
+  local clean = KEY_TO_XKB[key]
+  if not clean then clean = key:match("^%s*(.-)%s*$") end
+  local aliases = { ENTER = "Return", ESC = "Escape", PAGEUP = "Prior", PAGE_UP = "Prior", PAGEDOWN = "Next", PAGE_DOWN = "Next" }
+  local up = clean:upper()
+  if aliases[up] then clean = aliases[up] end
+  local code_digits = clean:lower():match("^code:(%d%d?%d?)$")
+  if code_digits and #code_digits <= 3 and clean:lower():match("^code:%d+$") then
+    local code = tonumber(code_digits)
+    if code >= 9 and code <= 255 then
+      local v = "code:" .. code
+      xkb_cache[key] = v; return v
+    end
+  end
+  if not clean:match("^[A-Za-z0-9_]+$") or #clean > 64 then fail("Unknown key: " .. key) end
+  local lib = load_xkb()
+  local symbol = lib.xkb_keysym_from_name(clean, 1)
+  if not symbol or symbol == 0 then fail("Unknown key: " .. key) end
+  local namebuf = ffi.new("char[128]")
+  lib.xkb_keysym_get_name(symbol, namebuf, 128)
+  local canonical = ffi.string(namebuf)
+  if canonical:sub(1, 6) == "Shift_" or canonical:sub(1, 8) == "Control_" or canonical:sub(1, 4) == "Alt_"
+    or canonical:sub(1, 5) == "Meta_" or canonical:sub(1, 6) == "Super_" or canonical:sub(1, 6) == "Hyper_" then
+    fail("Choose a key other than a modifier")
+  end
+  xkb_cache[key] = canonical
+  return canonical
+end
+function M.key_identity(key) return M.to_xkb_keysym(key):upper() end
 
-@lru_cache(maxsize=1024)
-def to_xkb_keysym(key: str) -> str:
-    """Resolve names case-insensitively, then emit XKB's canonical spelling."""
-    if not isinstance(key, str):
-        raise ValueError("Key must be text")
-    clean = KEY_TO_XKB.get(key, key.strip())
-    aliases = {"ENTER": "Return", "ESC": "Escape", "PAGEUP": "Prior",
-               "PAGE_UP": "Prior", "PAGEDOWN": "Next", "PAGE_DOWN": "Next"}
-    clean = aliases.get(clean.upper(), clean)
-    if re.fullmatch(r"code:[0-9]{1,3}", clean.lower()):
-        code = int(clean.split(":")[1])
-        if 9 <= code <= 255:
-            return f"code:{code}"
-    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", clean):
-        raise ValueError("Unknown key: " + key)
-    lib = ctypes.CDLL(os.environ.get("TAMLINUX_XKBCOMMON") or ctypes.util.find_library("xkbcommon") or "libxkbcommon.so.0")
-    lib.xkb_keysym_from_name.argtypes = [ctypes.c_char_p, ctypes.c_int]
-    lib.xkb_keysym_from_name.restype = ctypes.c_uint32
-    lib.xkb_keysym_get_name.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
-    symbol = lib.xkb_keysym_from_name(clean.encode("ascii"), 1)
-    if not symbol:
-        raise ValueError("Unknown key: " + key)
-    name = ctypes.create_string_buffer(128)
-    lib.xkb_keysym_get_name(symbol, name, len(name))
-    canonical = name.value.decode("ascii")
-    if canonical.startswith(("Shift_", "Control_", "Alt_", "Meta_", "Super_", "Hyper_")):
-        raise ValueError("Choose a key other than a modifier")
-    return canonical
-
-
-def key_identity(key: str) -> str:
-    return to_xkb_keysym(key).upper()
-
-
-def validate_macros(data) -> list[dict]:
-    if not isinstance(data, list) or len(data) > 512:
-        raise ValueError("Expected a list of at most 512 macros")
-    out, seen = [], set()
-    for item in data:
-        if not isinstance(item, dict):
-            raise ValueError("Invalid macro record")
-        key = key_identity(item.get("key", ""))
-        if key in seen:
-            raise ValueError("Duplicate macro key: " + key)
-        seen.add(key)
-        text = item.get("text", "")
-        desc = item.get("description", "")
-        if not isinstance(text, str) or not text or len(text) > MAX_MACRO_TEXT or "\0" in text:
-            raise ValueError("Macro text must contain 1–10,000 characters, without NUL")
-        if not isinstance(desc, str) or len(desc) > 512 or "\0" in desc:
-            raise ValueError("Description must contain at most 512 characters, without NUL")
-        out.append({"key": key, "text": text, "description": desc.strip()})
-    return out
-
-
-def get_config_dir() -> Path:
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg:
-        base = Path(xdg)
-    else:
-        home = os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir
-        base = Path(home) / ".config"
-    return base / "tamlinux"
-
-
-def get_macros_file() -> Path:
-    override = os.environ.get("TAMLINUX_MACROS_FILE")
-    if override:
-        return Path(override)
-    return get_config_dir() / "macros.json"
-
-
-def get_hypr_macros_file() -> Path:
-    override = os.environ.get("TAMLINUX_HYPR_MACROS_FILE")
-    if override:
-        return Path(override)
-    return get_config_dir() / "hypr" / "macros.lua"
-
-
-def get_pane_macros_file() -> Path:
-    override = os.environ.get("TAMLINUX_PANE_MACROS_FILE")
-    if override:
-        return Path(override)
-    return get_config_dir() / "tam-pane" / "macros.lua"
-
-
-def using_tam_pane() -> bool:
-    return bool(os.environ.get("TAM_PANE_SOCKET") and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
-
-
-def load_macros(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    return validate_macros(json.loads(path.read_text(encoding="utf-8")))
-
-
-def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as temp:
-        try:
-            temp.write(text)
-            temp.flush()
-            os.fsync(temp.fileno())
-            temp.close()
-            os.replace(temp.name, path)
-        finally:
-            if os.path.exists(temp.name):
-                os.unlink(temp.name)
-
-
-def save_macros(path: Path, macros: list[dict]) -> None:
-    atomic_write(path, json.dumps(validate_macros(macros), ensure_ascii=False, indent=2) + "\n")
-
-
-@contextmanager
-def locked(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another macro operation is still running; try again") from None
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def lua_string(text: str) -> str:
-    # JSON Unicode escapes are not Lua escapes. Encode control bytes as decimal.
-    out = []
-    for ch in text:
-        if ch in ('"', "\\"):
-            out.append("\\" + ch)
-        elif ord(ch) < 32 or ord(ch) == 127:
-            out.append("\\" + f"{ord(ch):03d}")
-        else:
-            out.append(ch)
-    return '"' + ''.join(out) + '"'
-
-
-def generated_lua(macros: list[dict], previous: str = "") -> str:
-    # Carry retired keys forward so repeated reloads cannot revive old macros.
-    # Recognize legacy SUPER chords when cleaning older macros.lua files (D217).
-    keys = set(re.findall(r'(?:META|SUPER) \+ ALT \+ ([A-Za-z0-9_:]+)', previous))
-    keys.update(to_xkb_keysym(m["key"]) for m in macros)
-    lines = ["-- Generated by tam-macro. Meta + Alt assignments take precedence.",
-             "-- Remove previous assignments before adding this exact set."]
-    keys.update(key.upper() for key in list(keys) if not key.startswith("code:"))
-    for key in sorted(keys):
-        lines.append(f'hl.unbind({lua_string("META + ALT + " + key)})')
-        lines.append(f'hl.unbind({lua_string("SUPER + ALT + " + key)})')
-    for m in macros:
-        key = to_xkb_keysym(m["key"])
-        # Preserve the invoked path (e.g. /usr/bin/tamlinux/tam-macro) rather
-        # than resolving symlinks into a versioned directory that may be pruned.
-        entry = os.environ.get("TAMLINUX_MACRO_ENTRY") or os.path.abspath(__file__)
-        if not os.path.isabs(entry):
-            raise ValueError("Macro entry point must be an absolute path")
-        command = shlex.join([entry, "run", key])
-        description = "Macro: " + (m["description"] or m["key"])
-        lines.append(f'hl.bind({lua_string("META + ALT + " + key)}, '
-                     f'function() run_macro({lua_string(command)}) end, '
-                     f'{{ release = true, description = {lua_string(description)} }})')
-    # Queue outside the compositor callback and wait on real modifier state.
-    # Never sleep or run clipboard tools in Hyprland's event loop.
-    prelude = r'''local function run_macro(command)
+function M.validate_macros(data)
+  if type(data) ~= "table" or is_array(data) == false and #data == 0 and getmetatable(data) == nil and next(data) ~= nil then
+    raise("Expected a list of at most 512 macros")
+  end
+  if type(data) ~= "table" or not (is_array(data) or (getmetatable(data) and getmetatable(data).__json_array)) then
+    -- empty array sentinel also accepted; plain empty table from internal callers treated as empty list
+    if not (type(data) == "table" and next(data) == nil) then raise("Expected a list of at most 512 macros") end
+  end
+  if #data > 512 then raise("Expected a list of at most 512 macros") end
+  local out, seen = json_array({}), {}
+  for _, item in ipairs(data) do
+    if type(item) ~= "table" or is_array(item) then raise("Invalid macro record") end
+    local key = M.key_identity(item.key or "")
+    if seen[key] then raise("Duplicate macro key: " .. key) end
+    seen[key] = true
+    local text, desc = item.text or "", item.description or ""
+    if type(text) ~= "string" or text == "" or #text > MAX_MACRO_TEXT or text:find("\0", 1, true) then
+      raise("Macro text must contain 1–10,000 characters, without NUL")
+    end
+    -- Python len() counts characters, not bytes; approximate with utf8 char count where multibyte present.
+    local function charlen(s) local n = 0; for _ in s:gmatch("[^\128-\191]") do n = n + 1 end; return n end
+    if charlen(text) > MAX_MACRO_TEXT then raise("Macro text must contain 1–10,000 characters, without NUL") end
+    if type(desc) ~= "string" or charlen(desc) > 512 or desc:find("\0", 1, true) then
+      raise("Description must contain at most 512 characters, without NUL")
+    end
+    out[#out + 1] = setmetatable({ key = key, text = text, description = desc:match("^%s*(.-)%s*$") }, { __order = { "key", "text", "description" } })
+  end
+  return out
+end
+function M.get_config_dir()
+  local xdg = os.getenv("XDG_CONFIG_HOME")
+  local base
+  if xdg and xdg ~= "" then base = xdg
+  else
+    local home = os.getenv("HOME")
+    if not home or home == "" then home = M._deps.pwd_home() end
+    base = join_path(home, ".config")
+  end
+  return join_path(base, "tamlinux")
+end
+function M.get_macros_file()
+  local o = os.getenv("TAMLINUX_MACROS_FILE")
+  if o and o ~= "" then return o end
+  return join_path(M.get_config_dir(), "macros.json")
+end
+function M.get_hypr_macros_file()
+  local o = os.getenv("TAMLINUX_HYPR_MACROS_FILE")
+  if o and o ~= "" then return o end
+  return join_path(join_path(M.get_config_dir(), "hypr"), "macros.lua")
+end
+function M.get_pane_macros_file()
+  local o = os.getenv("TAMLINUX_PANE_MACROS_FILE")
+  if o and o ~= "" then return o end
+  return join_path(join_path(M.get_config_dir(), "tam-pane"), "macros.lua")
+end
+function M.using_tam_pane()
+  local s = os.getenv("TAM_PANE_SOCKET")
+  local h = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  return (s ~= nil and s ~= "") and not (h ~= nil and h ~= "")
+end
+function M.load_macros(path)
+  if not path_exists(path) then return json_array({}) end
+  return M.validate_macros(json.loads(read_file(path)))
+end
+local function atomic_write_real(path, text)
+  mkdir_p(dirname(path))
+  local tmpl = join_path(dirname(path), "tmpXXXXXX")
+  local buf = ffi.new("char[?]", #tmpl + 1, tmpl)
+  local fd = C.mkstemp(buf)
+  if fd < 0 then raise(path .. ": " .. errno_msg()) end
+  local tmpname = ffi.string(buf)
+  local ok, err = pcall(function()
+    assert(C.write(fd, text, #text) == #text)
+    if C.fsync(fd) ~= 0 then raise(errno_msg()) end
+    C.close(fd); fd = -1
+    if C.rename(tmpname, path) ~= 0 then raise(path .. ": " .. errno_msg()) end
+  end)
+  if fd >= 0 then C.close(fd) end
+  if not ok then
+    if path_exists(tmpname) then C.unlink(tmpname) end
+    error(err, 0)
+  end
+end
+ffi.cdef[[ssize_t write(int fd, const void *buf, size_t count);]]
+M._deps.atomic_write = atomic_write_real
+function M.atomic_write(path, text) return M._deps.atomic_write(path, text) end
+function M.save_macros(path, macros)
+  M.atomic_write(path, json.encode(M.validate_macros(macros), { indent = 2 }) .. "\n")
+end
+function M.locked(path, fn)
+  mkdir_p(dirname(path))
+  -- open("a") equivalent: O_WRONLY|O_CREAT|O_APPEND
+  local existed = path_exists(path)
+  local fd = C.open(path, 1089, tonumber("666", 8))
+  if fd < 0 then raise(path .. ": " .. errno_msg()) end
+  if not existed then C.fchmod(fd, tonumber("644", 8)) end
+  if C.flock(fd, bit.bor(2, 4)) ~= 0 then
+    C.close(fd)
+    raise("Another macro operation is still running; try again")
+  end
+  local ok, err = pcall(fn)
+  C.flock(fd, 8); C.close(fd)
+  if not ok then error(err, 0) end
+end
+function M.lua_string(text)
+  local out = { '"' }
+  for i = 1, #text do
+    local ch = text:sub(i, i); local b = text:byte(i)
+    if ch == '"' or ch == "\\" then out[#out + 1] = "\\" .. ch
+    elseif b < 32 or b == 127 then out[#out + 1] = "\\" .. string.format("%03d", b)
+    else out[#out + 1] = ch end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+ffi.cdef[[char *getcwd(char *buf, size_t size);]]
+local function getcwd()
+  local buf = ffi.new("char[4096]")
+  if C.getcwd(buf, 4096) == nil then raise("getcwd: " .. errno_msg()) end
+  return ffi.string(buf)
+end
+local function abspath(p)
+  if is_abs(p) then
+    local parts = {}
+    for part in p:gmatch("[^/]+") do
+      if part == ".." then parts[#parts] = nil elseif part ~= "." then parts[#parts + 1] = part end
+    end
+    return "/" .. table.concat(parts, "/")
+  end
+  return abspath(getcwd() .. "/" .. p)
+end
+local script_source = debug.getinfo(1, "S").source:gsub("^@", "")
+M._script_path = script_source
+local function shlex_join(argv)
+  local parts = {}
+  for i, a in ipairs(argv) do
+    local s = tostring(a)
+    if s == "" then parts[i] = "''"
+    elseif s:find("[^%w@%+=:,./-]") then parts[i] = "'" .. s:gsub("'", "'\\''") .. "'"
+    else parts[i] = s end
+  end
+  return table.concat(parts, " ")
+end
+M.shlex_join = shlex_join
+local function macro_entry()
+  local entry = os.getenv("TAMLINUX_MACRO_ENTRY")
+  if entry and entry ~= "" then
+    if not is_abs(entry) then raise("Macro entry point must be an absolute path") end
+    return entry
+  end
+  return abspath(script_source)
+end
+local function sorted_keys(set)
+  local ks = {}
+  for k in pairs(set) do ks[#ks + 1] = k end
+  table.sort(ks)
+  return ks
+end
+function M.generated_lua(macros, previous)
+  previous = previous or ""
+  local keys = {}
+  for k in previous:gmatch("META %+ ALT %+ ([A-Za-z0-9_:]+)") do keys[k] = true end
+  for k in previous:gmatch("SUPER %+ ALT %+ ([A-Za-z0-9_:]+)") do keys[k] = true end
+  for _, m in ipairs(macros) do keys[M.to_xkb_keysym(m.key)] = true end
+  local extra = {}
+  for k in pairs(keys) do if k:sub(1, 5) ~= "code:" then extra[k:upper()] = true end end
+  for k in pairs(extra) do keys[k] = true end
+  local lines = {
+    "-- Generated by tam-macro. Meta + Alt assignments take precedence.",
+    "-- Remove previous assignments before adding this exact set.",
+  }
+  for _, key in ipairs(sorted_keys(keys)) do
+    lines[#lines + 1] = "hl.unbind(" .. M.lua_string("META + ALT + " .. key) .. ")"
+    lines[#lines + 1] = "hl.unbind(" .. M.lua_string("SUPER + ALT + " .. key) .. ")"
+  end
+  for _, m in ipairs(macros) do
+    local key = M.to_xkb_keysym(m.key)
+    local entry = macro_entry()
+    local command = shlex_join({ entry, "run", key })
+    local description = "Macro: " .. ((m.description and m.description ~= "") and m.description or m.key)
+    lines[#lines + 1] = "hl.bind(" .. M.lua_string("META + ALT + " .. key) .. ", "
+      .. "function() run_macro(" .. M.lua_string(command) .. ") end, "
+      .. "{ release = true, description = " .. M.lua_string(description) .. " })"
+  end
+  local prelude = [[local function run_macro(command)
   local function cancelled(message)
     hl.exec_cmd("notify-send 'Text macro' '" .. message .. "'")
   end
@@ -265,287 +666,355 @@ def generated_lua(macros: list[dict], previous: str = "") -> str:
   end
   ready()
 end
-'''
-    return prelude + "\n".join(lines) + "\n"
+]]
+  return prelude .. table.concat(lines, "\n") .. "\n"
+end
+function M.generated_pane_lua(macros)
+  local lines = { "-- Generated by tam-macro for tam-pane. Meta+Alt assignments take precedence." }
+  local entry = macro_entry()
+  for _, m in ipairs(macros) do
+    local key = M.to_xkb_keysym(m.key)
+    local command = shlex_join({ entry, "run", key })
+    local description = "Macro: " .. ((m.description and m.description ~= "") and m.description or m.key)
+    lines[#lines + 1] = "tp.bind(" .. M.lua_string("Meta+Alt+" .. key) .. ", "
+      .. "tp.dsp.spawn(" .. M.lua_string(command) .. ", true), "
+      .. "{ release = true, desc = " .. M.lua_string(description) .. " })"
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+local function err_msg(e)
+  if type(e) == "table" and e.msg then return e.msg end
+  return tostring(e)
+end
+M._err_msg = err_msg
+local function strip(s) return (s or ""):match("^%s*(.-)%s*$") end
+function M.checked_hypr(...)
+  local argv = { "hyprctl", ... }
+  local res = deps_run(argv, { timeout = 5, check = true })
+  return strip(res.stdout)
+end
+function M.checked_pane(...)
+  local argv = { "tam-pane", "msg", ... }
+  local res = deps_run(argv, { timeout = 5, check = true })
+  return strip(res.stdout)
+end
+local function reload_config_real()
+  if os.getenv("TAMLINUX_MACRO_SKIP_RELOAD") then return end
+  if M.using_tam_pane() then M.checked_pane("reload"); return end
+  local answer = M.checked_hypr("reload")
+  if answer:lower() ~= "ok" then raise("Hyprland reload failed: " .. answer) end
+  local errors = M.checked_hypr("configerrors")
+  if errors ~= "" then raise("Hyprland configuration errors: " .. errors:sub(1, 1000)) end
+end
+M._deps.reload_config = reload_config_real
+function M.reload_config() return M._deps.reload_config() end
+function M.commit_macros(macros, save)
+  if save == nil then save = true end
+  macros = M.validate_macros(macros)
+  local json_file, lua_file, pane_lua_file = M.get_macros_file(), M.get_hypr_macros_file(), M.get_pane_macros_file()
+  local paths = save and { lua_file, pane_lua_file, json_file } or { lua_file, pane_lua_file }
+  local old = {}
+  for _, p in ipairs(paths) do old[p] = path_exists(p) and read_file(p) or nil end
+  local ok, original = pcall(function()
+    M.atomic_write(lua_file, M.generated_lua(macros, old[lua_file] or ""))
+    M.atomic_write(pane_lua_file, M.generated_pane_lua(macros))
+    if save then M.save_macros(json_file, macros) end
+    M.reload_config()
+  end)
+  if ok then return end
+  local recovery_errors = {}
+  for _, path in ipairs(paths) do
+    local content = old[path]
+    local rok, rerr = pcall(function()
+      if content == nil then
+        if path_exists(path) then C.unlink(path) end
+      else M.atomic_write(path, content) end
+    end)
+    if not rok then recovery_errors[#recovery_errors + 1] = "could not restore " .. path .. ": " .. err_msg(rerr) end
+  end
+  local cok, cerr = pcall(function()
+    if not os.getenv("TAMLINUX_MACRO_SKIP_RELOAD") and not M.using_tam_pane() then
+      local keys = {}
+      for _, m in ipairs(macros) do keys[M.to_xkb_keysym(m.key)] = true end
+      local extra = {}
+      for k in pairs(keys) do if k:sub(1, 5) ~= "code:" then extra[k:upper()] = true end end
+      for k in pairs(extra) do keys[k] = true end
+      local parts = {}
+      for _, k in ipairs(sorted_keys(keys)) do
+        parts[#parts + 1] = "hl.unbind(" .. M.lua_string("META + ALT + " .. k) .. ")"
+        parts[#parts + 1] = "hl.unbind(" .. M.lua_string("SUPER + ALT + " .. k) .. ")"
+      end
+      local cleanup = table.concat(parts, "; ")
+      if cleanup ~= "" then M.checked_hypr("eval", cleanup) end
+    end
+  end)
+  if not cok then recovery_errors[#recovery_errors + 1] = "could not remove partial bindings: " .. err_msg(cerr) end
+  local rok2, rerr2 = pcall(function() M.reload_config() end)
+  if not rok2 then recovery_errors[#recovery_errors + 1] = "could not reload restored bindings: " .. err_msg(rerr2) end
+  if #recovery_errors > 0 then
+    raise(err_msg(original) .. "; recovery failed: " .. table.concat(recovery_errors, "; "))
+  end
+  error(original, 0)
+end
+local function lock_path_for(macros_file)
+  -- Path.with_suffix(".lock") replaces extension
+  local base = macros_file:gsub("%.[^/]*$", "")
+  return base .. ".lock"
+end
+M._lock_path_for = lock_path_for
+function M.run_sync(pane_only)
+  pane_only = pane_only or false
+  M.locked(lock_path_for(M.get_macros_file()), function()
+    local macros = M.load_macros(M.get_macros_file())
+    if not pane_only then M.commit_macros(macros, false); return end
+    local path = M.get_pane_macros_file()
+    local content = M.generated_pane_lua(macros)
+    if not path_exists(path) or read_file(path) ~= content then M.atomic_write(path, content) end
+  end)
+end
+function M.parse_pane_focused(output)
+  for line in (output .. "\n"):gmatch("(.-)\n") do
+    if line:sub(1, 7) == "window\t" then
+      local fields = {}
+      for part in line:sub(8):gmatch("[^\t]+") do
+        local k, v = part:match("^([^=]*)=(.*)$")
+        if k then fields[k] = v end
+      end
+      return { address = fields.id or "", class = fields.app_id or "", title = fields.title or "", tags = json_array({}) }
+    end
+  end
+  return {}
+end
+function M.active_window()
+  if M.using_tam_pane() then return M.parse_pane_focused(M.checked_pane("focused")) end
+  local data = json.loads(M.checked_hypr("activewindow", "-j"))
+  if type(data) ~= "table" or is_array(data) then raise("Could not determine the focused window") end
+  return data
+end
+function M.window_is_terminal(window)
+  local cls = tostring(window.class or ""):lower()
+  local tags = window.tags or {}
+  for i = 1, #tags do
+    if tostring(tags[i]):gsub("%*+$", "") == "terminal" then return true end
+  end
+  if cls == "foot" or cls == "org.codeberg.dnkl.foot" or cls == "kitty" or cls == "alacritty" or cls == "wezterm" or cls == "tam-last" then return true end
+  if cls:sub(1, 11) == "org.tamlinux." or cls:sub(1, 4) == "tui." then return true end
+  return false
+end
+function M.active_window_is_terminal() return M.window_is_terminal(M.active_window()) end
+function M.inject_text(text, expected_address)
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  if not runtime or runtime == "" then raise("Macros need a running desktop session") end
+  M.locked(join_path(runtime, "tamlinux-macro.lock"), function()
+    local target = M.active_window()
+    local address = target.address or ""
+    if type(address) ~= "string" or not address:match("^0x[0-9a-fA-F]+$") or address == "0x0" then
+      raise("Focus an application text field before running a macro")
+    end
+    if expected_address ~= nil and address ~= expected_address then
+      raise("Focus changed before the macro started; nothing pasted")
+    end
+    deps_run({ "tam-copy", "--type", "text/plain;charset=utf-8" }, { stdin = text, check = true, timeout = 3 })
+    local after = M.active_window()
+    if (after.address or "") ~= address then raise("Focus changed; macro was copied but not pasted") end
+    if M.using_tam_pane() then
+      local chord = M.window_is_terminal(target) and "Ctrl+Shift+v" or "Ctrl+v"
+      M.checked_pane("dispatch", "send_key_if_focused", address, chord)
+      M._deps.sleep(0.2)
+      return
+    end
+    local mods, key = "CTRL", "V"
+    if M.window_is_terminal(target) then mods = "CTRL SHIFT" end
+    local function send(state)
+      local expression = "hl.dsp.send_key_state({ mods = " .. M.lua_string(mods)
+        .. ", key = " .. M.lua_string(key) .. ", state = " .. M.lua_string(state)
+        .. ", window = " .. M.lua_string("address:" .. address) .. " })"
+      local answer = M.checked_hypr("dispatch", expression)
+      if answer:lower() ~= "ok" then raise("Paste dispatch failed: " .. answer) end
+    end
+    local ok_down, err_down = pcall(send, "down")
+    if not ok_down then
+      local ok_up, err_up = pcall(send, "up")
+      if not ok_up then
+        raise("Paste dispatch failed: " .. err_msg(err_down) .. "; key release also failed: " .. err_msg(err_up))
+      end
+      error(err_down, 0)
+    end
+    send("up")
+    M._deps.sleep(0.2)
+  end)
+end
+local HELP_TOP = [[usage: tam-macro [-h] [--version] {run,replace,sync,list,add,remove} ...
 
+Tamlinux text-expansion macro CLI and injection engine.
 
-def generated_pane_lua(macros: list[dict]) -> str:
-    lines = [
-        "-- Generated by tam-macro for tam-pane. Meta+Alt assignments take precedence.",
-    ]
-    entry = os.environ.get("TAMLINUX_MACRO_ENTRY") or os.path.abspath(__file__)
-    if not os.path.isabs(entry):
-        raise ValueError("Macro entry point must be an absolute path")
-    for m in macros:
-        key = to_xkb_keysym(m["key"])
-        command = shlex.join([entry, "run", key])
-        description = "Macro: " + (m["description"] or m["key"])
-        lines.append(
-            f'tp.bind({lua_string("Meta+Alt+" + key)}, '
-            f'tp.dsp.spawn({lua_string(command)}, true), '
-            f'{{ release = true, desc = {lua_string(description)} }})'
-        )
-    return "\n".join(lines) + "\n"
+positional arguments:
+  {run,replace,sync,list,add,remove}
+                        Subcommand to execute
 
-
-def checked_hypr(*args: str) -> str:
-    result = subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=5, check=True)
-    return result.stdout.strip()
-
-
-def checked_pane(*args: str) -> str:
-    result = subprocess.run(["tam-pane", "msg", *args], capture_output=True, text=True, timeout=5, check=True)
-    return result.stdout.strip()
-
-
-def reload_config() -> None:
-    if os.environ.get("TAMLINUX_MACRO_SKIP_RELOAD"):
-        return
-    if using_tam_pane():
-        checked_pane("reload")
-        return
-    answer = checked_hypr("reload")
-    if answer.lower() != "ok":
-        raise ValueError("Hyprland reload failed: " + answer)
-    errors = checked_hypr("configerrors")
-    if errors:
-        raise ValueError("Hyprland configuration errors: " + errors[:1000])
-
-
-def commit_macros(macros: list[dict], *, save: bool = True) -> None:
-    macros = validate_macros(macros)
-    json_file, lua_file, pane_lua_file = get_macros_file(), get_hypr_macros_file(), get_pane_macros_file()
-    paths = [lua_file, pane_lua_file, json_file] if save else [lua_file, pane_lua_file]
-    old = {p: p.read_text(encoding="utf-8") if p.exists() else None for p in paths}
-    try:
-        atomic_write(lua_file, generated_lua(macros, old[lua_file] or ""))
-        atomic_write(pane_lua_file, generated_pane_lua(macros))
-        if save:
-            save_macros(json_file, macros)
-        reload_config()
-    except Exception as original:
-        recovery_errors = []
-        for path, content in old.items():
-            try:
-                if content is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    atomic_write(path, content)
-            except Exception as error:
-                recovery_errors.append(f"could not restore {path}: {error}")
-        try:
-            if not os.environ.get("TAMLINUX_MACRO_SKIP_RELOAD") and not using_tam_pane():
-                # A failed reload may have registered some new bindings. Remove
-                # those before loading the restored file, including renamed keys.
-                keys = {to_xkb_keysym(m["key"]) for m in macros}
-                keys.update(k.upper() for k in list(keys) if not k.startswith("code:"))
-                cleanup_parts = []
-                for k in sorted(keys):
-                    cleanup_parts.append("hl.unbind(" + lua_string("META + ALT + " + k) + ")")
-                    cleanup_parts.append("hl.unbind(" + lua_string("SUPER + ALT + " + k) + ")")
-                cleanup = "; ".join(cleanup_parts)
-                if cleanup:
-                    checked_hypr("eval", cleanup)
-        except Exception as error:
-            recovery_errors.append(f"could not remove partial bindings: {error}")
-        try:
-            reload_config()
-        except Exception as error:
-            recovery_errors.append(f"could not reload restored bindings: {error}")
-        if recovery_errors:
-            raise ValueError(f"{original}; recovery failed: {'; '.join(recovery_errors)}") from original
-        raise
-
-
-def run_sync(pane_only: bool = False) -> None:
-    with locked(get_macros_file().with_suffix(".lock")):
-        macros = load_macros(get_macros_file())
-        if not pane_only:
-            commit_macros(macros, save=False)
-            return
-        path = get_pane_macros_file()
-        content = generated_pane_lua(macros)
-        if not path.exists() or path.read_text(encoding="utf-8") != content:
-            atomic_write(path, content)
-
-
-def parse_pane_focused(output: str) -> dict:
-    for line in output.splitlines():
-        if not line.startswith("window\t"):
-            continue
-        fields: dict[str, str] = {}
-        for part in line.split("\t")[1:]:
-            if "=" in part:
-                k, v = part.split("=", 1)
-                fields[k] = v
-        return {
-            "address": fields.get("id", ""),
-            "class": fields.get("app_id", ""),
-            "title": fields.get("title", ""),
-            "tags": [],
-        }
-    return {}
-
-
-def active_window() -> dict:
-    if using_tam_pane():
-        return parse_pane_focused(checked_pane("focused"))
-    data = json.loads(checked_hypr("activewindow", "-j"))
-    if not isinstance(data, dict):
-        raise ValueError("Could not determine the focused window")
-    return data
-
-
-def window_is_terminal(window: dict) -> bool:
-    cls = str(window.get("class", "")).lower()
-    return ("terminal" in [str(t).rstrip("*") for t in window.get("tags", [])]
-            or cls in ("foot", "org.codeberg.dnkl.foot", "kitty", "alacritty", "wezterm", "tam-last")
-            or cls.startswith(("org.tamlinux.", "tui.")))
-
-
-def active_window_is_terminal() -> bool:
-    return window_is_terminal(active_window())
-
-
-def inject_text(text: str, expected_address: str | None = None) -> None:
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        raise ValueError("Macros need a running desktop session")
-    # Do not queue: a queued request could paste into a different window.
-    with locked(Path(runtime) / "tamlinux-macro.lock"):
-        target = active_window()
-        address = target.get("address", "")
-        if not re.fullmatch(r"0x[0-9a-fA-F]+", address) or address == "0x0":
-            raise ValueError("Focus an application text field before running a macro")
-        if expected_address is not None and address != expected_address:
-            raise ValueError("Focus changed before the macro started; nothing pasted")
-        subprocess.run(["tam-copy", "--type", "text/plain;charset=utf-8"],
-                       input=text.encode("utf-8"), check=True, timeout=3)
-        if active_window().get("address") != address:
-            raise ValueError("Focus changed; macro was copied but not pasted")
-        if using_tam_pane():
-            chord = "Ctrl+Shift+v" if window_is_terminal(target) else "Ctrl+v"
-            checked_pane("dispatch", "send_key_if_focused", address, chord)
-            time.sleep(0.2)
-            return
-        mods, key = ("CTRL SHIFT", "V") if window_is_terminal(target) else ("CTRL", "V")
-        def send(state):
-            expression = ('hl.dsp.send_key_state({ mods = ' + lua_string(mods)
-                          + ', key = ' + lua_string(key) + ', state = ' + lua_string(state)
-                          + ', window = ' + lua_string("address:" + address) + ' })')
-            answer = checked_hypr("dispatch", expression)
-            if answer.lower() != "ok":
-                raise ValueError("Paste dispatch failed: " + answer)
-        # Native explicit modifiers avoid merging held Meta/Alt into the paste.
-        # Always release the same target, even on timeout or a focus change.
-        try:
-            send("down")
-        except Exception as original:
-            try:
-                send("up")
-            except Exception as error:
-                raise ValueError(f"Paste dispatch failed: {original}; key release also failed: {error}") from original
-            raise
-        else:
-            send("up")
-        # Allow clients to request the selection before another macro replaces it.
-        # Clipboard ownership stays with tam-copy; no racing restoration timer.
-        time.sleep(0.2)
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        prog="tam-macro",
-        description="Tamlinux text-expansion macro CLI and injection engine.",
-    )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
-
-    subparsers = parser.add_subparsers(dest="subcommand", help="Subcommand to execute")
-
-    run_parser = subparsers.add_parser("run", help="Inject macro text for key")
-    run_parser.add_argument("key", help="Key name (e.g. M, RETURN, F1)")
-    run_parser.add_argument("--target", help="Cancel if this triggering window is no longer active")
-
-    subparsers.add_parser("replace", help="Read {macros, expected} JSON from stdin and save atomically")
-
-    sync_parser = subparsers.add_parser("sync", help="Regenerate macro bindings")
-    sync_parser.add_argument("--pane-only", action="store_true",
-                             help="Prepare tam-pane bindings before session startup")
-
-    list_parser = subparsers.add_parser("list", help="List macros")
-    list_parser.add_argument("--json", action="store_true", help="Output JSON format")
-
-    add_parser = subparsers.add_parser("add", help="Add or update a macro")
-    add_parser.add_argument("key", help="Key name (e.g. M, 1, RETURN)")
-    add_parser.add_argument("text", help="Text phrase to inject")
-    add_parser.add_argument("--desc", default="", help="Optional description")
-
-    remove_parser = subparsers.add_parser("remove", help="Remove a macro")
-    remove_parser.add_argument("key", help="Key name to remove")
-
-    args = parser.parse_args()
-
-    if not args.subcommand:
-        parser.print_help(sys.stderr)
-        sys.exit(1)
-
-    macros_file = get_macros_file()
-
-    if args.subcommand == "run":
-        target_key = key_identity(args.key)
-        with locked(macros_file.with_suffix(".lock")):
-            macro = next((m for m in load_macros(macros_file) if m["key"] == target_key), None)
-        if not macro:
-            raise ValueError("No macro found for key: " + args.key)
-        inject_text(macro["text"], args.target)
-
-    elif args.subcommand == "replace":
-        request = json.loads(sys.stdin.read(6_000_001))
-        with locked(macros_file.with_suffix(".lock")):
-            if validate_macros(request["expected"]) != load_macros(macros_file):
-                raise ValueError("Macros changed in another window. Reopen the editor and try again.")
-            commit_macros(request["macros"])
-        print(json.dumps(load_macros(macros_file), ensure_ascii=False))
-
-    elif args.subcommand == "sync":
-        run_sync(args.pane_only)
-
-    elif args.subcommand == "list":
-        macros = load_macros(macros_file)
-        if args.json:
-            print(json.dumps(macros, indent=2))
-        else:
-            if not macros:
-                print("No macros configured.")
-            else:
-                for m in macros:
-                    desc = f" ({m['description']})" if m.get("description") else ""
-                    preview = m["text"].replace("\n", "\\n")
-                    if len(preview) > 50:
-                        preview = preview[:47] + "..."
-                    print(f"Meta + Alt + {m['key']}{desc}: \"{preview}\"")
-
-    elif args.subcommand == "add":
-        key = key_identity(args.key)
-        with locked(macros_file.with_suffix(".lock")):
-            macros = load_macros(macros_file)
-            macros = [m for m in macros if m["key"] != key]
-            macros.append({"key": key, "text": args.text, "description": args.desc})
-            commit_macros(macros)
-
-    elif args.subcommand == "remove":
-        key = key_identity(args.key)
-        with locked(macros_file.with_suffix(".lock")):
-            macros = load_macros(macros_file)
-            new_macros = [m for m in macros if m["key"] != key]
-            if len(new_macros) == len(macros):
-                raise ValueError(f"no macro found for key '{args.key}'")
-            commit_macros(new_macros)
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
-        sys.stderr.write(f"tam-macro: {error}\n")
-        sys.exit(1)
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+]]
+local function usage_error(msg)
+  io.stderr:write(msg .. "\n")
+  io.stderr:write(HELP_TOP)
+  error({ __exit = 2 }, 0)
+end
+local function char_list(s)
+  local out = {}
+  local i = 1
+  while i <= #s do
+    local b = s:byte(i)
+    local step = 1
+    if b >= 0xf0 then step = 4 elseif b >= 0xe0 then step = 3 elseif b >= 0xc0 then step = 2 end
+    out[#out + 1] = s:sub(i, i + step - 1)
+    i = i + step
+  end
+  return out
+end
+local function read_stdin_all(limit)
+  local data = io.stdin:read("*a") or ""
+  if limit then data = data:sub(1, limit) end
+  return data
+end
+local function main(argv)
+  argv = argv or arg
+  if #argv == 0 then
+    io.stderr:write(HELP_TOP)
+    error({ __exit = 1 }, 0)
+  end
+  local first = argv[1]
+  if first == "--version" then io.stdout:write("tam-macro " .. M.VERSION .. "\n"); return 0 end
+  if first == "-h" or first == "--help" then io.stdout:write(HELP_TOP); return 0 end
+  local sub = first
+  local rest = {}
+  for i = 2, #argv do rest[#rest + 1] = argv[i] end
+  local function parse_opts(args, allowed)
+    -- allowed: map flag -> "value"|"bool"; returns pos, opts
+    local pos, opts = {}, {}
+    local i = 1
+    while i <= #args do
+      local a = args[i]
+      if a:sub(1, 2) == "--" then
+        local k, v = a:match("^--([^=]+)=(.*)$")
+        local name = k or a:sub(3)
+        local kind = allowed[name]
+        if kind == "bool" then opts[name] = true
+        elseif kind == "value" then
+          if v ~= nil then opts[name] = v
+          elseif args[i + 1] ~= nil then i = i + 1; opts[name] = args[i]
+          else usage_error("tam-macro: error: argument --" .. name .. ": expected one argument") end
+        elseif name == "help" then
+          io.stdout:write(HELP_TOP); error({ __exit = 0 }, 0)
+        else usage_error("tam-macro: error: unrecognized arguments: " .. a) end
+      elseif a == "-h" then io.stdout:write(HELP_TOP); error({ __exit = 0 }, 0)
+      else pos[#pos + 1] = a end
+      i = i + 1
+    end
+    return pos, opts
+  end
+  local macros_file = M.get_macros_file()
+  if sub == "run" then
+    local pos, opts = parse_opts(rest, { target = "value" })
+    if #pos ~= 1 then usage_error("tam-macro: error: the following arguments are required: key") end
+    local target_key = M.key_identity(pos[1])
+    local found
+    M.locked(lock_path_for(macros_file), function()
+      for _, m in ipairs(M.load_macros(macros_file)) do if m.key == target_key then found = m end end
+    end)
+    if not found then raise("No macro found for key: " .. pos[1]) end
+    M.inject_text(found.text, opts.target)
+  elseif sub == "replace" then
+    local pos = parse_opts(rest, {})
+    if #pos ~= 0 then usage_error("tam-macro: error: unrecognized arguments: " .. pos[1]) end
+    local request = json.loads(read_stdin_all(6000001))
+    M.locked(lock_path_for(macros_file), function()
+      local expected = M.validate_macros(request.expected)
+      local current = M.load_macros(macros_file)
+      local function same(a, b)
+        if #a ~= #b then return false end
+        for i = 1, #a do
+          if a[i].key ~= b[i].key or a[i].text ~= b[i].text or a[i].description ~= b[i].description then return false end
+        end
+        return true
+      end
+      -- request.expected / macros may be nil -> validate raises appropriately in python (KeyError msg = key name)
+      if not same(expected, current) then raise("Macros changed in another window. Reopen the editor and try again.") end
+      M.commit_macros(request.macros)
+    end)
+    io.stdout:write(json.encode(M.load_macros(macros_file)) .. "\n")
+  elseif sub == "sync" then
+    local pos, opts = parse_opts(rest, { ["pane-only"] = "bool" })
+    if #pos ~= 0 then usage_error("tam-macro: error: unrecognized arguments: " .. pos[1]) end
+    M.run_sync(opts["pane-only"] or false)
+  elseif sub == "list" then
+    local pos, opts = parse_opts(rest, { json = "bool" })
+    if #pos ~= 0 then usage_error("tam-macro: error: unrecognized arguments: " .. pos[1]) end
+    local macros = M.load_macros(macros_file)
+    if opts.json then
+      io.stdout:write(json.encode(macros, { indent = 2 }) .. "\n")
+    else
+      if #macros == 0 then io.stdout:write("No macros configured.\n")
+      else
+        for _, m in ipairs(macros) do
+          local desc = (m.description and m.description ~= "") and " (" .. m.description .. ")" or ""
+          local chars = char_list((m.text:gsub("\n", "\\n")))
+          if #chars > 50 then
+            local preview = table.concat(chars, "", 1, 47) .. "..."
+            io.stdout:write("Meta + Alt + " .. m.key .. desc .. ": \"" .. preview .. "\"\n")
+          else
+            io.stdout:write("Meta + Alt + " .. m.key .. desc .. ": \"" .. table.concat(chars) .. "\"\n")
+          end
+        end
+      end
+    end
+  elseif sub == "add" then
+    local pos, opts = parse_opts(rest, { desc = "value" })
+    if #pos ~= 2 then usage_error("tam-macro: error: the following arguments are required: key, text") end
+    local key = M.key_identity(pos[1])
+    M.locked(lock_path_for(macros_file), function()
+      local macros = M.load_macros(macros_file)
+      local kept = json_array({})
+      for _, m in ipairs(macros) do if m.key ~= key then kept[#kept + 1] = m end end
+      kept[#kept + 1] = { key = key, text = pos[2], description = opts.desc or "" }
+      M.commit_macros(kept)
+    end)
+  elseif sub == "remove" then
+    local pos = parse_opts(rest, {})
+    if #pos ~= 1 then usage_error("tam-macro: error: the following arguments are required: key") end
+    local key = M.key_identity(pos[1])
+    M.locked(lock_path_for(macros_file), function()
+      local macros = M.load_macros(macros_file)
+      local kept = json_array({})
+      for _, m in ipairs(macros) do if m.key ~= key then kept[#kept + 1] = m end end
+      if #kept == #macros then raise("no macro found for key '" .. pos[1] .. "'") end
+      M.commit_macros(kept)
+    end)
+  else
+    io.stderr:write(HELP_TOP)
+    error({ __exit = 1 }, 0)
+  end
+  return 0
+end
+M.main = main
+local function is_main()
+  if not arg or not arg[0] then return false end
+  local a0 = arg[0]
+  local src = script_source
+  if a0 == src then return true end
+  -- compare absolute normalized forms (symlink-preserving)
+  local ok1, p1 = pcall(abspath, a0)
+  local ok2, p2 = pcall(abspath, src)
+  return ok1 and ok2 and p1 == p2
+end
+if is_main() then
+  local ok, res = pcall(main, arg)
+  if not ok then
+    if type(res) == "table" and res.__exit ~= nil then os.exit(res.__exit) end
+    io.stderr:write("tam-macro: " .. err_msg(res) .. "\n")
+    os.exit(1)
+  end
+  os.exit(res or 0)
+end
+return M

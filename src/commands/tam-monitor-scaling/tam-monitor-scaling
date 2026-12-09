@@ -41,28 +41,29 @@ usage() {
 }
 
 focused_monitor_json() {
-  tam-pane msg monitors 2>/dev/null | python3 -c '
-import json, sys
-for line in sys.stdin:
-    if not line.startswith("monitor\t"):
-        continue
-    f = {}
-    for part in line.rstrip("\n").split("\t")[1:]:
-        if "=" in part:
-            k, v = part.split("=", 1)
-            f[k] = v
-    if f.get("focused") == "1":
-        refresh_mhz = int(f.get("refresh", "60000") or "60000")
-        print(json.dumps({
-            "name": f.get("name", ""),
-            "scale": float(f.get("scale", "1.0")),
-            "width": int(f.get("phys_w") or f.get("w") or "0"),
-            "height": int(f.get("phys_h") or f.get("h") or "0"),
-            "refreshRate": (refresh_mhz / 1000.0) if refresh_mhz > 0 else 60.0,
-        }))
-        sys.exit(0)
-sys.exit(1)
-'
+  tam-pane msg monitors 2>/dev/null | awk -F '\t' '
+    function esc(s) { gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); return s }
+    $1 == "monitor" {
+      delete f
+      for (i = 2; i <= NF; i++) {
+        eq = index($i, "=")
+        if (eq) f[substr($i, 1, eq - 1)] = substr($i, eq + 1)
+      }
+      if (f["focused"] == "1") {
+        refresh_mhz = f["refresh"] + 0
+        if (!("refresh" in f) || f["refresh"] == "") refresh_mhz = 60000
+        width = f["phys_w"]; if (width == "") width = f["w"]
+        height = f["phys_h"]; if (height == "") height = f["h"]
+        scale_val = f["scale"] + 0
+        if (!("scale" in f) || f["scale"] == "") scale_val = 1.0
+        rate = 60.0; if (refresh_mhz > 0) rate = refresh_mhz / 1000.0
+        printf "{\"name\":\"%s\",\"scale\":%g,\"width\":%d,\"height\":%d,\"refreshRate\":%g}\n",
+          esc(f["name"]), scale_val, width + 0, height + 0, rate
+        found = 1
+        exit
+      }
+    }
+    END { exit(found ? 0 : 1) }'
 }
 
 focused_monitor_scale() {

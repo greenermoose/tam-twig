@@ -1,1116 +1,1412 @@
-#!/usr/bin/env python3
-"""Guarded display-layout preview, rollback, and persistence for fred.monitor."""
-
-import fcntl
-import importlib.util
-import json
-import os
-import re
-import secrets
-import stat
-import subprocess
-import sys
-import time
-from pathlib import Path
-
-MAX_INPUT = 64 * 1024
-MAX_OUTPUT = 1024 * 1024
-MAX_MONITORS = 16
-MAX_BACKUPS = 5
-MAX_PROFILES = 20
-MAX_PROFILE_NAME = 40
-OUTPUT_CLIENT_DEADLINE = 8.0
-STATE_FILE = "layout-transaction.json"
-LOCK_FILE = "layout-transaction.lock"
-PROFILES_FILE = "profiles.json"
-START_MARKER = "-- BEGIN fred.monitor managed displays"
-END_MARKER = "-- END fred.monitor managed displays"
-NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
-
-
-class LayoutError(Exception):
-    pass
-
-
-_BACKEND = None
-
-
-def live_actions():
-    return os.environ.get("TAMLINUX_COMPOSITOR_LIVE_ACTIONS") == "1"
-
-
-MODE_RE = re.compile(
-    r"^(?:preferred|[1-9]\d{0,4}x[1-9]\d{0,4}@[1-9]\d{0,3}(?:\.\d{1,3})?(?:Hz)?)$"
-)
-POSITION_RE = re.compile(r"^-?\d{1,6}x-?\d{1,6}$")
-
-
-class _LuaCommands:
-    @staticmethod
-    def require_output(name):
-        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
-            raise ValueError("output")
-        return name
-
-    @staticmethod
-    def require_mode(mode):
-        if not isinstance(mode, str) or not MODE_RE.fullmatch(mode):
-            raise ValueError("mode")
-        return mode
-
-    @staticmethod
-    def require_position(position):
-        if not isinstance(position, str) or not POSITION_RE.fullmatch(position):
-            raise ValueError("position")
-        return position
-
-    @staticmethod
-    def format_scale(value):
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-            raise ValueError("scale")
-        if isinstance(value, str):
-            if not re.fullmatch(r"\d+(?:\.\d+)?", value):
-                raise ValueError("scale")
-            number = float(value)
-        else:
-            number = float(value)
-        if number != number or number < 0.1 or number > 10:
-            raise ValueError("scale")
-        text = f"{number:.3f}".rstrip("0").rstrip(".")
-        if text in ("", "-0"):
-            raise ValueError("scale")
-        return text
-
-    @staticmethod
-    def require_transform(value):
-        if isinstance(value, bool):
-            raise ValueError("transform")
-        if isinstance(value, str) and value.isdigit():
-            value = int(value)
-        if not isinstance(value, int) or value < 0 or value > 7:
-            raise ValueError("transform")
-        return value
-
-    @classmethod
-    def monitor_rule_text(cls, output, *, disabled, mode=None, position=None, scale=None, transform=None):
-        name = cls.require_output(output)
-        if not isinstance(disabled, bool):
-            raise ValueError("monitor-rule")
-        if disabled:
-            return f'hl.monitor({{ output = "{name}", disabled = true }})'
-        shown_mode = cls.require_mode(mode)
-        shown_position = cls.require_position(position)
-        shown_scale = cls.format_scale(scale)
-        if transform is None:
-            return (
-                f'hl.monitor({{ output = "{name}", mode = "{shown_mode}", '
-                f'position = "{shown_position}", scale = {shown_scale} }})'
-            )
-        shown_transform = cls.require_transform(transform)
-        return (
-            f'hl.monitor({{ output = "{name}", mode = "{shown_mode}", '
-            f'position = "{shown_position}", scale = {shown_scale}, '
-            f"transform = {shown_transform}, disabled = false }})"
-        )
-
-
-class _LuaBackend:
-    commands = _LuaCommands
-
-    def __init__(self, backend_path):
-        self.backend_path = backend_path
-
-    def run(self, operation, payload=None):
-        argv = ["/usr/bin/luajit", "-E", self.backend_path, operation]
-        if payload is not None:
-            if isinstance(payload, (list, tuple)):
-                for item in payload:
-                    if isinstance(item, bool):
-                        argv.append("on" if item else "off")
-                    else:
-                        argv.append(str(item))
-            else:
-                argv.append(str(payload))
-        return subprocess.run(argv, capture_output=True, text=True, timeout=12.0, check=False)
-
-
-def load_backend():
-    global _BACKEND
-    if _BACKEND is not None:
-        return _BACKEND
-    root = os.environ.get("TAMLINUX_COMPOSITOR_COMMANDS", "")
-    if not root or not os.path.isabs(root):
-        raise LayoutError("compositor commands unavailable")
-    backend_path = os.path.join(root, "compositor_backend.lua")
-    commands_path = os.path.join(root, "compositor_commands.lua")
-    for path in (backend_path, commands_path):
-        if os.path.islink(path) or not os.path.isfile(path):
-            raise LayoutError("compositor commands unavailable")
-    _BACKEND = _LuaBackend(backend_path)
-    return _BACKEND
-
-
-def run_named(operation, payload=None):
-    try:
-        return load_backend().run(operation, payload)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise LayoutError("compositor command failed") from error
-
-
-def command_text(operation, payload=None):
-    result = run_named(operation, payload)
-    stdout = result.stdout or ""
-    stderr = result.stderr or ""
-    if len(stdout) > MAX_OUTPUT or len(stderr) > MAX_OUTPUT:
-        raise LayoutError("command output too large")
-    if result.returncode != 0:
-        raise LayoutError(stderr.strip() or "compositor command failed")
-    return stdout
-
-
-def emit(ok, **fields):
-    fields["ok"] = ok
-    print(json.dumps(fields, separators=(",", ":")))
-
-
-def finite_number(value, label, minimum, maximum):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise LayoutError(f"invalid {label}")
-    if not minimum <= number <= maximum:
-        raise LayoutError(f"{label} out of range")
-    return number
-
-
-def validate_layout(value):
-    if not isinstance(value, list) or not 1 <= len(value) <= MAX_MONITORS:
-        raise LayoutError("layout must contain 1 to 16 displays")
-    result = []
-    names = set()
-    enabled_count = 0
-    for raw in value:
-        if not isinstance(raw, dict):
-            raise LayoutError("display entry must be an object")
-        name = raw.get("name", "")
-        if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in names:
-            raise LayoutError("invalid or duplicate output name")
-        names.add(name)
-        enabled = bool(raw.get("enabled", True))
-        if enabled:
-            enabled_count += 1
-        width = int(finite_number(raw.get("width", 0), "width", 320 if enabled else 0, 16384))
-        height = int(finite_number(raw.get("height", 0), "height", 200 if enabled else 0, 16384))
-        refresh = finite_number(raw.get("refreshRate", 60), "refresh rate", 20 if enabled else 0, 1000)
-        x = int(finite_number(raw.get("x", 0), "x", -32768, 32768))
-        y = int(finite_number(raw.get("y", 0), "y", -32768, 32768))
-        scale = finite_number(raw.get("scale", 1), "scale", 0.5, 4)
-        transform = int(finite_number(raw.get("transform", 0), "transform", 0, 7))
-        result.append({
-            "name": name,
-            "enabled": enabled,
-            "width": width,
-            "height": height,
-            "refreshRate": refresh,
-            "x": x,
-            "y": y,
-            "scale": scale,
-            "transform": transform,
-        })
-    if enabled_count == 0:
-        raise LayoutError("at least one display must remain enabled")
-    return result
-
-
-def number_text(value, precision=3):
-    text = f"{float(value):.{precision}f}".rstrip("0").rstrip(".")
-    return text or "0"
-
-
-def rule_fields(display):
-    if not display["enabled"]:
-        return [display["name"], "disabled"]
-    mode = f'{display["width"]}x{display["height"]}@{number_text(display["refreshRate"])}'
-    position = f'{display["x"]}x{display["y"]}'
-    return [display["name"], mode, position, display["scale"], display["transform"]]
-
-
-def using_tam_pane():
-    return bool(os.environ.get("TAM_PANE_SOCKET")) and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-
-
-def lua_rule(display):
-    commands = load_backend().commands
-    fields = rule_fields(display)
-    if using_tam_pane():
-        name = commands.require_output(fields[0])
-        if fields[1] == "disabled":
-            return f'tp.monitor({{ output = "{name}", disabled = true }})'
-        shown_mode = commands.require_mode(fields[1])
-        shown_scale = commands.format_scale(fields[3])
-        shown_transform = commands.require_transform(fields[4])
-        return (
-            f'tp.monitor({{ output = "{name}", mode = "{shown_mode}", '
-            f'position = {{ {int(display["x"])}, {int(display["y"])} }}, '
-            f'scale = {shown_scale}, transform = {shown_transform} }})'
-        )
-    if fields[1] == "disabled":
-        return commands.monitor_rule_text(fields[0], disabled=True)
-    return commands.monitor_rule_text(
-        fields[0],
-        disabled=False,
-        mode=fields[1],
-        position=fields[2],
-        scale=fields[3],
-        transform=fields[4],
-    )
-
-
-def managed_block(layout):
-    return "\n".join([START_MARKER] + [lua_rule(display) for display in layout] + [END_MARKER])
-
-
-def replace_managed_block(text, layout):
-    if text.count(START_MARKER) != 1 or text.count(END_MARKER) != 1:
-        raise LayoutError("monitors.lua must contain exactly one fred.monitor managed block")
-    start = text.index(START_MARKER)
-    end = text.index(END_MARKER, start) + len(END_MARKER)
-    return text[:start] + managed_block(layout) + text[end:]
-
-
-def layouts_match(expected, actual):
-    actual_by_name = {item["name"]: item for item in actual}
-    if len(actual_by_name) != len(expected):
-        return False
-    for wanted in expected:
-        found = actual_by_name.get(wanted["name"])
-        if not found or bool(found["enabled"]) != bool(wanted["enabled"]):
-            return False
-        if not wanted["enabled"]:
-            continue
-        exact = ["width", "height", "x", "y", "transform"]
-        if any(int(found[key]) != int(wanted[key]) for key in exact):
-            return False
-        if abs(float(found["scale"]) - float(wanted["scale"])) > 0.01:
-            return False
-        if abs(float(found["refreshRate"]) - float(wanted["refreshRate"])) > 0.2:
-            return False
-    return True
-
-
-def capture_layout():
-    try:
-        monitors = json.loads(command_text("monitors-all"))
-    except (LayoutError, ValueError, json.JSONDecodeError) as error:
-        raise LayoutError(f"could not read current layout: {error}") from error
-    layout = []
-    for monitor in monitors:
-        scale = float(monitor.get("scale", 1)) or 1
-        layout.append({
-            "name": monitor.get("name", ""),
-            "enabled": not bool(monitor.get("disabled", False)),
-            "width": monitor.get("width", 1920),
-            "height": monitor.get("height", 1080),
-            "refreshRate": monitor.get("refreshRate", 60),
-            "x": monitor.get("x", 0),
-            "y": monitor.get("y", 0),
-            "scale": scale,
-            "transform": monitor.get("transform", 0),
-        })
-    return validate_layout(layout)
-
-
-def find_tam_pane_output():
-    tam_bin = os.environ.get("TAMLINUX_BIN", "")
-    if tam_bin:
-        if not os.path.isabs(tam_bin):
-            raise LayoutError("TAMLINUX_BIN must be an absolute path")
-        candidates = [os.path.join(tam_bin, "tam-pane-output")]
-    else:
-        candidates = []
-        here = Path(os.path.realpath(__file__))
-        if (
-            len(here.parents) >= 5
-            and here.parents[0].name == "fred.monitor"
-            and here.parents[1].name == "plugins"
-            and here.parents[2].name == "tamlinux"
-            and here.parents[3].name == "share"
-        ):
-            candidates.append(str(here.parents[4] / "bin" / "tam-pane-output"))
-        candidates.extend([
-            "/usr/bin/tamlinux/tam-pane-output",
-            "/usr/lib/tamlinux/current/bin/tam-pane-output",
-        ])
-        home = os.environ.get("HOME", "")
-        if home and os.path.isabs(home):
-            candidates.append(os.path.join(home, ".local", "bin", "tam-pane-output"))
-    for candidate in candidates:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    raise LayoutError("tam-pane-output helper unavailable")
-
-
-def tam_pane_output_env():
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
-    if not runtime_dir or not os.path.isabs(runtime_dir):
-        raise LayoutError("XDG_RUNTIME_DIR is unavailable")
-    wayland_display = os.environ.get("WAYLAND_DISPLAY", "")
-    if not wayland_display or not NAME_RE.fullmatch(wayland_display):
-        raise LayoutError("WAYLAND_DISPLAY is unavailable")
-    return {
-        "XDG_RUNTIME_DIR": runtime_dir,
-        "WAYLAND_DISPLAY": wayland_display,
-    }
-
-
-def tam_pane_output_args(layout):
-    validated = validate_layout(layout)
-    args = []
-    for display in validated:
-        enabled = 1 if display["enabled"] else 0
-        width = int(display["width"]) if enabled else 0
-        height = int(display["height"]) if enabled else 0
-        refresh_mhz = int(round(float(display["refreshRate"]) * 1000)) if enabled else 0
-        x = int(display["x"])
-        y = int(display["y"])
-        scale = number_text(display["scale"], precision=3)
-        transform = int(display["transform"])
-        args.append(
-            f'{display["name"]},{enabled},{width},{height},{refresh_mhz},{x},{y},{scale},{transform}'
-        )
-    return args
-
-
-def apply_tam_pane_layout(layout):
-    helper = find_tam_pane_output()
-    argv = [helper] + tam_pane_output_args(layout)
-    env = tam_pane_output_env()
-    try:
-        result = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=OUTPUT_CLIENT_DEADLINE,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise LayoutError("tam-pane-output timed out") from error
-    except OSError as error:
-        raise LayoutError(f"could not run tam-pane-output: {error}") from error
-    stdout = result.stdout or ""
-    stderr = result.stderr or ""
-    if len(stdout) > MAX_OUTPUT or len(stderr) > MAX_OUTPUT:
-        raise LayoutError("command output too large")
-    if result.returncode != 0:
-        raise LayoutError(stderr.strip() or f"tam-pane-output failed ({result.returncode})")
-
-
-def apply_layout(layout):
-    # Establish every enabled output before disabling any old output, so the
-    # compositor always retains a visible confirmation surface.
-    if not live_actions():
-        return
-    if using_tam_pane():
-        apply_tam_pane_layout(layout)
-        return
-    ordered = [item for item in layout if item["enabled"]] + [item for item in layout if not item["enabled"]]
-    for display in ordered:
-        try:
-            command_text("monitor-rule", rule_fields(display))
-        except LayoutError as error:
-            raise LayoutError(f'could not apply {display["name"]}: {error}') from error
-
-
-def apply_and_verify(layout, label="layout"):
-    apply_layout(layout)
-    if live_actions() and not layouts_match(layout, capture_layout()):
-        raise LayoutError(f"{label} readback does not match requested layout")
-
-
-def reconcile_restoration_layout(before, current):
-    before_by_name = {item["name"]: item for item in before}
-    reconciled = []
-    for cur in current:
-        prior = before_by_name.get(cur["name"])
-        reconciled.append(dict(prior) if prior is not None else dict(cur))
-    if reconciled and not any(item["enabled"] for item in reconciled):
-        first = dict(reconciled[0])
-        cur_first = current[0]
-        first["enabled"] = True
-        if int(first["width"]) < 320 or int(first["height"]) < 200 or float(first["refreshRate"]) < 20:
-            first["width"] = cur_first["width"]
-            first["height"] = cur_first["height"]
-            first["refreshRate"] = cur_first["refreshRate"]
-            first["scale"] = cur_first["scale"]
-            first["transform"] = cur_first["transform"]
-        reconciled[0] = first
-    return validate_layout(reconciled)
-
-
-def restore_layout(before, current=None):
-    if not live_actions():
-        apply_and_verify(before, "restoration")
-        return
-    if current is not None:
-        before_names = {item["name"] for item in before}
-        current_names = {item["name"] for item in current}
-        if before_names != current_names:
-            apply_and_verify(reconcile_restoration_layout(before, current), "restoration")
-            return
-    try:
-        apply_layout(before)
-    except LayoutError:
-        try:
-            live_current = capture_layout()
-        except LayoutError:
-            live_current = None
-        if live_current is not None:
-            before_names = {item["name"] for item in before}
-            current_names = {item["name"] for item in live_current}
-            if before_names != current_names:
-                apply_and_verify(reconcile_restoration_layout(before, live_current), "restoration")
-                return
-        raise
-    actual = capture_layout()
-    if not layouts_match(before, actual):
-        before_names = {item["name"] for item in before}
-        actual_names = {item["name"] for item in actual}
-        if before_names != actual_names:
-            apply_and_verify(reconcile_restoration_layout(before, actual), "restoration")
-            return
-        raise LayoutError("restoration readback does not match requested layout")
-
-
-def runtime_directory():
-    base = os.environ.get("XDG_RUNTIME_DIR", "")
-    if not base or not os.path.isabs(base):
-        raise LayoutError("XDG_RUNTIME_DIR is unavailable")
-    base = os.path.join(base, "tamlinux")
-    base_fd = None
-    monitor_fd = None
-    try:
-        os.makedirs(base, mode=0o700, exist_ok=True)
-        base_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        info = os.fstat(base_fd)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
-            raise LayoutError("Tamlinux runtime directory ownership or mode is unsafe")
-        try:
-            os.mkdir("monitor", 0o700, dir_fd=base_fd)
-        except FileExistsError:
-            pass
-        monitor_fd = os.open("monitor", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base_fd)
-        info = os.fstat(monitor_fd)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise LayoutError("runtime directory ownership or mode is unsafe")
-        return os.path.join(base, "monitor")
-    except OSError as error:
-        raise LayoutError("runtime path is not a safe directory") from error
-    finally:
-        if monitor_fd is not None:
-            os.close(monitor_fd)
-        if base_fd is not None:
-            os.close(base_fd)
-
-
-def open_runtime(path):
-    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-
-
-def read_json_at(dir_fd, filename):
-    fd = None
-    try:
-        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) & 0o077
-            or info.st_size > MAX_INPUT
-        ):
-            raise LayoutError("unsafe transaction state")
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            fd = None
-            value = json.load(handle)
-        return value if isinstance(value, dict) else None
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        raise LayoutError(f"could not read transaction state: {error}")
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-def write_json_at(dir_fd, filename, value):
-    temporary = f".{filename}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = -1
-            json.dump(value, handle, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.rename(temporary, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        os.fsync(dir_fd)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-        try:
-            os.unlink(temporary, dir_fd=dir_fd)
-        except FileNotFoundError:
-            pass
-
-
-def clear_state(dir_fd):
-    try:
-        os.unlink(STATE_FILE, dir_fd=dir_fd)
-        os.fsync(dir_fd)
-    except FileNotFoundError:
-        pass
-
-
-def persist_layout(layout):
-    if not live_actions():
-        raise LayoutError("layout write recorded")
-    config_home = os.environ.get("XDG_CONFIG_HOME", "")
-    if not config_home:
-        home = os.environ.get("HOME", "")
-        if not home or not os.path.isabs(home):
-            raise LayoutError("configuration home is unavailable")
-        config_home = os.path.join(home, ".config")
-    created = False
-    if using_tam_pane():
-        requested = Path(config_home) / "tamlinux" / "tam-pane" / "monitors.lua"
-        if not os.path.lexists(requested):
-            created = True
-            requested.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    else:
-        requested = Path(config_home) / "tamlinux" / "hypr" / "monitors.lua"
-    dir_fd = None
-    temporary = None
-    try:
-        if created:
-            directory = requested.parent.resolve(strict=True)
-            target = directory / requested.name
-            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            current = f"{START_MARKER}\n{END_MARKER}\n"
-            previous_bytes = None
-            previous_mode = 0o600
-            updated = replace_managed_block(current, layout)
-            backup = create_backup(current.encode("utf-8"))
-        else:
-            target = requested.resolve(strict=True)
-            directory = target.parent
-            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            file_fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-            try:
-                info = os.fstat(file_fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MAX_OUTPUT:
-                    raise LayoutError("monitors.lua is not a safe regular file")
-                with os.fdopen(file_fd, "r", encoding="utf-8") as handle:
-                    file_fd = None
-                    current = handle.read(MAX_OUTPUT + 1)
-            finally:
-                if file_fd is not None:
-                    os.close(file_fd)
-            previous_bytes = current.encode("utf-8")
-            previous_mode = stat.S_IMODE(info.st_mode)
-            updated = replace_managed_block(current, layout)
-            backup = create_backup(previous_bytes)
-        temporary = f".monitors.lua.{secrets.token_hex(8)}.tmp"
-        out_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, previous_mode, dir_fd=dir_fd)
-        try:
-            with os.fdopen(out_fd, "w", encoding="utf-8") as handle:
-                out_fd = None
-                handle.write(updated)
-                handle.flush()
-                os.fsync(handle.fileno())
-        finally:
-            if out_fd is not None:
-                os.close(out_fd)
-        os.rename(temporary, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        temporary = None
-        os.fsync(dir_fd)
-        return target, previous_bytes, previous_mode, backup
-    except LayoutError:
-        raise
-    except (OSError, UnicodeError) as error:
-        raise LayoutError(f"could not persist monitors.lua: {error}")
-    finally:
-        if dir_fd is not None:
-            if temporary is not None:
-                try:
-                    os.unlink(temporary, dir_fd=dir_fd)
-                except OSError:
-                    pass
-            os.close(dir_fd)
-
-
-def private_state_directory():
-    base = os.environ.get("XDG_STATE_HOME", "")
-    if not base:
-        home = os.environ.get("HOME", "")
-        if not home or not os.path.isabs(home):
-            raise LayoutError("state home is unavailable")
-        base = os.path.join(home, ".local", "state")
-    if not os.path.isabs(base):
-        raise LayoutError("state home must be absolute")
-    base = os.path.join(base, "tamlinux")
-    plugin_dir = os.path.join(base, "monitor")
-    backup_dir = os.path.join(plugin_dir, "backups")
-    try:
-        os.makedirs(base, mode=0o700, exist_ok=True)
-        base_info = os.lstat(base)
-        if stat.S_ISLNK(base_info.st_mode) or not stat.S_ISDIR(base_info.st_mode) or base_info.st_uid != os.getuid():
-            raise LayoutError("state home ownership or type is unsafe")
-        for path in (plugin_dir, backup_dir):
-            try:
-                os.mkdir(path, 0o700)
-            except FileExistsError:
-                pass
-            info = os.lstat(path)
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-                raise LayoutError("backup path is not a directory")
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise LayoutError("backup directory ownership or mode is unsafe")
-        return backup_dir
-    except OSError as error:
-        raise LayoutError(f"could not prepare backup directory: {error}")
-
-
-def open_profile_directory():
-    plugin_dir = os.path.dirname(private_state_directory())
-    return os.open(plugin_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-
-
-def empty_profiles():
-    return {"schemaVersion": 1, "automatic": {}, "user": []}
-
-
-def read_profiles_at(dir_fd):
-    document = read_json_at(dir_fd, PROFILES_FILE)
-    if document is None:
-        return empty_profiles()
-    if document.get("schemaVersion") != 1:
-        raise LayoutError("unsupported saved-layout format")
-    automatic = document.get("automatic", {})
-    users = document.get("user", [])
-    if not isinstance(automatic, dict) or not isinstance(users, list) or len(users) > MAX_PROFILES:
-        raise LayoutError("saved-layout file is malformed")
-
-    cleaned = empty_profiles()
-    for key in ("previous", "lastSaved"):
-        if key in automatic:
-            cleaned["automatic"][key] = validate_layout(automatic[key])
-    for item in users:
-        if not isinstance(item, dict):
-            raise LayoutError("saved-layout entry is malformed")
-        name = validate_profile_name(item.get("name", ""))
-        cleaned["user"].append({
-            "name": name,
-            "savedAt": int(item.get("savedAt", 0)),
-            "layout": validate_layout(item.get("layout")),
-        })
-    return cleaned
-
-
-def validate_profile_name(value):
-    name = str(value).strip()
-    if len(name) > MAX_PROFILE_NAME or not PROFILE_NAME_RE.fullmatch(name):
-        raise LayoutError("layout name must use 1 to 40 letters, numbers, spaces, dots, dashes, or underscores")
-    return name
-
-
-def profile_listing(store):
-    entries = []
-    automatic = store["automatic"]
-    if "previous" in automatic:
-        entries.append({"id": "automatic:previous", "name": "Previous layout", "automatic": True})
-    if "lastSaved" in automatic:
-        entries.append({"id": "automatic:last-saved", "name": "Last saved layout", "automatic": True})
-    for item in sorted(store["user"], key=lambda value: value["name"].casefold()):
-        entries.append({"id": "user:" + item["name"], "name": item["name"], "automatic": False})
-    return entries
-
-
-def ensure_default_profile(dir_fd, store):
-    if store["user"]:
-        return store
-    store["user"].append({
-        "name": "Default",
-        "savedAt": int(time.time()),
-        "layout": capture_layout(),
-    })
-    write_json_at(dir_fd, PROFILES_FILE, store)
-    return store
-
-
-def save_profile(name):
-    clean_name = validate_profile_name(name)
-    layout = capture_layout()
-    dir_fd = open_profile_directory()
-    try:
-        store = ensure_default_profile(dir_fd, read_profiles_at(dir_fd))
-        matching = next((item for item in store["user"] if item["name"].casefold() == clean_name.casefold()), None)
-        entry = {"name": clean_name, "savedAt": int(time.time()), "layout": layout}
-        if matching is None:
-            if len(store["user"]) >= MAX_PROFILES:
-                raise LayoutError(f"at most {MAX_PROFILES} named layouts may be saved")
-            store["user"].append(entry)
-        else:
-            raise LayoutError(f'a layout named "{matching["name"]}" already exists; delete it first')
-        write_json_at(dir_fd, PROFILES_FILE, store)
-        emit(True, action="profile-save", profile={"id": "user:" + clean_name, "name": clean_name, "automatic": False})
-    finally:
-        os.close(dir_fd)
-
-
-def list_profiles():
-    dir_fd = open_profile_directory()
-    try:
-        store = ensure_default_profile(dir_fd, read_profiles_at(dir_fd))
-        emit(True, profiles=profile_listing(store))
-    finally:
-        os.close(dir_fd)
-
-
-def find_profile_layout(store, profile_id):
-    if profile_id == "automatic:previous":
-        layout = store["automatic"].get("previous")
-    elif profile_id == "automatic:last-saved":
-        layout = store["automatic"].get("lastSaved")
-    elif profile_id.startswith("user:"):
-        name = profile_id[5:]
-        item = next((entry for entry in store["user"] if entry["name"] == name), None)
-        layout = item["layout"] if item else None
-    else:
-        layout = None
-    if layout is None:
-        raise LayoutError("saved layout not found")
-    return validate_layout(layout)
-
-
-def load_profile(profile_id):
-    dir_fd = open_profile_directory()
-    try:
-        emit(True, action="profile-load", layout=find_profile_layout(read_profiles_at(dir_fd), profile_id))
-    finally:
-        os.close(dir_fd)
-
-
-def delete_profile(profile_id):
-    if not profile_id.startswith("user:"):
-        raise LayoutError("automatic recovery layouts cannot be deleted")
-    name = profile_id[5:]
-    dir_fd = open_profile_directory()
-    try:
-        store = ensure_default_profile(dir_fd, read_profiles_at(dir_fd))
-        if len(profile_listing(store)) <= 1:
-            raise LayoutError("at least one saved layout must remain")
-        kept = [item for item in store["user"] if item["name"] != name]
-        if len(kept) == len(store["user"]):
-            raise LayoutError("saved layout not found")
-        store["user"] = kept
-        write_json_at(dir_fd, PROFILES_FILE, store)
-        emit(True, action="profile-delete")
-    finally:
-        os.close(dir_fd)
-
-
-def remember_automatic_profiles(before, saved):
-    dir_fd = open_profile_directory()
-    try:
-        store = read_profiles_at(dir_fd)
-        store["automatic"]["previous"] = validate_layout(before)
-        store["automatic"]["lastSaved"] = validate_layout(saved)
-        write_json_at(dir_fd, PROFILES_FILE, store)
-    finally:
-        os.close(dir_fd)
-
-
-def create_backup(data):
-    directory = private_state_directory()
-    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    filename = f"monitors-{int(time.time())}-{secrets.token_hex(5)}.lua"
-    fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    names = sorted(name for name in os.listdir(directory) if re.fullmatch(r"monitors-[0-9]+-[0-9a-f]+\.lua", name))
-    for old in names[:-MAX_BACKUPS]:
-        try:
-            os.unlink(old, dir_fd=dir_fd)
-        except FileNotFoundError:
-            pass
-    os.fsync(dir_fd)
-    os.close(dir_fd)
-    return os.path.join(directory, filename)
-
-
-def atomic_restore(target, data, mode):
-    directory = target.parent
-    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    temporary = None
-    try:
-        if data is None:
-            try:
-                os.unlink(target.name, dir_fd=dir_fd)
-                os.fsync(dir_fd)
-            except FileNotFoundError:
-                pass
-            return
-        temporary = f".monitors.lua.restore.{secrets.token_hex(8)}.tmp"
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                fd = None
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-        finally:
-            if fd is not None:
-                os.close(fd)
-        os.rename(temporary, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        temporary = None
-        os.fsync(dir_fd)
-    finally:
-        if temporary is not None:
-            try:
-                os.unlink(temporary, dir_fd=dir_fd)
-            except OSError:
-                pass
-        os.close(dir_fd)
-
-
-def reload_and_verify(layout):
-    command_text("reload")
-    errors = command_text("config-errors").strip()
-    if errors and "no errors" not in errors.lower():
-        raise LayoutError(f"Hyprland rejected the saved config: {errors[:500]}")
-    time.sleep(0.25)
-    actual = capture_layout()
-    if not layouts_match(layout, actual):
-        raise LayoutError("live layout did not match the saved layout after reload")
-
-
-def read_stdin_layout():
-    data = sys.stdin.buffer.read(MAX_INPUT + 1)
-    if len(data) > MAX_INPUT:
-        raise LayoutError("layout input is too large")
-    try:
-        value = json.loads(data.decode("utf-8", errors="strict"))
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise LayoutError(f"invalid layout JSON: {error}")
-    return validate_layout(value)
-
-
-def spawn_guard(token):
-    allowed = [
-        "HOME",
-        "XDG_RUNTIME_DIR",
-        "WAYLAND_DISPLAY",
-        "HYPRLAND_INSTANCE_SIGNATURE",
-        "TAM_PANE_SOCKET",
-        "XDG_CONFIG_HOME",
-        "TAMLINUX_COMPOSITOR_COMMANDS",
-        "TAMLINUX_COMPOSITOR_LIVE_ACTIONS",
-        "TAMLINUX_BIN",
-    ]
-    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
-    tam_bin = os.environ.get("TAMLINUX_BIN") or os.path.join(os.path.expanduser("~"), ".local", "bin")
-    env["PATH"] = tam_bin + ":/usr/bin"
-    subprocess.Popen(
-        [sys.executable, os.path.realpath(__file__), "_guard", token],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        start_new_session=True,
-        env=env,
-    )
-
-
-def with_transaction(callback):
-    path = runtime_directory()
-    dir_fd = open_runtime(path)
-    lock_fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        return callback(dir_fd)
-    finally:
-        os.close(lock_fd)
-        os.close(dir_fd)
-
-
-def preview():
-    proposed = read_stdin_layout()
-
-    def operation(dir_fd):
-        existing = read_json_at(dir_fd, STATE_FILE)
-        if existing:
-            restore_layout(validate_layout(existing.get("before")))
-            clear_state(dir_fd)
-        before = capture_layout()
-        token = secrets.token_urlsafe(18)
-        state = {
-            "token": token,
-            "before": before,
-            "proposed": proposed,
-            "deadline": time.time() + 15,
-        }
-        write_json_at(dir_fd, STATE_FILE, state)
-        spawn_guard(token)
-        try:
-            apply_and_verify(proposed, "preview")
-        except LayoutError as preview_error:
-            try:
-                restore_layout(before)
-            except LayoutError as restore_error:
-                raise LayoutError(
-                    f"{preview_error}; restoration failed (recovery state preserved): {restore_error}"
-                ) from restore_error
-            clear_state(dir_fd)
-            raise
-        emit(True, action="preview", token=token, seconds=15)
-
-    with_transaction(operation)
-
-
-def keep(token):
-    def operation(dir_fd):
-        state = read_json_at(dir_fd, STATE_FILE)
-        if not state or not secrets.compare_digest(str(state.get("token", "")), token):
-            raise LayoutError("preview transaction not found")
-        before = validate_layout(state.get("before"))
-        proposed = validate_layout(state.get("proposed"))
-        if live_actions():
-            actual = capture_layout()
-            if {item["name"] for item in actual} != {item["name"] for item in proposed}:
-                try:
-                    restore_layout(before, current=actual)
-                except LayoutError as restore_error:
-                    raise LayoutError(
-                        f"connected outputs changed during preview; restoration failed (recovery state preserved): {restore_error}"
-                    ) from restore_error
-                clear_state(dir_fd)
-                raise LayoutError("connected outputs changed during preview; restored remaining displays")
-        try:
-            target, previous_bytes, previous_mode, backup = persist_layout(proposed)
-        except LayoutError as persist_error:
-            try:
-                restore_layout(before)
-            except LayoutError as restore_error:
-                raise LayoutError(
-                    f"{persist_error}; restoration failed (recovery state preserved): {restore_error}"
-                ) from restore_error
-            clear_state(dir_fd)
-            raise LayoutError(f"could not save layout; restored previous layout: {persist_error}") from persist_error
-        try:
-            reload_and_verify(proposed)
-        except (LayoutError, subprocess.SubprocessError, OSError) as error:
-            atomic_restore(target, previous_bytes, previous_mode)
-            try:
-                command_text("reload")
-            except Exception:
-                pass
-            try:
-                restore_layout(before)
-            except LayoutError as restore_error:
-                raise LayoutError(
-                    f"save verification failed; restored config {backup}, but live restoration failed (recovery state preserved): {restore_error}"
-                ) from restore_error
-            clear_state(dir_fd)
-            raise LayoutError(f"save verification failed; restored {backup}: {error}")
-        profile_warning = ""
-        try:
-            remember_automatic_profiles(before, proposed)
-        except (LayoutError, OSError, ValueError) as error:
-            profile_warning = str(error)
-        clear_state(dir_fd)
-        emit(True, action="keep", backup=backup, profileWarning=profile_warning)
-
-    with_transaction(operation)
-
-
-def revert(token, quiet=False):
-    def operation(dir_fd):
-        state = read_json_at(dir_fd, STATE_FILE)
-        if not state or not secrets.compare_digest(str(state.get("token", "")), token):
-            if not quiet:
-                raise LayoutError("preview transaction not found")
-            return
-        restore_layout(validate_layout(state.get("before")))
-        clear_state(dir_fd)
-        if not quiet:
-            emit(True, action="revert")
-
-    with_transaction(operation)
-
-
-def status():
-    def operation(dir_fd):
-        state = read_json_at(dir_fd, STATE_FILE)
-        if not state:
-            emit(True, pending=False)
-            return
-        emit(
-            True,
-            pending=True,
-            token=str(state.get("token", "")),
-            seconds=max(0, int(float(state.get("deadline", 0)) - time.time() + 0.999)),
-        )
-
-    with_transaction(operation)
-
-
-def guard(token):
-    def deadline(dir_fd):
-        state = read_json_at(dir_fd, STATE_FILE)
-        if not state or not secrets.compare_digest(str(state.get("token", "")), token):
-            return 0
-        return max(0, float(state.get("deadline", 0)) - time.time())
-
-    delay = with_transaction(deadline)
-    if delay:
-        time.sleep(delay)
-    revert(token, quiet=True)
-
-
-def main(argv):
-    if len(argv) < 2:
-        raise LayoutError("action required")
-    action = argv[1]
-    if action == "validate":
-        emit(True, layout=read_stdin_layout())
-    elif action == "preview" and len(argv) == 2:
-        preview()
-    elif action == "keep" and len(argv) == 3:
-        keep(argv[2])
-    elif action == "revert" and len(argv) == 3:
-        revert(argv[2])
-    elif action == "status" and len(argv) == 2:
-        status()
-    elif action == "profile-list" and len(argv) == 2:
-        list_profiles()
-    elif action == "profile-save" and len(argv) == 3:
-        save_profile(argv[2])
-    elif action == "profile-load" and len(argv) == 3:
-        load_profile(argv[2])
-    elif action == "profile-delete" and len(argv) == 3:
-        delete_profile(argv[2])
-    elif action == "_guard" and len(argv) == 3:
-        guard(argv[2])
-    else:
-        raise LayoutError("invalid action")
-
-
-if __name__ == "__main__":
-    try:
-        main(sys.argv)
-    except LayoutError as error:
-        emit(False, error=str(error))
-        raise SystemExit(1)
+#!/usr/bin/luajit
+-- fred-monitor-layout -- Guarded display-layout preview, rollback, and persistence.
+-- Part of fred.monitor (GPL-3.0-or-later).
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
+
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
+
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
+
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
+
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
+
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
+
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
+
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
+
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
+  return out
+end
+local function script_dir_of(path) return dirname(path) end
+
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
+
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
+
+-- ================================================================ layout.lua
+local MAX_INPUT = 64 * 1024
+local MAX_OUTPUT = 1024 * 1024
+local MAX_MONITORS = 16
+local MAX_BACKUPS = 5
+local MAX_PROFILES = 20
+local MAX_PROFILE_NAME = 40
+local OUTPUT_CLIENT_DEADLINE = 8.0
+local STATE_FILE = "layout-transaction.json"
+local LOCK_FILE = "layout-transaction.lock"
+local PROFILES_FILE = "profiles.json"
+local START_MARKER = "-- BEGIN fred.monitor managed displays"
+local END_MARKER = "-- END fred.monitor managed displays"
+M.START_MARKER, M.END_MARKER = START_MARKER, END_MARKER
+M.STATE_FILE, M.LOCK_FILE, M.PROFILES_FILE = STATE_FILE, LOCK_FILE, PROFILES_FILE
+M.MAX_PROFILE_NAME, M.OUTPUT_CLIENT_DEADLINE = MAX_PROFILE_NAME, OUTPUT_CLIENT_DEADLINE
+
+local function layout_error(msg) error(msg, 0) end
+M.LayoutError = layout_error
+-- Python tests matched on LayoutError type; Lua callers get the message.
+local function raise(msg) error(msg, 0) end
+
+local function name_ok(s)
+  return type(s) == "string" and #s >= 1 and #s <= 64 and s:match("^[A-Za-z0-9._-]+$") ~= nil
+end
+local function mode_ok(s)
+  if type(s) ~= "string" then return false end
+  if s == "preferred" then return true end
+  local w, h, rate = s:match("^([1-9][0-9]*)x([1-9][0-9]*)@(.+)$")
+  if not w then return false end
+  if #w > 5 or #h > 5 then return false end
+  rate = rate:gsub("Hz$", "")
+  local intpart, frac = rate:match("^([1-9][0-9]*)%.([0-9]+)$")
+  if not intpart then
+    intpart = rate:match("^([1-9][0-9]*)$")
+    if not intpart then return false end
+    frac = nil
+  end
+  if #intpart > 4 then return false end
+  if frac ~= nil and #frac > 3 then return false end
+  return true
+end
+local function position_ok(s)
+  return type(s) == "string" and s:match("^%-?%d%d?%d?%d?%d?%d?x%-?%d%d?%d?%d?%d?%d?$") ~= nil
+end
+local function format_scale(value)
+  local number
+  if type(value) == "boolean" then raise("scale") end
+  if type(value) == "string" then
+    if not value:match("^%d+(%.%d+)?$") then raise("scale") end
+    number = tonumber(value)
+  elseif type(value) == "number" then number = value
+  else raise("scale") end
+  if number ~= number or number < 0.1 or number > 10 then raise("scale") end
+  local text = string.format("%.3f", number):gsub("0+$", ""):gsub("%.$", "")
+  if text == "" or text == "-0" then raise("scale") end
+  return text
+end
+local function require_transform(value)
+  if type(value) == "boolean" then raise("transform") end
+  if type(value) == "string" and value:match("^%d+$") then value = tonumber(value) end
+  if type(value) ~= "number" or value ~= math.floor(value) or value < 0 or value > 7 then raise("transform") end
+  return math.floor(value)
+end
+local Commands = {}
+function Commands.require_output(name)
+  if not name_ok(name) then raise("output") end
+  return name
+end
+function Commands.require_mode(mode)
+  if not mode_ok(mode) then raise("mode") end
+  return mode
+end
+function Commands.require_position(position)
+  if not position_ok(position) then raise("position") end
+  return position
+end
+Commands.format_scale = format_scale
+Commands.require_transform = require_transform
+function Commands.monitor_rule_text(output, disabled, mode, position, scale, transform)
+  local name = Commands.require_output(output)
+  if type(disabled) ~= "boolean" then raise("monitor-rule") end
+  if disabled then return string.format('hl.monitor({ output = "%s", disabled = true })', name) end
+  local shown_mode = Commands.require_mode(mode)
+  local shown_position = Commands.require_position(position)
+  local shown_scale = Commands.format_scale(scale)
+  if transform == nil then
+    return string.format('hl.monitor({ output = "%s", mode = "%s", position = "%s", scale = %s })',
+      name, shown_mode, shown_position, shown_scale)
+  end
+  local shown_transform = Commands.require_transform(transform)
+  return string.format('hl.monitor({ output = "%s", mode = "%s", position = "%s", scale = %s, transform = %d, disabled = false })',
+    name, shown_mode, shown_position, shown_scale, shown_transform)
+end
+M._commands = Commands
+
+function M.live_actions() return os.getenv("TAMLINUX_COMPOSITOR_LIVE_ACTIONS") == "1" end
+
+local _lbackend = nil
+local function load_backend()
+  if _lbackend then return _lbackend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then raise("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then raise("compositor commands unavailable") end
+  end
+  _lbackend = { path = backend_path, commands = Commands }
+  function _lbackend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do
+          if type(item) == "boolean" then argv[#argv + 1] = item and "on" or "off"
+          else argv[#argv + 1] = tostring(item) end
+        end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 12 })
+  end
+  return _lbackend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _lbackend = nil end
+
+function M.run_named(op, payload)
+  local ok, res = pcall(function() return load_backend().run(op, payload) end)
+  if not ok then raise("compositor command failed") end
+  return res
+end
+function M.command_text(op, payload)
+  local result = M.run_named(op, payload)
+  local stdout, stderr = result.out or "", result.err or ""
+  if #stdout > MAX_OUTPUT or #stderr > MAX_OUTPUT then raise("command output too large") end
+  if result.code ~= 0 then
+    local msg = trim(stderr)
+    raise(msg ~= "" and msg or "compositor command failed")
+  end
+  return stdout
+end
+
+function M.emit(ok, fields)
+  fields = fields or {}
+  fields.ok = ok
+  print(json_encode(obj(fields)))
+end
+
+local function finite_number(value, label, minimum, maximum)
+  local number
+  if type(value) == "boolean" then number = value and 1 or 0
+  else number = tonumber(value) end
+  if number == nil then raise("invalid " .. label) end
+  if not (minimum <= number and number <= maximum) then raise(label .. " out of range") end
+  return number
+end
+M._finite_number = finite_number
+
+local function is_plain_array(v)
+  return type(v) == "table" and not is_obj(v) and not is_null(v)
+end
+M.validate_layout = function(value)
+  if not is_plain_array(value) or #value < 1 or #value > MAX_MONITORS then
+    raise("layout must contain 1 to 16 displays")
+  end
+  local result, names, enabled_count = {}, {}, 0
+  for _, raw in ipairs(value) do
+    if type(raw) ~= "table" or not is_obj(raw) then raise("display entry must be an object") end
+    local name = raw.name or ""
+    if not name_ok(name) or names[name] then raise("invalid or duplicate output name") end
+    names[name] = true
+    local enabled = raw.enabled == nil and true or not not raw.enabled
+    if enabled then enabled_count = enabled_count + 1 end
+    local width = math.floor(finite_number(raw.width or 0, "width", enabled and 320 or 0, 16384))
+    local height = math.floor(finite_number(raw.height or 0, "height", enabled and 200 or 0, 16384))
+    local refresh = finite_number(raw.refreshRate or 60, "refresh rate", enabled and 20 or 0, 1000)
+    local x = math.floor(finite_number(raw.x or 0, "x", -32768, 32768))
+    local y = math.floor(finite_number(raw.y or 0, "y", -32768, 32768))
+    local scale = finite_number(raw.scale or 1, "scale", 0.5, 4)
+    local transform = math.floor(finite_number(raw.transform or 0, "transform", 0, 7))
+    result[#result + 1] = obj({ name = name, enabled = enabled, width = width, height = height,
+      refreshRate = refresh, x = x, y = y, scale = scale, transform = transform })
+  end
+  if enabled_count == 0 then raise("at least one display must remain enabled") end
+  return result
+end
+
+local function number_text(value, precision)
+  precision = precision or 3
+  local text = string.format("%." .. precision .. "f", tonumber(value) or 0):gsub("0+$", ""):gsub("%.$", "")
+  if text == "" or text == "-" then return "0" end
+  return text
+end
+M._number_text = number_text
+
+function M.rule_fields(display)
+  if not display.enabled then return { display.name, "disabled" } end
+  local mode = string.format('%dx%d@%s', display.width, display.height, number_text(display.refreshRate))
+  local position = string.format('%dx%d', display.x, display.y)
+  return { display.name, mode, position, display.scale, display.transform }
+end
+
+function M.using_tam_pane()
+  local sock = os.getenv("TAM_PANE_SOCKET")
+  return sock ~= nil and sock ~= "" and not (os.getenv("HYPRLAND_INSTANCE_SIGNATURE") or ""):match("%S")
+end
+
+function M.lua_rule(display)
+  local commands = load_backend().commands
+  local fields = M.rule_fields(display)
+  if M.using_tam_pane() then
+    local name = commands.require_output(fields[1])
+    if fields[2] == "disabled" then
+      return string.format('tp.monitor({ output = "%s", disabled = true })', name)
+    end
+    local shown_mode = commands.require_mode(fields[2])
+    local shown_scale = commands.format_scale(fields[4])
+    local shown_transform = commands.require_transform(fields[5])
+    return string.format('tp.monitor({ output = "%s", mode = "%s", position = { %d, %d }, scale = %s, transform = %d })',
+      name, shown_mode, math.floor(display.x), math.floor(display.y), shown_scale, shown_transform)
+  end
+  if fields[2] == "disabled" then return commands.monitor_rule_text(fields[1], true) end
+  return commands.monitor_rule_text(fields[1], false, fields[2], fields[3], fields[4], fields[5])
+end
+
+function M.managed_block(layout)
+  local lines = { START_MARKER }
+  for _, d in ipairs(layout) do lines[#lines + 1] = M.lua_rule(d) end
+  lines[#lines + 1] = END_MARKER
+  return table.concat(lines, "\n")
+end
+
+function M.replace_managed_block(text, layout)
+  local function count(hay, needle)
+    local n, i = 0, 1
+    while true do local f = hay:find(needle, i, true); if not f then break end n = n + 1; i = f + #needle end
+    return n
+  end
+  if count(text, START_MARKER) ~= 1 or count(text, END_MARKER) ~= 1 then
+    raise("monitors.lua must contain exactly one fred.monitor managed block")
+  end
+  local s = text:find(START_MARKER, 1, true)
+  local e = text:find(END_MARKER, s, true)
+  if not e then raise("monitors.lua must contain exactly one fred.monitor managed block") end
+  return text:sub(1, s - 1) .. M.managed_block(layout) .. text:sub(e + #END_MARKER)
+end
+
+function M.layouts_match(expected, actual)
+  local by_name = {}
+  for _, item in ipairs(actual) do by_name[item.name] = item end
+  local n = 0; for _ in pairs(by_name) do n = n + 1 end
+  if n ~= #expected then return false end
+  for _, wanted in ipairs(expected) do
+    local found = by_name[wanted.name]
+    if not found or not not found.enabled ~= not not wanted.enabled then return false end
+    if wanted.enabled then
+      for _, key in ipairs({ "width", "height", "x", "y", "transform" }) do
+        if math.floor(tonumber(found[key]) or 0) ~= math.floor(tonumber(wanted[key]) or 0) then return false end
+      end
+      if math.abs((tonumber(found.scale) or 0) - (tonumber(wanted.scale) or 0)) > 0.01 then return false end
+      if math.abs((tonumber(found.refreshRate) or 0) - (tonumber(wanted.refreshRate) or 0)) > 0.2 then return false end
+    end
+  end
+  return true
+end
+
+function M.capture_layout()
+  local monitors, errmsg = nil, nil
+  local ok, raw = pcall(function() return M.command_text("monitors-all") end)
+  if not ok then errmsg = tostring(raw) else
+    local v, e = json_decode(raw)
+    if v == nil then errmsg = e else monitors = v end
+  end
+  if monitors == nil then raise("could not read current layout: " .. tostring(errmsg)) end
+  local layout = {}
+  for _, monitor in ipairs(monitors) do
+    if type(monitor) == "table" then
+      local scale = tonumber(monitor.scale) or 1
+      if scale == 0 then scale = 1 end
+      layout[#layout + 1] = obj({
+        name = monitor.name or "", enabled = not monitor.disabled,
+        width = monitor.width or 1920, height = monitor.height or 1080,
+        refreshRate = monitor.refreshRate or 60, x = monitor.x or 0, y = monitor.y or 0,
+        scale = scale, transform = monitor.transform or 0 })
+    end
+  end
+  return M.validate_layout(layout)
+end
+-- ------------------------------------------------------- tam-pane output
+local function script_parents(path)
+  local out, p = {}, dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
+  return out
+end
+local function is_executable_file(p)
+  if not isfile(p) then return false end
+  local f = io.popen("test -x " .. q(p) .. " && echo 1"); local x = f:read("*l"); f:close()
+  return x == "1"
+end
+
+function M.find_tam_pane_output()
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  local candidates = {}
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then raise("TAMLINUX_BIN must be an absolute path") end
+    candidates = { join(tam_bin, "tam-pane-output") }
+  else
+    local here = realpath(M._script_path or (arg and arg[0] or ""))
+    if here ~= "" then
+      local parents = script_parents(here)
+      if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+        and parents[3] == "tamlinux" and parents[4] == "share" then
+        local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+        candidates[#candidates + 1] = join(join(prefix, "bin"), "tam-pane-output")
+      end
+    end
+    candidates[#candidates + 1] = "/usr/bin/tamlinux/tam-pane-output"
+    candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/tam-pane-output"
+    local home = os.getenv("HOME") or ""
+    if isabs(home) then candidates[#candidates + 1] = join(join(join(home, ".local"), "bin"), "tam-pane-output") end
+  end
+  for _, c in ipairs(candidates) do if is_executable_file(c) then return c end end
+  raise("tam-pane-output helper unavailable")
+end
+
+function M.tam_pane_output_env()
+  local runtime_dir = os.getenv("XDG_RUNTIME_DIR") or ""
+  if not isabs(runtime_dir) then raise("XDG_RUNTIME_DIR is unavailable") end
+  local wayland_display = os.getenv("WAYLAND_DISPLAY") or ""
+  if not name_ok(wayland_display) then raise("WAYLAND_DISPLAY is unavailable") end
+  return { XDG_RUNTIME_DIR = runtime_dir, WAYLAND_DISPLAY = wayland_display }
+end
+
+function M.tam_pane_output_args(layout)
+  local validated = M.validate_layout(layout)
+  local args = {}
+  for _, display in ipairs(validated) do
+    local enabled = display.enabled and 1 or 0
+    local width = enabled == 1 and math.floor(display.width) or 0
+    local height = enabled == 1 and math.floor(display.height) or 0
+    local refresh_mhz = enabled == 1 and math.floor(tonumber(display.refreshRate) * 1000 + 0.5) or 0
+    args[#args + 1] = string.format('%s,%d,%d,%d,%d,%d,%d,%s,%d',
+      display.name, enabled, width, height, refresh_mhz,
+      math.floor(display.x), math.floor(display.y), number_text(display.scale, 3), math.floor(display.transform))
+  end
+  return args
+end
+
+function M.apply_tam_pane_layout(layout)
+  local helper = M.find_tam_pane_output()
+  local argv = { helper }
+  for _, a in ipairs(M.tam_pane_output_args(layout)) do argv[#argv + 1] = a end
+  local env = M.tam_pane_output_env()
+  local result = run_cmd(argv, { timeout = OUTPUT_CLIENT_DEADLINE, env = env })
+  local stdout, stderr = result.out or "", result.err or ""
+  if #stdout > MAX_OUTPUT or #stderr > MAX_OUTPUT then raise("command output too large") end
+  if result.code ~= 0 then
+    local msg = trim(stderr)
+    raise(msg ~= "" and msg or string.format("tam-pane-output failed (%d)", result.code))
+  end
+end
+
+function M.apply_layout(layout)
+  if not M.live_actions() then return end
+  if M.using_tam_pane() then M.apply_tam_pane_layout(layout); return end
+  local ordered = {}
+  for _, d in ipairs(layout) do if d.enabled then ordered[#ordered + 1] = d end end
+  for _, d in ipairs(layout) do if not d.enabled then ordered[#ordered + 1] = d end end
+  for _, display in ipairs(ordered) do
+    local ok, err = pcall(function() return M.command_text("monitor-rule", M.rule_fields(display)) end)
+    if not ok then raise(string.format("could not apply %s: %s", display.name, tostring(err))) end
+  end
+end
+
+function M.apply_and_verify(layout, label)
+  label = label or "layout"
+  M.apply_layout(layout)
+  if M.live_actions() and not M.layouts_match(layout, M.capture_layout()) then
+    raise(label .. " readback does not match requested layout")
+  end
+end
+
+local function shallow_copy(t)
+  local out = obj({})
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+M._shallow_copy = shallow_copy
+
+function M.reconcile_restoration_layout(before, current)
+  local before_by_name = {}
+  for _, item in ipairs(before) do before_by_name[item.name] = item end
+  local reconciled = {}
+  for _, cur in ipairs(current) do
+    local prior = before_by_name[cur.name]
+    reconciled[#reconciled + 1] = shallow_copy(prior or cur)
+  end
+  local any_enabled = false
+  for _, item in ipairs(reconciled) do if item.enabled then any_enabled = true end end
+  if #reconciled > 0 and not any_enabled then
+    local first = shallow_copy(reconciled[1])
+    local cur_first = current[1]
+    first.enabled = true
+    if tonumber(first.width) < 320 or tonumber(first.height) < 200 or tonumber(first.refreshRate) < 20 then
+      first.width, first.height, first.refreshRate = cur_first.width, cur_first.height, cur_first.refreshRate
+      first.scale, first.transform = cur_first.scale, cur_first.transform
+    end
+    reconciled[1] = first
+  end
+  return M.validate_layout(reconciled)
+end
+
+local function name_set(layout)
+  local s = {}
+  for _, i in ipairs(layout) do s[i.name] = true end
+  return s
+end
+local function sets_equal(a, b)
+  for k in pairs(a) do if not b[k] then return false end end
+  for k in pairs(b) do if not a[k] then return false end end
+  return true
+end
+
+function M.restore_layout(before, current)
+  if not M.live_actions() then M.apply_and_verify(before, "restoration"); return end
+  if current ~= nil then
+    if not sets_equal(name_set(before), name_set(current)) then
+      M.apply_and_verify(M.reconcile_restoration_layout(before, current), "restoration"); return
+    end
+  end
+  local ok, err = pcall(function() M.apply_layout(before) end)
+  if not ok then
+    local live_ok, live_current = pcall(function() return M.capture_layout() end)
+    if live_ok and live_current ~= nil then
+      if not sets_equal(name_set(before), name_set(live_current)) then
+        M.apply_and_verify(M.reconcile_restoration_layout(before, live_current), "restoration"); return
+      end
+    end
+    raise(tostring(err))
+  end
+  local actual = M.capture_layout()
+  if not M.layouts_match(before, actual) then
+    if not sets_equal(name_set(before), name_set(actual)) then
+      M.apply_and_verify(M.reconcile_restoration_layout(before, actual), "restoration"); return
+    end
+    raise("restoration readback does not match requested layout")
+  end
+end
+-- ------------------------------------------------------------ runtime dirs
+function M.runtime_directory()
+  local base = os.getenv("XDG_RUNTIME_DIR") or ""
+  if not isabs(base) then raise("XDG_RUNTIME_DIR is unavailable") end
+  base = join(base, "tamlinux")
+  if not isdir(base) then
+    if islink(base) or file_exists(base) then raise("runtime path is not a safe directory") end
+    mkdir_p(base)
+    os.execute("chmod 0700 -- " .. q(base) .. " 2>/dev/null")
+  end
+  local bfd = fd_open(base, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if not bfd then raise("runtime path is not a safe directory") end
+  local binfo = fd_fstat(bfd); C.close(bfd)
+  if not binfo or binfo.uid ~= getuid() or bit.band(binfo.mode, 18) ~= 0 then
+    raise("Tamlinux runtime directory ownership or mode is unsafe")
+  end
+  local monitor = join(base, "monitor")
+  if not isdir(monitor) then
+    if islink(monitor) or file_exists(monitor) then raise("runtime path is not a safe directory") end
+    C.mkdir(monitor, 448)
+  end
+  local mfd = fd_open(monitor, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if not mfd then raise("runtime path is not a safe directory") end
+  local minfo = fd_fstat(mfd); C.close(mfd)
+  if not minfo or minfo.uid ~= getuid() or minfo.mode ~= 448 then
+    raise("runtime directory ownership or mode is unsafe")
+  end
+  return monitor
+end
+M.open_runtime = function(path) return path end
+
+function M.read_json_at(dirpath, filename)
+  local fd = fd_open(join(dirpath, filename), O_RDONLY + O_NOFOLLOW + O_CLOEXEC)
+  if not fd then
+    local s = stat_path(join(dirpath, filename))
+    if s == nil then return nil end
+    raise("could not read transaction state: cannot open")
+  end
+  local info = fd_fstat(fd)
+  if not info or not info.isreg or info.uid ~= getuid() or bit.band(info.mode, 63) ~= 0 or info.size > MAX_INPUT then
+    C.close(fd); raise("unsafe transaction state")
+  end
+  local data = fd_read_all(fd); C.close(fd)
+  local v, e = json_decode(data)
+  if v == nil then raise("could not read transaction state: " .. tostring(e)) end
+  if type(v) ~= "table" or is_null(v) or not is_obj(v) then return nil end
+  return v
+end
+
+function M.write_json_at(dirpath, filename, value)
+  local temporary = "." .. filename .. "." .. random_hex(8) .. ".tmp"
+  local tpath = join(dirpath, temporary)
+  local fd = fd_open(tpath, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then raise("could not write transaction state") end
+  fd_write_all(fd, json_encode(value))
+  fsync_fd(fd); C.close(fd)
+  if C.rename(tpath, join(dirpath, filename)) ~= 0 then
+    C.unlink(tpath); raise("could not write transaction state")
+  end
+  fsync_dir(dirpath)
+end
+
+function M.clear_state(dirpath)
+  C.unlink(join(dirpath, STATE_FILE))
+  fsync_dir(dirpath)
+end
+
+-- ------------------------------------------------------------------ backups
+function M.private_state_directory()
+  local base = os.getenv("XDG_STATE_HOME") or ""
+  if base == "" then
+    local home = os.getenv("HOME") or ""
+    if not isabs(home) then raise("state home is unavailable") end
+    base = join(join(home, ".local"), "state")
+  end
+  if not isabs(base) then raise("state home must be absolute") end
+  base = join(base, "tamlinux")
+  local plugin_dir = join(base, "monitor")
+  local backup_dir = join(plugin_dir, "backups")
+  if not isdir(base) then
+    mkdir_p(base); os.execute("chmod 0700 -- " .. q(base) .. " 2>/dev/null")
+  end
+  local base_info = stat_path(base)
+  if not base_info or base_info.islink or not base_info.isdir or base_info.uid ~= getuid() then
+    raise("state home ownership or type is unsafe")
+  end
+  for _, path in ipairs({ plugin_dir, backup_dir }) do
+    if not isdir(path) then
+      if islink(path) or file_exists(path) then raise("backup path is not a directory") end
+      C.mkdir(path, 448)
+    end
+    local info = stat_path(path)
+    if not info or info.islink or not info.isdir then raise("backup path is not a directory") end
+    if info.uid ~= getuid() or info.mode ~= 448 then raise("backup directory ownership or mode is unsafe") end
+  end
+  return backup_dir
+end
+
+function M.create_backup(data)
+  local directory = M.private_state_directory()
+  local filename = string.format("monitors-%d-%s.lua", os.time(), random_hex(5))
+  local fd = fd_open(join(directory, filename), O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then raise("could not prepare backup directory: cannot create backup") end
+  fd_write_all(fd, data); fsync_fd(fd); C.close(fd)
+  local names = {}
+  local f = io.popen("ls -A -- " .. q(directory) .. " 2>/dev/null")
+  for line in f:lines() do
+    if line:match("^monitors%-%d+%-[0-9a-f]+%.lua$") then names[#names + 1] = line end
+  end
+  f:close()
+  table.sort(names)
+  for i = 1, math.max(0, #names - MAX_BACKUPS) do C.unlink(join(directory, names[i])) end
+  fsync_dir(directory)
+  return join(directory, filename)
+end
+
+function M.open_profile_directory()
+  return dirname(M.private_state_directory())
+end
+
+function M.atomic_restore(target, data, mode)
+  local directory = dirname(target)
+  if data == nil then
+    C.unlink(target); fsync_dir(directory); return
+  end
+  local temporary = ".monitors.lua.restore." .. random_hex(8) .. ".tmp"
+  local tpath = join(directory, temporary)
+  local fd = fd_open(tpath, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, mode or 384)
+  if not fd then raise("could not restore monitors.lua") end
+  fd_write_all(fd, data); fsync_fd(fd); C.close(fd)
+  if C.rename(tpath, target) ~= 0 then C.unlink(tpath); raise("could not restore monitors.lua") end
+  fsync_dir(directory)
+end
+
+-- ----------------------------------------------------------------- persist
+function M.persist_layout(layout)
+  if not M.live_actions() then raise("layout write recorded") end
+  local config_home = os.getenv("XDG_CONFIG_HOME") or ""
+  if config_home == "" then
+    local home = os.getenv("HOME") or ""
+    if not isabs(home) then raise("configuration home is unavailable") end
+    config_home = join(home, ".config")
+  end
+  local created = false
+  local requested
+  if M.using_tam_pane() then
+    requested = join(join(join(config_home, "tamlinux"), "tam-pane"), "monitors.lua")
+    if not file_exists(requested) and not islink(requested) then
+      created = true
+      mkdir_p(dirname(requested))
+      os.execute("chmod 0700 -- " .. q(dirname(requested)) .. " 2>/dev/null")
+    end
+  else
+    requested = join(join(config_home, "tamlinux"), "hypr") .. "/monitors.lua"
+    requested = join(join(join(config_home, "tamlinux"), "hypr"), "monitors.lua")
+  end
+  local target, previous_bytes, previous_mode, backup, updated
+  if created then
+    local directory = realpath(dirname(requested))
+    target = join(directory, basename(requested))
+    local current = START_MARKER .. "\n" .. END_MARKER .. "\n"
+    previous_bytes, previous_mode = nil, 384
+    updated = M.replace_managed_block(current, layout)
+    backup = M.create_backup(current)
+  else
+    target = realpath(requested)
+    local info = stat_path(target, true)
+    if not info or not info.isreg or info.uid ~= getuid() or info.size > MAX_OUTPUT then
+      raise("monitors.lua is not a safe regular file")
+    end
+    local fd = fd_open(target, O_RDONLY + O_NOFOLLOW + O_CLOEXEC)
+    if not fd then raise("monitors.lua is not a safe regular file") end
+    local current = fd_read_all(fd); C.close(fd)
+    if #current > MAX_OUTPUT then raise("monitors.lua is not a safe regular file") end
+    previous_bytes, previous_mode = current, info.mode
+    updated = M.replace_managed_block(current, layout)
+    backup = M.create_backup(previous_bytes)
+  end
+  local directory = dirname(target)
+  local temporary = ".monitors.lua." .. random_hex(8) .. ".tmp"
+  local tpath = join(directory, temporary)
+  local fd = fd_open(tpath, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, previous_mode)
+  if not fd then raise("could not persist monitors.lua: cannot create temporary file") end
+  fd_write_all(fd, updated); fsync_fd(fd); C.close(fd)
+  if C.rename(tpath, target) ~= 0 then
+    C.unlink(tpath); raise("could not persist monitors.lua: rename failed")
+  end
+  fsync_dir(directory)
+  return target, previous_bytes, previous_mode, backup
+end
+
+function M.reload_and_verify(layout)
+  M.command_text("reload")
+  local errors = trim(M.command_text("config-errors"))
+  if errors ~= "" and not errors:lower():find("no errors", 1, true) then
+    raise("Hyprland rejected the saved config: " .. errors:sub(1, 500))
+  end
+  os.execute("sleep 0.25")
+  local actual = M.capture_layout()
+  if not M.layouts_match(layout, actual) then
+    raise("live layout did not match the saved layout after reload")
+  end
+end
+
+function M.read_stdin_layout()
+  local data = io.stdin:read("*a") or ""
+  if #data > MAX_INPUT then raise("layout input is too large") end
+  local v, e = json_decode(data)
+  if v == nil then raise("invalid layout JSON: " .. tostring(e)) end
+  return M.validate_layout(v)
+end
+-- ----------------------------------------------------------------- profiles
+local function empty_profiles() return obj({ schemaVersion = 1, automatic = obj({}), user = {} }) end
+M._empty_profiles = empty_profiles
+
+function M.validate_profile_name(value)
+  local name = trim(tostring(value or ""))
+  if #name > MAX_PROFILE_NAME or name:match("^[A-Za-z0-9][A-Za-z0-9 ._-]*$") == nil or name == "" then
+    raise("layout name must use 1 to 40 letters, numbers, spaces, dots, dashes, or underscores")
+  end
+  return name
+end
+
+function M.read_profiles_at(dirpath)
+  local document = M.read_json_at(dirpath, PROFILES_FILE)
+  if document == nil then return empty_profiles() end
+  if document.schemaVersion ~= 1 then raise("unsupported saved-layout format") end
+  local automatic = document.automatic or obj({})
+  local users = document.user or {}
+  if type(automatic) ~= "table" or is_null(automatic) or not is_obj(automatic)
+    or type(users) ~= "table" or is_obj(users) or #users > MAX_PROFILES then
+    raise("saved-layout file is malformed")
+  end
+  local cleaned = empty_profiles()
+  for _, key in ipairs({ "previous", "lastSaved" }) do
+    if automatic[key] ~= nil then cleaned.automatic[key] = M.validate_layout(automatic[key]) end
+  end
+  for _, item in ipairs(users) do
+    if type(item) ~= "table" or not is_obj(item) then raise("saved-layout entry is malformed") end
+    cleaned.user[#cleaned.user + 1] = obj({
+      name = M.validate_profile_name(item.name or ""),
+      savedAt = math.floor(tonumber(item.savedAt) or 0),
+      layout = M.validate_layout(item.layout) })
+  end
+  return cleaned
+end
+
+function M.profile_listing(store)
+  local entries = {}
+  if store.automatic.previous ~= nil then
+    entries[#entries + 1] = obj({ id = "automatic:previous", name = "Previous layout", automatic = true })
+  end
+  if store.automatic.lastSaved ~= nil then
+    entries[#entries + 1] = obj({ id = "automatic:last-saved", name = "Last saved layout", automatic = true })
+  end
+  local users = {}
+  for _, u in ipairs(store.user) do users[#users + 1] = u end
+  table.sort(users, function(a, b) return a.name:lower() < b.name:lower() end)
+  for _, item in ipairs(users) do
+    entries[#entries + 1] = obj({ id = "user:" .. item.name, name = item.name, automatic = false })
+  end
+  return entries
+end
+
+function M.ensure_default_profile(dirpath, store)
+  if #store.user > 0 then return store end
+  store.user[#store.user + 1] = obj({ name = "Default", savedAt = os.time(), layout = M.capture_layout() })
+  M.write_json_at(dirpath, PROFILES_FILE, store)
+  return store
+end
+
+function M.save_profile(name)
+  local clean_name = M.validate_profile_name(name)
+  local layout = M.capture_layout()
+  local dirpath = M.open_profile_directory()
+  local store = M.ensure_default_profile(dirpath, M.read_profiles_at(dirpath))
+  local matching = nil
+  for _, item in ipairs(store.user) do
+    if item.name:lower() == clean_name:lower() then matching = item end
+  end
+  if matching == nil then
+    if #store.user >= MAX_PROFILES then raise("at most 20 named layouts may be saved") end
+    store.user[#store.user + 1] = obj({ name = clean_name, savedAt = os.time(), layout = layout })
+  else
+    raise(string.format('a layout named "%s" already exists; delete it first', matching.name))
+  end
+  M.write_json_at(dirpath, PROFILES_FILE, store)
+  M.emit(true, { action = "profile-save", profile = obj({ id = "user:" .. clean_name, name = clean_name, automatic = false }) })
+end
+
+function M.list_profiles()
+  local dirpath = M.open_profile_directory()
+  local store = M.ensure_default_profile(dirpath, M.read_profiles_at(dirpath))
+  M.emit(true, { profiles = M.profile_listing(store) })
+end
+
+function M.find_profile_layout(store, profile_id)
+  local layout = nil
+  if profile_id == "automatic:previous" then layout = store.automatic.previous
+  elseif profile_id == "automatic:last-saved" then layout = store.automatic.lastSaved
+  elseif type(profile_id) == "string" and profile_id:sub(1, 5) == "user:" then
+    local name = profile_id:sub(6)
+    for _, entry in ipairs(store.user) do if entry.name == name then layout = entry.layout end end
+  end
+  if layout == nil then raise("saved layout not found") end
+  return M.validate_layout(layout)
+end
+
+function M.load_profile(profile_id)
+  local dirpath = M.open_profile_directory()
+  M.emit(true, { action = "profile-load", layout = M.find_profile_layout(M.read_profiles_at(dirpath), profile_id) })
+end
+
+function M.delete_profile(profile_id)
+  if type(profile_id) ~= "string" or profile_id:sub(1, 5) ~= "user:" then
+    raise("automatic recovery layouts cannot be deleted")
+  end
+  local name = profile_id:sub(6)
+  local dirpath = M.open_profile_directory()
+  local store = M.ensure_default_profile(dirpath, M.read_profiles_at(dirpath))
+  if #M.profile_listing(store) <= 1 then raise("at least one saved layout must remain") end
+  local kept = {}
+  for _, item in ipairs(store.user) do if item.name ~= name then kept[#kept + 1] = item end end
+  if #kept == #store.user then raise("saved layout not found") end
+  store.user = kept
+  M.write_json_at(dirpath, PROFILES_FILE, store)
+  M.emit(true, { action = "profile-delete" })
+end
+
+function M.remember_automatic_profiles(before, saved)
+  local dirpath = M.open_profile_directory()
+  local store = M.read_profiles_at(dirpath)
+  store.automatic.previous = M.validate_layout(before)
+  store.automatic.lastSaved = M.validate_layout(saved)
+  M.write_json_at(dirpath, PROFILES_FILE, store)
+end
+
+-- --------------------------------------------------------------- transactions
+local function token_equal(a, b) return tostring(a or "") == tostring(b or "") end
+
+function M.spawn_guard(token)
+  local allowed = { "HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE",
+    "TAM_PANE_SOCKET", "XDG_CONFIG_HOME", "TAMLINUX_COMPOSITOR_COMMANDS",
+    "TAMLINUX_COMPOSITOR_LIVE_ACTIONS", "TAMLINUX_BIN" }
+  local env = {}
+  for _, k in ipairs(allowed) do
+    local v = os.getenv(k)
+    if v ~= nil and v ~= "" then env[#env + 1] = k .. "=" .. q(v) end
+  end
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin == "" then tam_bin = join(join(os.getenv("HOME") or "", ".local"), "bin") end
+  env[#env + 1] = "PATH=" .. q(tam_bin .. ":/usr/bin")
+  local script = realpath(M._script_path or (arg and arg[0] or ""))
+  local cmd = "(setsid env -i " .. table.concat(env, " ")
+    .. " /usr/bin/luajit -E " .. q(script) .. " _guard " .. q(token)
+    .. " </dev/null >/dev/null 2>&1 &)"
+  os.execute(cmd)
+end
+
+function M.with_transaction(callback)
+  local path = M.runtime_directory()
+  local dirpath = M.open_runtime(path)
+  local fd = fd_open(join(dirpath, LOCK_FILE), O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then raise("runtime path is not a safe directory") end
+  local ok, res
+  local flock_ok = C.flock(fd, LOCK_EX) == 0
+  if flock_ok then ok, res = pcall(callback, dirpath) end
+  C.close(fd)
+  if not flock_ok then raise("runtime path is not a safe directory") end
+  if not ok then error(res, 0) end
+  return res
+end
+
+function M.preview()
+  local proposed = M.read_stdin_layout()
+  return M.with_transaction(function(dirpath)
+    local existing = M.read_json_at(dirpath, STATE_FILE)
+    if existing and existing.before ~= nil then
+      M.restore_layout(M.validate_layout(existing.before))
+      M.clear_state(dirpath)
+    end
+    local before = M.capture_layout()
+    local token = random_hex(18)
+    -- token_urlsafe(18) in Python; hex keeps it opaque and URL-safe enough for
+    -- the CLI token argument (handler compares by equality only).
+    local state = obj({ token = token, before = before, proposed = proposed, deadline = os.time() + 15 })
+    M.write_json_at(dirpath, STATE_FILE, state)
+    M.spawn_guard(token)
+    local ok, err = pcall(function() M.apply_and_verify(proposed, "preview") end)
+    if not ok then
+      local rok, rerr = pcall(function() M.restore_layout(before) end)
+      if not rok then
+        raise(string.format("%s; restoration failed (recovery state preserved): %s", tostring(err), tostring(rerr)))
+      end
+      M.clear_state(dirpath)
+      raise(tostring(err))
+    end
+    M.emit(true, { action = "preview", token = token, seconds = 15 })
+  end)
+end
+
+function M.keep(token)
+  return M.with_transaction(function(dirpath)
+    local state = M.read_json_at(dirpath, STATE_FILE)
+    if not state or not token_equal(state.token, token) then raise("preview transaction not found") end
+    local before = M.validate_layout(state.before)
+    local proposed = M.validate_layout(state.proposed)
+    if M.live_actions() then
+      local actual = M.capture_layout()
+      if not sets_equal(name_set(actual), name_set(proposed)) then
+        local rok, rerr = pcall(function() M.restore_layout(before, actual) end)
+        if not rok then
+          raise("connected outputs changed during preview; restoration failed (recovery state preserved): " .. tostring(rerr))
+        end
+        M.clear_state(dirpath)
+        raise("connected outputs changed during preview; restored remaining displays")
+      end
+    end
+    local target, previous_bytes, previous_mode, backup
+    local pok, perr = pcall(function()
+      target, previous_bytes, previous_mode, backup = M.persist_layout(proposed)
+    end)
+    if not pok then
+      local rok, rerr = pcall(function() M.restore_layout(before) end)
+      if not rok then
+        raise(string.format("%s; restoration failed (recovery state preserved): %s", tostring(perr), tostring(rerr)))
+      end
+      M.clear_state(dirpath)
+      raise("could not save layout; restored previous layout: " .. tostring(perr))
+    end
+    local vok, verr = pcall(function() M.reload_and_verify(proposed) end)
+    if not vok then
+      M.atomic_restore(target, previous_bytes, previous_mode)
+      pcall(function() M.command_text("reload") end)
+      local rok, rerr = pcall(function() M.restore_layout(before) end)
+      if not rok then
+        raise(string.format("save verification failed; restored config %s, but live restoration failed (recovery state preserved): %s", tostring(backup), tostring(rerr)))
+      end
+      M.clear_state(dirpath)
+      raise(string.format("save verification failed; restored %s: %s", tostring(backup), tostring(verr)))
+    end
+    local profile_warning = ""
+    local wok, werr = pcall(function() M.remember_automatic_profiles(before, proposed) end)
+    if not wok then profile_warning = tostring(werr) end
+    M.clear_state(dirpath)
+    M.emit(true, { action = "keep", backup = backup, profileWarning = profile_warning })
+  end)
+end
+
+function M.revert(token, quiet)
+  quiet = quiet or false
+  return M.with_transaction(function(dirpath)
+    local state = M.read_json_at(dirpath, STATE_FILE)
+    if not state or not token_equal(state.token, token) then
+      if not quiet then raise("preview transaction not found") end
+      return
+    end
+    M.restore_layout(M.validate_layout(state.before))
+    M.clear_state(dirpath)
+    if not quiet then M.emit(true, { action = "revert" }) end
+  end)
+end
+
+function M.status()
+  return M.with_transaction(function(dirpath)
+    local state = M.read_json_at(dirpath, STATE_FILE)
+    if not state then M.emit(true, { pending = false }); return end
+    local secs = math.max(0, math.floor((tonumber(state.deadline) or 0) - os.time() + 0.999))
+    M.emit(true, { pending = true, token = tostring(state.token or ""), seconds = secs })
+  end)
+end
+
+function M.guard(token)
+  local delay = M.with_transaction(function(dirpath)
+    local state = M.read_json_at(dirpath, STATE_FILE)
+    if not state or not token_equal(state.token, token) then return 0 end
+    return math.max(0, (tonumber(state.deadline) or 0) - os.time())
+  end)
+  if delay and delay > 0 then os.execute("sleep " .. tostring(delay)) end
+  M.revert(token, true)
+end
+
+function M.main(argv)
+  if #argv < 1 then raise("action required") end
+  local action = argv[1]
+  if action == "validate" and #argv == 1 then
+    M.emit(true, { layout = M.read_stdin_layout() })
+  elseif action == "preview" and #argv == 1 then M.preview()
+  elseif action == "keep" and #argv == 2 then M.keep(argv[2])
+  elseif action == "revert" and #argv == 2 then M.revert(argv[2])
+  elseif action == "status" and #argv == 1 then M.status()
+  elseif action == "profile-list" and #argv == 1 then M.list_profiles()
+  elseif action == "profile-save" and #argv == 2 then M.save_profile(argv[2])
+  elseif action == "profile-load" and #argv == 2 then M.load_profile(argv[2])
+  elseif action == "profile-delete" and #argv == 2 then M.delete_profile(argv[2])
+  elseif action == "_guard" and #argv == 2 then M.guard(argv[2])
+  else raise("invalid action") end
+end
+
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "fred-monitor-layout"
+end
+M._script_path = (arg and arg[0]) or nil
+if is_main() then
+  local ok, err = pcall(function() M.main(arg) end)
+  if not ok then
+    M.emit(false, { error = tostring(err) })
+    os.exit(1)
+  end
+end
+return M
+
+
+
+

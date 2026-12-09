@@ -1,960 +1,1752 @@
-#!/usr/bin/python3 -I
-"""Put the running Tamlinux shell through its paces on the live desktop.
-
-    desktop/check-live [--stages passive,panels,...] [--report FILE]
-                       [--restarts N] [--soak MINUTES] [--burst N]
-
-Unlike the proof selftest and check-panels, this talks to the daily shell
-(tamlinux-shell.service) on the real screens. Stages, mildest first:
-
-  passive   read-only: service, process environment, children, IPC targets,
-            service states, layers and reserved space, widget registration,
-            journal warnings, core dumps, memory and CPU, deployed revision
-  panels    opens and closes every bar panel on every screen (route focus),
-            one popup per screen
-  services  notifications (and Do Not Disturb), OSD, clipboard, emoji,
-            reminder and menu overlays, night light, Stay Awake, indicators
-  bar       bottom and back, transparency twice, hide and show
-  stress    rapid panel toggles, a notification burst, IPC latency
-  restart   restarts the service N times; ready time, orphans, settings kept
-  soak      samples memory and CPU for --soak minutes
-
-The default is passive. `all` runs every stage but soak. Every stage puts
-back what it changed: route focus, bar position, transparency and
-visibility, Do Not Disturb, night light, Stay Awake. Test notifications stay
-in the notification history. It never calls the proof hooks that drop
-outputs or bars, write fixtures, or set DPMS.
-"""
-
-import argparse
-import datetime
-import hashlib
-import json
-import os
-import re
-import statistics
-import subprocess
-import sys
-import time
-
-UNIT = "tamlinux-shell.service"
-HOME = os.environ.get("HOME", "")
-STATE = os.path.join(HOME, ".local/state/tamlinux")
-SHELL_LINK = os.path.join(HOME, ".local/share/tamlinux/shell")
-LAYOUT = os.path.join(HOME, ".config/tamlinux/shell/layout.json")
-SETTINGS = os.path.join(HOME, ".config/tamlinux/shell/settings.json")
-BAR_FLAG = os.path.join(STATE, "toggles/bar-off")
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-SELECTION = os.path.join(HOME, ".local/share/tamlinux/deployment-selection.json")
-PLUGIN_LINKS = os.path.join(HOME, ".config/tamlinux/plugins")
-SERVICE_TARGETS = ["notifications", "osd", "clipboard", "emojis", "imagepicker",
-                   "reminders", "menu", "background", "polkit", "media", "idle",
-                   "nightlight", "battery", "keybindings", "theme"]
-# Lines every start logs that are understood and harmless: one IPC handler
-# per target wins and the per-output copies say so; the portal refuses a
-# second app-id registration from the same connection.
-KNOWN_NOISE = [
-    re.compile(r"Handler was registered but will not be used"),
-    re.compile(r"Failed to register with host portal"),
-]
-WARN_RE = re.compile(r"\b(WARN|ERROR|CRIT|FATAL)\b|TypeError|ReferenceError|"
-                     r"is not a function|Cannot read propert|unavailable|"
-                     r"rejected|failed", re.I)
-BAR_LAYER = re.compile(r"^tamlinux-bar-(.+)-\d+$")
-QUIET_LAYERS = re.compile(r"^tamlinux-(bar-|background$|tooltip-)")
-
-
-def valid_theme_state(raw):
-    """An IPC reply alone does not establish that QML loaded its palette."""
-    try:
-        state = json.loads(raw)
-    except (TypeError, ValueError):
-        return False
-    return isinstance(state, dict) and all(
-        isinstance(state.get(key), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", state[key])
-        for key in ("foreground", "background", "accent", "muted")
-    )
-
-
-class Run:
-    def __init__(self, verbose):
-        self.results = []
-        self.stage = ""
-        self.verbose = verbose
-        self.notes = []
-
-    def add(self, status, name, detail=""):
-        self.results.append((self.stage, status, name, str(detail)))
-        if self.verbose or status != "PASS":
-            print(f"  {status:4}  {name}" + (f" — {detail}" if detail else ""), flush=True)
-        else:
-            print(f"  {status:4}  {name}", flush=True)
-
-    def check(self, ok, name, detail="", warn=False):
-        self.add("PASS" if ok else ("WARN" if warn else "FAIL"), name, detail)
-        return ok
-
-    def info(self, name, detail):
-        self.add("INFO", name, detail)
-
-
-# --- plumbing -------------------------------------------------------------
+#!/usr/bin/luajit
+--- Put the running Tamlinux shell through its paces on the live desktop.
+--- LuaJIT port of tests/check-live. Loaded as a module by the Lua tests it
+--- returns the module table without running main().
+---
+---     check-live [--stages passive,panels,...] [--report FILE]
+---                [--restarts N] [--soak MINUTES] [--burst N]
+
+local M = {}
+
+local source = debug.getinfo(1, "S").source:match("^@(.*)$") or (arg and arg[0]) or ""
+local file_dir = source:match("^(.*)/[^/]+$") or "."
+M.REPO = file_dir:match("^(.*)/[^/]+$") or "."
+M.UNIT = "tamlinux-shell.service"
+M.HOME = os.getenv("HOME") or ""
+M.STATE = M.HOME .. "/.local/state/tamlinux"
+M.SHELL_LINK = M.HOME .. "/.local/share/tamlinux/shell"
+M.LAYOUT = M.HOME .. "/.config/tamlinux/shell/layout.json"
+M.SETTINGS = M.HOME .. "/.config/tamlinux/shell/settings.json"
+M.BAR_FLAG = M.STATE .. "/toggles/bar-off"
+M.SELECTION = M.HOME .. "/.local/share/tamlinux/deployment-selection.json"
+M.PLUGIN_LINKS = M.HOME .. "/.config/tamlinux/plugins"
+M.SERVICE_TARGETS = { "notifications", "osd", "clipboard", "emojis",
+  "imagepicker", "reminders", "menu", "background", "polkit", "media",
+  "idle", "nightlight", "battery", "keybindings", "theme" }
+
+local function fail(name, msg) error({ name = name, message = msg }, 0) end
+M._fail = fail
+
+-- Minimal JSON decoder.
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+M.JSON_NULL = JSON_NULL
+local function json_decode(s)
+  if type(s) ~= "string" then error("JSON text must be a string", 0) end
+  local pos, len = 1, #s
+  local function err(m) error("JSON error at " .. pos .. ": " .. m, 0) end
+  local function ws()
+    while pos <= len and s:sub(pos, pos):find("%s") do pos = pos + 1 end
+  end
+  local parse_value
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == '\\' then
+        local e = s:sub(pos + 1, pos + 1)
+        local map = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b',
+          f = '\f', n = '\n', r = '\r', t = '\t' }
+        if e == 'u' then
+          local cp = tonumber(s:sub(pos + 2, pos + 5), 16) or 0
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == '\\u' then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then
+            out[#out + 1] = string.char(0xC0 + cp / 64, 0x80 + cp % 64)
+          elseif cp < 0x10000 then
+            out[#out + 1] = string.char(0xE0 + cp / 4096,
+              0x80 + (cp / 64) % 64, 0x80 + cp % 64)
+          else
+            out[#out + 1] = string.char(0xF0 + cp / 262144,
+              0x80 + (cp / 4096) % 64, 0x80 + (cp / 64) % 64, 0x80 + cp % 64)
+          end
+        elseif map[e] then out[#out + 1] = map[e]; pos = pos + 2
+        else err("bad escape") end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    err("unterminated string")
+  end
+  parse_value = function()
+    ws()
+    local c = s:sub(pos, pos)
+    if c == '"' then return parse_string()
+    elseif c == '{' then
+      pos = pos + 1; local obj = {}; ws()
+      if s:sub(pos, pos) == '}' then pos = pos + 1; return obj end
+      while true do
+        ws(); if s:sub(pos, pos) ~= '"' then err("expected object key") end
+        local k = parse_string(); ws()
+        if s:sub(pos, pos) ~= ':' then err("expected :") end
+        pos = pos + 1; obj[k] = parse_value(); ws()
+        local d = s:sub(pos, pos)
+        if d == ',' then pos = pos + 1
+        elseif d == '}' then pos = pos + 1; return obj
+        else err("expected , or }") end
+      end
+    elseif c == '[' then
+      pos = pos + 1; local arr = {}; ws()
+      if s:sub(pos, pos) == ']' then pos = pos + 1; return arr end
+      while true do
+        arr[#arr + 1] = parse_value(); ws()
+        local d = s:sub(pos, pos)
+        if d == ',' then pos = pos + 1
+        elseif d == ']' then pos = pos + 1; return arr
+        else err("expected , or ]") end
+      end
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][+%-]?%d+", pos)
+        or s:match("^%-?%d+%.?%d*", pos)
+      if not num then err("bad value") end
+      pos = pos + #num; return tonumber(num)
+    end
+  end
+  local v = parse_value()
+  ws()
+  if pos <= len then err("trailing characters") end
+  return v
+end
+M.json_decode = json_decode
+
+function M.valid_theme_state(raw)
+  local state = raw
+  if type(raw) == "string" then
+    local ok, decoded = pcall(json_decode, raw)
+    if not ok then return false end
+    state = decoded
+  end
+  if type(state) ~= "table" then return false end
+  for _, key in ipairs({ "foreground", "background", "accent", "muted" }) do
+    local v = state[key]
+    if type(v) ~= "string" or not v:match("^#%x%x%x%x%x%x$") then
+      return false
+    end
+  end
+  return true
+end
+
+local Run = {}
+Run.__index = Run
+M.Run = Run
+
+function Run.new(verbose)
+  local self = setmetatable({}, Run)
+  self.results = {}
+  self.stage = ""
+  self.verbose = verbose
+  self.notes = {}
+  return self
+end
+
+function Run:add(status, name, detail)
+  detail = detail or ""
+  self.results[#self.results + 1] = { self.stage, status, name, tostring(detail) }
+  local line = string.format("  %-4s  %s", status, name)
+  if self.verbose or status ~= "PASS" then
+    if tostring(detail) ~= "" then line = line .. " — " .. tostring(detail) end
+  end
+  print(line)
+  io.stdout:flush()
+end
+
+function Run:check(ok, name, detail, warn)
+  self:add(ok and "PASS" or (warn and "WARN" or "FAIL"), name, detail)
+  return ok
+end
+
+function Run:info(name, detail)
+  self:add("INFO", name, detail)
+end
+
+local function shell_q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function sleep_s(seconds)
+  if seconds <= 0 then return end
+  os.execute("sleep " .. string.format("%.6f", seconds) .. " 2>/dev/null")
+end
+M._sleep = sleep_s
+
+local monotonic_ffi = require("ffi")
+pcall(monotonic_ffi.cdef, [[struct timespec_checklive { long tv_sec; long tv_nsec; };
+  int clock_gettime(int clk_id, void *tp);]])
+local function monotonic()
+  local ffi = monotonic_ffi
+  local ts = ffi.new("struct timespec_checklive")
+  ffi.C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+M._monotonic = monotonic
+
+function M.sh(argv, timeout)
+  timeout = timeout or 10
+  local outf, errf = os.tmpname(), os.tmpname()
+  local parts = { "timeout", "-s", "KILL", tostring(timeout) }
+  for _, a in ipairs(argv) do parts[#parts + 1] = shell_q(a) end
+  local cmd = table.concat(parts, " ") .. " >" .. shell_q(outf)
+    .. " 2>" .. shell_q(errf)
+  local st = os.execute(cmd)
+  local code = 0
+  if type(st) == "number" then
+    code = st >= 256 and math.floor(st / 256) or st
+  elseif st == nil then
+    code = 127
+  end
+  local function slurp(p)
+    local f = io.open(p, "rb")
+    local d = f and f:read("*a") or ""
+    if f then f:close() end
+    os.remove(p)
+    return d
+  end
+  return code, slurp(outf), slurp(errf)
+end
+
+function M.shell_path()
+  local p = io.popen("realpath " .. shell_q(M.SHELL_LINK) .. " 2>/dev/null")
+  local out = p:read("*l"); p:close()
+  return out or M.SHELL_LINK
+end
+
+function M.ipc(target, method, ...)
+  local args = { ... }
+  local timeout = 3
+  if #args > 0 and type(args[#args]) == "table"
+    and args[#args].timeout ~= nil then
+    timeout = table.remove(args).timeout
+  end
+  local argv = { "qs", "ipc", "-n", "-p", M.shell_path(), "call", "--",
+    target, method }
+  for _, a in ipairs(args) do argv[#argv + 1] = tostring(a) end
+  local rc, out, err = M.sh(argv, timeout)
+  out = (out:gsub("^%s+", ""):gsub("%s+$", ""))
+  local bad = rc ~= 0 or out == "Target not found."
+    or out == "Function not found."
+    or out:sub(1, 7) == "Too few" or out:sub(1, 8) == "Too many"
+    or out:sub(1, 8) == "Not ready"
+  if bad then return false, out ~= "" and out or (err:gsub("^%s+", ""):gsub("%s+$", "")) end
+  return true, out
+end
+
+function M.hypr(...)
+  local argv = { "hyprctl", "-j", ... }
+  local rc, out = M.sh(argv, 10)
+  if rc ~= 0 then return nil end
+  local ok, decoded = pcall(json_decode, out)
+  if not ok then return nil end
+  return decoded
+end
+
+function M.monitors() return M.hypr("monitors") or {} end
+
+local function row7(monitor, layer)
+  return { monitor, layer.namespace, layer.x, layer.y, layer.w, layer.h,
+    layer.pid, monitor = monitor, namespace = layer.namespace,
+    x = layer.x, y = layer.y, w = layer.w, h = layer.h, pid = layer.pid }
+end
+
+function M.layers()
+  local rows = {}
+  local all = M.hypr("layers") or {}
+  for monitor, v in pairs(all) do
+    if type(v) == "table" and type(v.levels) == "table" then
+      for _, level in pairs(v.levels) do
+        for _, layer in ipairs(level) do
+          rows[#rows + 1] = row7(monitor, layer)
+        end
+      end
+    end
+  end
+  return rows
+end
+
+local function is_bar_layer(ns)
+  return ns ~= nil and ns:match("^tamlinux%-bar%-(.+)%-%d+$") ~= nil
+end
+M.is_bar_layer = is_bar_layer
+
+local function is_quiet_layer(ns)
+  if ns == nil then return false end
+  return ns:match("^tamlinux%-bar%-") ~= nil or ns == "tamlinux-background"
+    or ns:match("^tamlinux%-tooltip%-") ~= nil
+end
+
+function M.popup_layers()
+  local pid = M.main_pid()
+  local out = {}
+  for _, r in ipairs(M.layers()) do
+    if r[7] == pid and not is_quiet_layer(r[2]) then
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
+
+function M.wait_for(predicate, timeout, step)
+  timeout = timeout or 2.0
+  step = step or 0.05
+  local deadline = monotonic() + timeout
+  while true do
+    local value = predicate()
+    if value then return value end
+    if monotonic() >= deadline then return value end
+    sleep_s(step)
+  end
+end
+
+function M.unit_props(...)
+  local rc, out = M.sh({ "systemctl", "--user", "show", M.UNIT, "-p",
+    table.concat({ ... }, ",") }, 10)
+  local props = {}
+  for line in (out .. "\n"):gmatch("(.-)\n") do
+    local k, v = line:match("^([^=]*)=(.*)$")
+    if k then props[k] = v end
+  end
+  return props
+end
+
+function M.main_pid()
+  local pid = M.unit_props("MainPID").MainPID or "0"
+  if pid:match("^%d+$") then return tonumber(pid) end
+  return 0
+end
+
+function M.cgroup_pids()
+  local cg = M.unit_props("ControlGroup").ControlGroup or ""
+  local f = io.open("/sys/fs/cgroup" .. cg .. "/cgroup.procs", "rb")
+  if not f then return {} end
+  local data = f:read("*a"); f:close()
+  local pids = {}
+  for token in data:gmatch("%S+") do pids[#pids + 1] = tonumber(token) end
+  return pids
+end
+
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read("*a"); f:close()
+  return data
+end
+M._read_file = read_file
+
+function M.cmdline(pid)
+  local data = read_file("/proc/" .. pid .. "/cmdline")
+  if not data then return "" end
+  return (data:gsub("%z", " "):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.environ(pid)
+  local data = read_file("/proc/" .. pid .. "/environ")
+  local env = {}
+  if not data then return env end
+  for item in (data .. "\0"):gmatch("(.-)%z") do
+    local k, v = item:match("^([^=]*)=(.*)$")
+    if k and k ~= "" then env[k] = v end
+  end
+  return env
+end
+
+function M.user_procs(pattern)
+  local ffi = require("ffi")
+  ffi.cdef[[int getuid(void);]]
+  local rc, out = M.sh({ "pgrep", "-u", tostring(ffi.C.getuid()), "-f",
+    pattern }, 10)
+  local pids = {}
+  if rc == 0 then
+    for token in out:gmatch("%S+") do pids[#pids + 1] = tonumber(token) end
+  end
+  return pids
+end
+
+function M.rss_kb(pid)
+  local text = read_file("/proc/" .. pid .. "/smaps_rollup")
+  if not text then return 0, 0 end
+  local rss = text:match("\nRss:%s+(%d+)") or text:match("^Rss:%s+(%d+)")
+  local pss = text:match("\nPss:%s+(%d+)") or text:match("^Pss:%s+(%d+)")
+  return tonumber(rss) or 0, tonumber(pss) or 0
+end
+
+function M.cpu_ticks(pid)
+  local text = read_file("/proc/" .. pid .. "/stat")
+  if not text then return 0 end
+  local after = text:match("%)%s+(.*)$")
+  if not after then return 0 end
+  local fields = {}
+  for token in after:gmatch("%S+") do fields[#fields + 1] = token end
+  return (tonumber(fields[12]) or 0) + (tonumber(fields[13]) or 0)
+end
+
+local clk_tck_cache
+function M.cpu_percent(pid, seconds)
+  if not clk_tck_cache then
+    local p = io.popen("getconf CLK_TCK 2>/dev/null")
+    clk_tck_cache = tonumber(p:read("*l")) or 100
+    p:close()
+  end
+  local a = M.cpu_ticks(pid)
+  sleep_s(seconds)
+  local b = M.cpu_ticks(pid)
+  return 100.0 * (b - a) / clk_tck_cache / seconds
+end
+
+function M.journal_cursor()
+  local rc, out = M.sh({ "journalctl", "--user", "-u", M.UNIT, "-n", "0",
+    "--show-cursor", "-q" }, 10)
+  return out:match("cursor:%s*(%S+)")
+end
+
+function M.journal_since(opts)
+  opts = opts or {}
+  local argv = { "journalctl", "--user", "-u", M.UNIT, "-o", "cat",
+    "--no-pager", "-q" }
+  if opts.cursor then
+    argv[#argv + 1] = "--after-cursor"; argv[#argv + 1] = opts.cursor
+  elseif opts.since then
+    argv[#argv + 1] = "--since"; argv[#argv + 1] = opts.since
+  end
+  local rc, out = M.sh(argv, 30)
+  local lines = {}
+  for line in (out .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  if #lines > 0 and lines[#lines] == "" then table.remove(lines) end
+  return lines
+end
+
+local KNOWN_NOISE = { "Handler was registered but will not be used",
+  "Failed to register with host portal" }
+
+local function warn_match(line)
+  local lower = line:lower()
+  if lower:find("typeerror", 1, true) or lower:find("referenceerror", 1, true)
+    or lower:find("is not a function", 1, true)
+    or lower:find("cannot read propert", 1, true)
+    or lower:find("unavailable", 1, true)
+    or lower:find("rejected", 1, true)
+    or lower:find("failed", 1, true) then
+    return true
+  end
+  for _, word in ipairs({ "warn", "error", "crit", "fatal" }) do
+    if lower:find("%f[%w]" .. word .. "%f[%W]") then return true end
+  end
+  return false
+end
+
+function M.unexpected(lines)
+  local hits = {}
+  for _, line in ipairs(lines) do
+    if line:find("TAMLINUX_EVIDENCE", 1, true)
+      and not line:find("unavailable", 1, true)
+      and not line:find("failed", 1, true) then
+      -- evidence line, skipped
+    else
+      local noise = false
+      for _, pat in ipairs(KNOWN_NOISE) do
+        if line:find(pat, 1, true) then noise = true; break end
+      end
+      if not noise and warn_match(line) then
+        hits[#hits + 1] = (line:gsub("^%s+", ""):gsub("%s+$", ""))
+      end
+    end
+  end
+  return hits
+end
+
+function M.summarize(lines, limit)
+  limit = limit or 8
+  local counts, order = {}, {}
+  for _, line in ipairs(lines) do
+    local clean = line:gsub("\27%[[0-9;]*m", "")
+    local key = (clean:gsub("%d+", "N")):sub(1, 200)
+    if counts[key] == nil then
+      counts[key] = 0; order[#order + 1] = key
+    end
+    counts[key] = counts[key] + 1
+  end
+  local ranked = {}
+  for i, key in ipairs(order) do
+    ranked[#ranked + 1] = { key = key, n = counts[key], pos = i }
+  end
+  table.sort(ranked, function(a, b)
+    if a.n ~= b.n then return a.n > b.n end
+    return a.pos < b.pos
+  end)
+  local parts = {}
+  for i = 1, math.min(limit, #ranked) do
+    parts[#parts + 1] = string.format("%d× %s", ranked[i].n, ranked[i].key)
+  end
+  return table.concat(parts, "; ")
+end
+
+function M.file_digest(path)
+  local p = io.popen("sha256sum " .. shell_q(path) .. " 2>/dev/null")
+  local out = p:read("*l"); p:close()
+  if not out then return nil end
+  return out:match("^(%x+)")
+end
+
+function M.read_json(path)
+  local data = read_file(path)
+  if not data then return nil end
+  local ok, decoded = pcall(json_decode, data)
+  if not ok then return nil end
+  return decoded
+end
+
+function M.installed_plugins()
+  local selected = M.read_json(M.SELECTION)
+  if type(selected) == "table" and type(selected.plugins) == "table" then
+    local out = {}
+    for _, name in ipairs(selected.plugins) do out[#out + 1] = name end
+    table.sort(out)
+    return out
+  end
+  local out = {}
+  local p = io.popen("ls -A " .. shell_q(M.PLUGIN_LINKS) .. " 2>/dev/null")
+  if p then
+    for line in p:lines() do
+      if line:sub(1, 5) == "fred." then out[#out + 1] = line end
+    end
+    p:close()
+  end
+  table.sort(out)
+  return out
+end
+
+function M.evidence_after(cursor, prefix)
+  for _, line in ipairs(M.journal_since({ cursor = cursor })) do
+    local pat = "TAMLINUX_EVIDENCE " .. prefix:gsub("(%W)", "%%%1") .. "(.*)$"
+    local found = line:match(pat)
+    if found then
+      return (found:gsub("^%s+", ""):gsub("%s+$", ""))
+    end
+  end
+  return nil
+end
+
+function M.live_outputs()
+  local out = {}
+  for _, m in ipairs(M.monitors()) do
+    if not m.disabled then out[#out + 1] = m.name end
+  end
+  return out
+end
+
+function M.focused_output()
+  for _, m in ipairs(M.monitors()) do
+    if m.focused then return m.name end
+  end
+  return ""
+end
+
+function M.panel_ids(run)
+  local ids = {}
+  for _, section in ipairs({ "left", "center", "right" }) do
+    local cursor = M.journal_cursor()
+    M.ipc("tamlinux-shell", "probePanels", section)
+    local found = M.wait_for(function()
+      return M.evidence_after(cursor, "panels " .. section)
+    end, 2)
+    if found == nil then
+      run:add("FAIL", "probePanels " .. section, "no evidence line")
+    else
+      for x in (found .. ","):gmatch("(.-),") do
+        if x ~= "" then ids[#ids + 1] = x end
+      end
+    end
+  end
+  return ids
+end
+
+local function exists(path)
+  local f = io.open(path, "rb")
+  if f then f:close(); return true end
+  local rc = os.execute("test -e " .. shell_q(path) .. " 2>/dev/null")
+  return rc == 0
+end
+local function is_file(path)
+  local rc = os.execute("test -f " .. shell_q(path) .. " 2>/dev/null")
+  return rc == 0
+end
+
+local function days_from_civil(y, m, d)
+  local yy = y - (m <= 2 and 1 or 0)
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+local function detail_list(list)
+  if type(list) ~= "table" then return tostring(list) end
+  local parts = {}
+  for _, v in ipairs(list) do parts[#parts + 1] = tostring(v) end
+  return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+local function layer_names(rows)
+  local parts = {}
+  for _, r in ipairs(rows) do parts[#parts + 1] = tostring(r[2]) end
+  return detail_list(parts)
+end
+
+local function on_output(rows, output)
+  local out = {}
+  for _, r in ipairs(rows) do
+    if r[1] == output then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function popup_open(rows)
+  local out = {}
+  for _, r in ipairs(rows) do
+    if not tostring(r[2]):match("%-dismiss$") then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function monitor_reserved()
+  local parts = {}
+  for _, m in ipairs(M.monitors()) do
+    parts[#parts + 1] = detail_list(m.reserved or {})
+  end
+  return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+local function stage_passive(run, ctx)
+  local props = M.unit_props("ActiveState", "SubState", "NRestarts",
+    "ActiveEnterTimestamp", "MainPID", "ExecMainStartTimestamp")
+  run:check(props.ActiveState == "active", "service active",
+    string.format("%s/%s", props.ActiveState or "", props.SubState or ""))
+  run:check((props.NRestarts or "0") == "0",
+    "no automatic restarts since start",
+    "NRestarts=" .. (props.NRestarts or ""), true)
+  ctx.since = props.ActiveEnterTimestamp or ""
+  run:info("running since", ctx.since)
+
+  local pid = M.main_pid()
+  ctx.pid = pid
+  run:check(pid > 0 and M.cmdline(pid):find("quickshell", 1, true) ~= nil,
+    "main process is Quickshell", M.cmdline(pid))
+  local shells = {}
+  for _, p in ipairs(M.user_procs("quickshell")) do
+    if M.cmdline(p):match("^%S*") and M.cmdline(p):find("quickshell", 1, true)
+      and M.cmdline(p):match("^%S+"):find("quickshell", 1, true) then
+      shells[#shells + 1] = p
+    end
+  end
+  run:check(#shells == 1, "exactly one Quickshell",
+    string.format("%d: %s", #shells, detail_list(shells)))
+  local omarchy = {}
+  for _, p in ipairs(M.user_procs("omarchy")) do
+    local c = M.cmdline(p)
+    if c:find("quickshell", 1, true) or c:find("qs ", 1, true) then
+      omarchy[#omarchy + 1] = p
+    end
+  end
+  run:check(#omarchy == 0, "no Omarchy shell running", tostring(detail_list(omarchy)))
+
+  local revision = ""
+  local rev_file = read_file(M.HOME .. "/.local/share/tamlinux/shell-revision")
+  if rev_file then revision = (rev_file:gsub("^%s+", ""):gsub("%s+$", "")) end
+  local _, head = M.sh({ "git", "-C", M.REPO, "rev-parse", "HEAD" }, 10)
+  head = (head:gsub("^%s+", ""):gsub("%s+$", ""))
+  run:check(revision ~= "", "deployed shell revision recorded",
+    revision:sub(1, 12))
+  run:info("deployed vs this checkout",
+    revision ~= "" and revision == head and "same"
+      or string.format("deployed %s, checkout %s",
+        revision:sub(1, 12), head:sub(1, 12)))
+  run:check(M.cmdline(pid):find(M.shell_path(), 1, true) ~= nil,
+    "running the deployed tree", M.shell_path())
+  local ver = read_file(M.HOME .. "/.config/tamlinux/version")
+  if ver then
+    run:info("config version", (ver:gsub("^%s+", ""):gsub("%s+$", "")))
+  else
+    run:add("WARN", "config version", "~/.config/tamlinux/version missing")
+  end
+
+  local env = M.environ(pid)
+  local sig = env.HYPRLAND_INSTANCE_SIGNATURE or ""
+  local runtime = env.XDG_RUNTIME_DIR or ("/run/user/" .. pid)
+  local rc_live, live_sig = M.sh({ "hyprctl", "instances", "-j" }, 10)
+  local live = {}
+  if rc_live == 0 and live_sig:gsub("%s+", "") ~= "" then
+    local ok, decoded = pcall(json_decode, live_sig)
+    if ok and type(decoded) == "table" then
+      for _, item in ipairs(decoded) do live[#live + 1] = item.instance end
+    end
+  end
+  local sig_live = false
+  for _, v in ipairs(live) do if v == sig then sig_live = true end end
+  run:check(sig_live, "shell talks to the running Hyprland instance",
+    string.format("%s… live=%d", sig:sub(1, 24), #live))
+  run:check(exists(runtime .. "/" .. (env.WAYLAND_DISPLAY or "-")),
+    "WAYLAND_DISPLAY socket exists", env.WAYLAND_DISPLAY or "-")
+  local cc = env.TAMLINUX_COMPOSITOR_COMMANDS or ""
+  run:check(cc ~= "" and is_file(cc .. "/compositor_backend.lua"),
+    "TAMLINUX_COMPOSITOR_COMMANDS reaches the backend", cc)
+  run:check(env.TAMLINUX_HOST_ACTIONS == "1", "host actions live")
+  run:check(env.TAMLINUX_COMPOSITOR_LIVE_ACTIONS == "1",
+    "compositor live actions on")
+  run:check(env.OMARCHY_PATH == nil, "OMARCHY_PATH not in the shell's environment",
+    env.OMARCHY_PATH or "", true)
+  local bg = env.TAMLINUX_BACKGROUND_LINK or ""
+  run:check(not bg:find("omarchy", 1, true),
+    "background link outside Omarchy state", bg, true)
+
+  local kids = M.cgroup_pids()
+  local names = {}
+  for _, p in ipairs(kids) do names[#names + 1] = M.cmdline(p) end
+  local paste, inotify = 0, 0
+  for _, n in ipairs(names) do
+    if n:sub(1, 7) == "wl-paste" then paste = paste + 1 end
+    if n:sub(1, 11) == "inotifywait" then inotify = inotify + 1 end
+  end
+  run:check(paste == 2, "two clipboard watchers in the unit", tostring(paste))
+  run:check(inotify == 1, "one background watcher in the unit", tostring(inotify))
+  local kidset = {}
+  for _, p in ipairs(kids) do kidset[p] = true end
+  local strays = {}
+  for _, p in ipairs(M.user_procs("clipboard/capture.sh")) do
+    if not kidset[p] then strays[#strays + 1] = p end
+  end
+  run:check(#strays == 0, "no clipboard watchers outside the unit",
+    detail_list(strays))
+
+  local _, out = M.sh({ "qs", "ipc", "-n", "-p", M.shell_path(), "show" }, 5)
+  local functions, target_set, current = {}, {}, nil
+  for line in (out .. "\n"):gmatch("(.-)\n") do
+    local target = line:match("^target (%S+)")
+    if target then
+      current = functions[target] or {}
+      functions[target] = current
+      target_set[target] = true
+    end
+    local fn = line:match("^%s+function (%w+)%(")
+    if fn and current then current[fn] = true end
+  end
+  ctx.targets = target_set
+  local want = {}
+  for _, t in ipairs(M.SERVICE_TARGETS) do want[t] = true end
+  want["tamlinux-shell"] = true
+  local missing = {}
+  for t in pairs(want) do if not target_set[t] then missing[#missing + 1] = t end end
+  table.sort(missing)
+  local target_count = 0
+  for _ in pairs(target_set) do target_count = target_count + 1 end
+  run:check(#missing == 0, "every expected IPC target registered",
+    #missing > 0 and table.concat(missing, ", ")
+      or string.format("%d targets", target_count))
+  local stale = {}
+  for t in pairs(target_set) do
+    if t:find("omarchy", 1, true) then stale[#stale + 1] = t end
+  end
+  table.sort(stale)
+  run:check(#stale == 0, "no omarchy.* IPC targets", table.concat(stale, ", "))
+  local sorted_targets = {}
+  for t in pairs(target_set) do sorted_targets[#sorted_targets + 1] = t end
+  table.sort(sorted_targets)
+  for _, t in ipairs(sorted_targets) do
+    if want[t] and t ~= "tamlinux-shell" and functions[t] and functions[t].ping then
+      local ok, ans = M.ipc(t, "ping")
+      run:check(ok and (ans == "ok" or ans == "pong"), t .. " ping", ans)
+    end
+  end
+  local t0 = monotonic()
+  local ok_ping = M.ipc("tamlinux-shell", "ping")
+  run:check(ok_ping, "shell ping",
+    string.format("%.0f ms", (monotonic() - t0) * 1000))
+
+  local ok, pol_raw = M.ipc("polkit", "state")
+  local pol = {}
+  if ok and pol_raw:sub(1, 1) == "{" then
+    local decoded = json_decode(pol_raw); if type(decoded) == "table" then pol = decoded end
+  end
+  run:check(pol.registered == true, "polkit agent registered",
+    "registered=" .. tostring(pol.registered))
+  local _, dnd = M.ipc("notifications", "dndState")
+  ctx.dnd = dnd
+  run:info("Do Not Disturb", dnd)
+  local ok_idle, idle_raw = M.ipc("idle", "status")
+  local idle = {}
+  if ok_idle and idle_raw:sub(1, 1) == "{" then
+    local decoded = json_decode(idle_raw); if type(decoded) == "table" then idle = decoded end
+  end
+  run:check(idle.enabled == true, "idle service enabled",
+    string.format("stayAwake=%s", tostring(idle.stayAwake)))
+  local _, nl = M.ipc("nightlight", "status")
+  run:info("night light", nl)
+  local ok_e, n_e = M.ipc("emojis", "count")
+  run:check(ok_e and n_e:match("^%d+$") ~= nil and tonumber(n_e) > 1000,
+    "emoji list loaded", n_e)
+  local ok_c, n_c = M.ipc("clipboard", "count")
+  run:check(ok_c and n_c:match("^%d+$") ~= nil, "clipboard history readable", n_c)
+  local ok_b, cur = M.ipc("background", "current")
+  run:check(ok_b and is_file(cur), "background image exists", cur)
+  local ok_t, theme = M.ipc("theme", "current")
+  run:check(ok_t and M.valid_theme_state(theme), "theme palette loaded",
+    theme:sub(1, 160))
+  local ok_i, n_i = M.ipc("tamlinux-shell", "refreshIndicators")
+  run:check(ok_i and n_i == tostring(#M.monitors()),
+    "indicators on every screen",
+    string.format("%s copies, %d screens", n_i, #M.monitors()))
+  local ok_m, mon = M.ipc("tamlinux-shell", "call", "fred.monitor", "state")
+  if ok_m and mon:sub(1, 1) == "{" then
+    local st = json_decode(mon)
+    run:check(st.focusedMonitor == M.focused_output(),
+      "fred.monitor focus matches Hyprland",
+      string.format("plugin %s, Hyprland %s",
+        tostring(st.focusedMonitor), M.focused_output()), true)
+  end
+
+  local layout_doc = M.read_json(M.LAYOUT) or {}
+  local pos = layout_doc.position or "top"
+  ctx.position = pos
+  local rows = M.layers()
+  for _, m in ipairs(M.monitors()) do
+    local name = m.name
+    local mon_rows = on_output(rows, name)
+    local bars, bgs = {}, {}
+    for _, r in ipairs(mon_rows) do
+      if is_bar_layer(r[2]) then bars[#bars + 1] = r end
+      if r[2] == "tamlinux-background" then bgs[#bgs + 1] = r end
+    end
+    run:check(#bars == 1, name .. ": one bar", layer_names(bars))
+    run:check(#bgs == 1, name .. ": one background", tostring(#bgs))
+    if #bars > 0 then
+      local b = bars[1]
+      local want_w = m.width / (m.scale or 1.0)
+      run:check(b[5] == want_w or math.abs(b[5] - want_w) < 2,
+        name .. ": bar spans the screen",
+        string.format("%s of %.0f", tostring(b[5]), want_w))
+      local res = m.reserved or { 0, 0, 0, 0 }
+      local got = pos == "top" and res[2] or res[4]
+      run:check(got == b[6], string.format("%s: %s reserves the bar height",
+        name, pos),
+        string.format("reserved=%s bar h=%s", detail_list(res), tostring(b[6])))
+    end
+  end
+  local leftovers = M.popup_layers()
+  run:check(#leftovers == 0, "no popup or panel left open",
+    detail_list((function() local p = {} for _, r in ipairs(leftovers) do p[#p+1] = r[1] .. "/" .. r[2] end return p end)()), true)
+  run:check(not exists(M.BAR_FLAG), "bar-off flag absent")
+
+  local lines = ctx.since ~= "" and M.journal_since({ since = ctx.since }) or {}
+  local layout = M.read_json(M.LAYOUT) or {}
+  local ids = {}
+  if type(layout.layout) == "table" then
+    for _, section in ipairs({ "left", "center", "right" }) do
+      for _, e in ipairs(layout.layout[section] or {}) do
+        ids[#ids + 1] = e.id
+      end
+    end
+  end
+  local hosts = {}
+  for _, line in ipairs(lines) do
+    local wid, host = line:match("widget%-registered (%S+) host=(%S+)")
+    if wid then
+      hosts[host] = hosts[host] or {}
+      hosts[host][wid] = true
+    end
+  end
+  for _, m in ipairs(M.monitors()) do
+    local key = m.name .. "#0"
+    local got = hosts[key] or {}
+    local absent = {}
+    for _, id in ipairs(ids) do if not got[id] then absent[#absent + 1] = id end end
+    local got_count = 0
+    for _ in pairs(got) do got_count = got_count + 1 end
+    run:check(#absent == 0, string.format("%s: every layout widget registered", m.name),
+      #absent > 0 and table.concat(absent, ", ")
+        or string.format("%d widgets", got_count))
+  end
+  local plug = nil
+  for _, l in ipairs(lines) do
+    if l:find("tamlinux-shell: plugins:", 1, true) then plug = l end
+  end
+  if plug then
+    local loaded = {}
+    local rest = plug:match("plugins:(.*)$"):gsub(" ", "")
+    for name in (rest .. ","):gmatch("(.-),") do
+      if name ~= "" then loaded[#loaded + 1] = name end
+    end
+    local sorted_loaded = {}
+    for _, v in ipairs(loaded) do sorted_loaded[#sorted_loaded + 1] = v end
+    table.sort(sorted_loaded)
+    local installed = M.installed_plugins()
+    run:check(table.concat(sorted_loaded, "\n") == table.concat(installed, "\n"),
+      "all bundled plugins loaded", table.concat(loaded, ","))
+  end
+  local rejected = {}
+  for _, l in ipairs(lines) do
+    if l:lower():find("reject", 1, true) then rejected[#rejected + 1] = l end
+  end
+  run:check(#rejected == 0, "no plugin rejected",
+    table.concat({ rejected[1], rejected[2], rejected[3] }, "; "))
+
+  local bad = M.unexpected(lines)
+  run:check(#bad == 0, "journal: no unexpected warnings since start",
+    #bad > 0 and string.format("%d lines: %s", #bad, M.summarize(bad))
+      or string.format("%d lines", #lines), true)
+  local ev = {}
+  for _, l in ipairs(lines) do
+    if l:find("TAMLINUX_EVIDENCE", 1, true) then ev[#ev + 1] = l end
+  end
+  local minutes = 1
+  do
+    local y, mo, d, h, mi, sec = (ctx.since or ""):match(
+      "(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d)")
+    if y then
+      local started = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+        + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
+      local now = os.time()
+      local diff = now - started
+      -- os.time is local; systemd timestamps are local too, and the
+      -- civil conversion above treats fields as UTC. Compensate with
+      -- the local UTC offset so the difference is still correct.
+      local offset = os.difftime(now,
+        os.time(os.date("!*t", now)))
+      diff = diff + offset
+      minutes = math.max(diff / 60, 1 / 60)
+    end
+  end
+  local rate = #lines / minutes
+  local detail = string.format(
+    "%.1f lines/min over %.0f min, %d evidence lines; top: %s",
+    rate, minutes, #ev, M.summarize(ev, 3))
+  if minutes < 10 then
+    run:info("journal volume (started under 10 min ago)", detail)
+  else
+    run:check(rate < 20, "journal volume", detail, true)
+  end
+
+  local _, dumps_out = M.sh({ "coredumpctl", "list", "--since", "-1d",
+    "--no-pager", "--no-legend", "-q" }, 10)
+  local dumps = {}
+  for line in (dumps_out .. "\n"):gmatch("(.-)\n") do
+    if line:find("quickshell", 1, true) or line:find("qs%f[%W]")
+      or line:find("wl%-paste", 1, true) or line:find("hyprsunset", 1, true)
+      or line:find("python3", 1, true) then
+      dumps[#dumps + 1] = line
+    end
+  end
+  local dump_detail = {}
+  for i = 1, math.min(3, #dumps) do dump_detail[i] = dumps[i]:sub(1, 120) end
+  run:check(#dumps == 0, "no shell-related core dumps in the last day",
+    table.concat(dump_detail, "; "))
+
+  local rss, pss = M.rss_kb(pid)
+  ctx.rss0 = rss
+  run:check(rss < 1024 * 1024, "shell resident memory",
+    string.format("RSS %.0f MiB, PSS %.0f MiB", rss / 1024, pss / 1024), true)
+  local mem = M.unit_props("MemoryCurrent", "MemoryPeak")
+  if (mem.MemoryCurrent or ""):match("^%d+$") then
+    run:info("unit memory", string.format("current %.0f MiB, peak %.0f MiB",
+      tonumber(mem.MemoryCurrent) / 2 ^ 20, tonumber(mem.MemoryPeak or 0) / 2 ^ 20))
+  else
+    run:info("unit memory", tostring(mem.MemoryCurrent))
+  end
+  local cpu = M.cpu_percent(pid, ctx.cpu_seconds or 5)
+  run:check(cpu < 3.0, "idle CPU",
+    string.format("%.2f%% over %s s", cpu, tostring(ctx.cpu_seconds or 5)), true)
+
+  run:check(M.read_json(M.LAYOUT) ~= nil, "layout.json parses")
+  local s = M.read_json(M.SETTINGS)
+  run:check(type(s) == "table" and s.entries ~= nil, "settings.json parses",
+    type(s) == "table" and string.format("%d entries",
+      (function() local n = 0 for _ in pairs(s.entries or {}) do n = n + 1 end return n end)())
+      or "")
+end
+
+local function stage_panels(run, ctx)
+  local outputs = M.live_outputs()
+  local asleep = {}
+  for _, m in ipairs(M.monitors()) do
+    if not m.dpmsStatus then asleep[#asleep + 1] = m.name end
+  end
+  if #asleep > 0 then
+    run:info("blanked screens (checked, not visible)", table.concat(asleep, ", "))
+  end
+  local ids = M.panel_ids(run)
+  run:info("bar panels", table.concat(ids, ","))
+  local ok, err = pcall(function()
+    for _, out in ipairs(outputs) do
+      M.ipc("tamlinux-shell", "setRouteFocus", out)
+      for _, pid_ in ipairs(ids) do
+        local t0 = monotonic()
+        local ok_open, ans = M.ipc("tamlinux-shell", "summon", pid_)
+        local opened = M.wait_for(function()
+          local found = {}
+          for _, r in ipairs(popup_open(on_output(M.popup_layers(), out))) do
+            found[#found + 1] = r
+          end
+          if #found > 0 then return found end
+          return nil
+        end, 2)
+        local ms = (monotonic() - t0) * 1000
+        run:check(ok_open and ans == "ok" and opened ~= nil,
+          string.format("%s: %s opens there", out, pid_),
+          string.format("%s, %s, %.0f ms", ans,
+            opened and layer_names(opened) or "no layer", ms))
+        local elsewhere = {}
+        for _, r in ipairs(popup_open(M.popup_layers())) do
+          if r[1] ~= out then elsewhere[#elsewhere + 1] = r end
+        end
+        run:check(#elsewhere == 0,
+          string.format("%s: %s opens nowhere else", out, pid_),
+          detail_list((function() local p = {} for _, r in ipairs(elsewhere) do p[#p+1] = r[1] .. "/" .. r[2] end return p end)()))
+        M.ipc("tamlinux-shell", "hide", pid_)
+        local gone = M.wait_for(function()
+          return #M.popup_layers() == 0
+        end, 2)
+        run:check(gone, string.format("%s: %s closes", out, pid_),
+          layer_names(M.popup_layers()))
+      end
+      if #ids >= 2 then
+        M.ipc("tamlinux-shell", "summon", ids[1])
+        M.wait_for(function()
+          local found = on_output(M.popup_layers(), out)
+          if #found > 0 then return found end
+          return nil
+        end, 2)
+        M.ipc("tamlinux-shell", "summon", ids[#ids])
+        sleep_s(0.4)
+        local here = popup_open(on_output(M.popup_layers(), out))
+        run:check(#here == 1,
+          string.format("%s: one popup at a time", out), layer_names(here))
+        M.ipc("tamlinux-shell", "hide", ids[1])
+        M.ipc("tamlinux-shell", "hide", ids[#ids])
+        M.wait_for(function() return #M.popup_layers() == 0 end, 2)
+      end
+    end
+    if #outputs >= 2 and #ids > 0 then
+      M.ipc("tamlinux-shell", "setRouteFocus", outputs[1])
+      M.ipc("tamlinux-shell", "summon", ids[1])
+      M.ipc("tamlinux-shell", "setRouteFocus", outputs[2])
+      M.ipc("tamlinux-shell", "summon", ids[#ids])
+      sleep_s(0.5)
+      local seen, panels = {}, {}
+      for _, r in ipairs(popup_open(M.popup_layers())) do
+        if not seen[r[1]] then seen[r[1]] = true; panels[#panels + 1] = r[1] end
+      end
+      run:info("popups on two screens at once",
+        string.format("open on %s", detail_list(panels)))
+      M.ipc("tamlinux-shell", "setRouteFocus", outputs[1])
+      M.ipc("tamlinux-shell", "hide", ids[1])
+      M.ipc("tamlinux-shell", "setRouteFocus", outputs[2])
+      M.ipc("tamlinux-shell", "hide", ids[#ids])
+      run:check(M.wait_for(function() return #M.popup_layers() == 0 end, 2),
+        "both close", layer_names(M.popup_layers()))
+    end
+    M.ipc("tamlinux-shell", "setRouteFocus", outputs[1] or "")
+    local ok_t, first = M.ipc("tamlinux-shell", "togglePanelAt", "right", "1")
+    local opened = M.wait_for(function()
+      local rows = M.popup_layers()
+      if #rows > 0 then return rows end
+      return nil
+    end, 2)
+    run:check(ok_t and first ~= "unknown" and opened ~= nil,
+      "togglePanelAt right 1", first)
+    M.ipc("tamlinux-shell", "togglePanelAt", "right", "1")
+    run:check(M.wait_for(function() return #M.popup_layers() == 0 end, 2),
+      "togglePanelAt again closes it")
+    local _, ans99 = M.ipc("tamlinux-shell", "togglePanelAt", "right", "99")
+    run:check(ans99 == "unknown", "an out-of-range panel number is refused", ans99)
+    local _, ans_o = M.ipc("tamlinux-shell", "summon", "omarchy.osd")
+    run:check(ans_o == "unknown", "omarchy.osd route refused", ans_o)
+  end)
+  M.ipc("tamlinux-shell", "setRouteFocus", "")
+  for _, pid_ in ipairs(ids) do M.ipc("tamlinux-shell", "hide", pid_) end
+  if not ok then error(err, 0) end
+end
+
+local function layers_named(namespace)
+  local out = {}
+  for _, r in ipairs(M.layers()) do
+    if r[2] == namespace then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function stage_services(run, ctx)
+  local ffi = require("ffi")
+  ffi.cdef[[int getpid(void);]]
+  local token = string.format("check-live %d-%d", ffi.C.getpid(), os.time())
+  local _, dnd0 = M.ipc("notifications", "dndState")
+  local ok, err = pcall(function()
+    M.ipc("notifications", "setDnd", "off")
+    local rc, nid = M.sh({ "notify-send", "-a", "check-live", "-p", "-t",
+      "4000", token, "Tamlinux live check" }, 10)
+    local shown = M.wait_for(function()
+      local rows = layers_named("tamlinux-notifications")
+      if #rows > 0 then return rows end
+      return nil
+    end, 3)
+    local monitors_shown = "-"
+    if shown then
+      local names = {}
+      for _, r in ipairs(shown) do names[#names + 1] = r[1] end
+      monitors_shown = detail_list(names)
+    end
+    run:check(rc == 0 and shown ~= nil, "a notification shows",
+      string.format("id %s on %s", (nid:gsub("%s+$", "")), monitors_shown))
+    local _, ans = M.ipc("notifications", "dismiss", token)
+    local gone = M.wait_for(function()
+      return #layers_named("tamlinux-notifications") == 0
+    end, 3)
+    run:check(gone, "dismissing it by summary removes it", ans)
+    M.ipc("notifications", "setDnd", "on")
+    local _, state = M.ipc("notifications", "isDnd")
+    run:check(state == "on" or state == "true", "Do Not Disturb turns on", state)
+    M.ipc("tamlinux-shell", "refreshIndicators")
+    M.sh({ "notify-send", "-a", "check-live", "-t", "3000",
+      token .. " dnd", "should stay hidden" }, 10)
+    sleep_s(1.0)
+    local leaked = layers_named("tamlinux-notifications")
+    local leaked_names = {}
+    for _, r in ipairs(leaked) do leaked_names[#leaked_names + 1] = r[1] end
+    run:check(#leaked == 0, "Do Not Disturb holds a normal notification",
+      detail_list(leaked_names))
+    M.ipc("notifications", "dismiss", token .. " dnd")
+  end)
+  M.ipc("notifications", "setDnd",
+    (dnd0 == "on" or dnd0 == "true") and "on" or "off")
+  local _, back = M.ipc("notifications", "dndState")
+  run:check(back == dnd0, "Do Not Disturb restored",
+    string.format("%s -> %s", tostring(dnd0), tostring(back)))
+  if not ok then error(err, 0) end
+
+  local payload = '{"icon": "", "message": "check-live", "duration": 700}'
+  local ok_osd, ans_osd = M.ipc("osd", "show", payload)
+  local shown = M.wait_for(function()
+    local rows = layers_named("tamlinux-osd")
+    if #rows > 0 then return rows end
+    return nil
+  end, 2)
+  local shown_names = "-"
+  if shown then
+    local names = {}
+    for _, r in ipairs(shown) do names[#names + 1] = r[1] end
+    shown_names = detail_list(names)
+  end
+  run:check(ok_osd and shown ~= nil, "OSD shows",
+    string.format("on %s", shown_names))
+  if shown then
+    run:check(shown[1][1] == M.focused_output(), "OSD on the focused screen",
+      string.format("%s vs %s", shown[1][1], M.focused_output()), true)
+  end
+  local gone_osd = M.wait_for(function()
+    return #layers_named("tamlinux-osd") == 0
+  end, 3)
+  local _, st = M.ipc("osd", "state")
+  run:check(gone_osd and st == "closed", "OSD hides after its duration", st)
+
+  for _, spec in ipairs({
+    { "clipboard", "tamlinux-clipboard", "open", {} },
+    { "emojis", "tamlinux-emojis", "open", {} },
+    { "reminders", "tamlinux-reminders", "open", {} },
+    { "menu", "tamlinux-menu", "summon", { "" } },
+  }) do
+    local target, ns, opener, args = spec[1], spec[2], spec[3], spec[4]
+    local ok_open, ans_open = M.ipc(target, opener, unpack(args))
+    local shown2 = M.wait_for(function()
+      local rows = layers_named(ns)
+      if #rows > 0 then return rows end
+      return nil
+    end, 2)
+    local names2 = "-"
+    if shown2 then
+      local names = {}
+      for _, r in ipairs(shown2) do names[#names + 1] = r[1] end
+      names2 = detail_list(names)
+    end
+    run:check(ok_open and shown2 ~= nil, target .. " opens",
+      string.format("%s on %s", ans_open ~= "" and ans_open or "ok", names2))
+    M.ipc(target, "close")
+    run:check(M.wait_for(function()
+      return #layers_named(ns) == 0
+    end, 2), target .. " closes")
+  end
+
+  local _, nl0 = M.ipc("nightlight", "status")
+  local on0 = nl0:find('"enabled":true', 1, true) ~= nil
+  local ok_nl, err_nl = pcall(function()
+    local _, ans = M.ipc("nightlight", "toggle", { timeout = 8 })
+    local flipped = M.wait_for(function()
+      local _, s = M.ipc("nightlight", "status")
+      return (s:find('"enabled":true', 1, true) ~= nil) ~= on0
+    end, 6, 0.3)
+    run:check(flipped, "night light toggles", ans)
+  end)
+  local _, now_nl = M.ipc("nightlight", "status")
+  if (now_nl:find('"enabled":true', 1, true) ~= nil) ~= on0 then
+    M.ipc("nightlight", "toggle", { timeout = 8 })
+  end
+  local back_nl = M.wait_for(function()
+    local _, s = M.ipc("nightlight", "status")
+    return (s:find('"enabled":true', 1, true) ~= nil) == on0
+  end, 6, 0.3)
+  local _, final_nl = M.ipc("nightlight", "status")
+  run:check(back_nl, "night light restored", final_nl)
+  if not ok_nl then error(err_nl, 0) end
+
+  local function stay()
+    local ok_s, s = M.ipc("idle", "status")
+    if ok_s and s:sub(1, 1) == "{" then
+      local decoded = json_decode(s)
+      if type(decoded) == "table" then return decoded.stayAwake end
+    end
+    return nil
+  end
+  local s0 = stay()
+  local ok_stay, err_stay = pcall(function()
+    M.ipc("idle", "toggle")
+    run:check(M.wait_for(function() return stay() == (not s0) end, 3),
+      "Stay Awake toggles", "from " .. tostring(s0))
+    local _, n = M.ipc("tamlinux-shell", "refreshIndicators")
+    run:check(n == tostring(#M.monitors()),
+      "indicators refresh on every screen", n)
+  end)
+  if stay() ~= s0 then M.ipc("idle", "toggle") end
+  run:check(M.wait_for(function() return stay() == s0 end, 3),
+    "Stay Awake restored", tostring(stay()))
+  local stay_file = read_file(M.STATE .. "/indicators/stay-awake")
+  if stay_file then
+    run:info("stay-awake file",
+      (stay_file:gsub("^%s+", ""):gsub("%s+$", "")) ~= ""
+        and (stay_file:gsub("^%s+", ""):gsub("%s+$", "")) or "(empty)")
+  else
+    run:info("stay-awake file", "absent")
+  end
+  if not ok_stay then error(err_stay, 0) end
+
+  local ok_media, ans_media = M.ipc("media", "status")
+  run:check(ok_media and ans_media:sub(1, 1) == "{", "media status answers",
+    ans_media:sub(1, 80))
+  local ok_bat, ans_bat = M.ipc("battery", "status")
+  run:check(ok_bat and ans_bat:sub(1, 1) == "{", "battery status answers",
+    ans_bat:sub(1, 80))
+  local ok_kb, ans_kb = M.ipc("keybindings", "ping")
+  run:check(ok_kb, "keybindings service answers", ans_kb)
+end
+
+local function stage_bar(run, ctx)
+  local doc0 = M.read_json(M.LAYOUT) or {}
+  local pos0 = doc0.position or "top"
+  local other = pos0 == "top" and "bottom" or "top"
+  local idx = { top = 2, bottom = 4 } -- 1-based reserved: [top,bottom..] python idx 1/3 -> lua 2/4 for reserved[2]/[4]
+  local function awake()
+    local out = {}
+    for _, m in ipairs(M.monitors()) do
+      if m.dpmsStatus ~= false then out[#out + 1] = m end
+    end
+    return out
+  end
+  local function asleep_note(label)
+    local parts = {}
+    for _, m in ipairs(M.monitors()) do
+      if m.dpmsStatus == false then
+        parts[#parts + 1] = string.format("%s %s", m.name, detail_list(m.reserved or {}))
+      end
+    end
+    if #parts > 0 then
+      run:info(label .. " on blanked screens (applies on wake)",
+        "{" .. table.concat(parts, ", ") .. "}")
+    end
+  end
+  local geo = {}
+  local ok, err = pcall(function()
+    local ok_move, ans_move = M.ipc("tamlinux-shell", "setBarPosition", other)
+    local moved = M.wait_for(function()
+      for _, m in ipairs(awake()) do
+        local res = m.reserved or {}
+        if not (res[idx[other]] and res[idx[other]] > 0 and res[idx[pos0]] == 0) then
+          return nil
+        end
+      end
+      return true
+    end, 4)
+    run:check(ok_move and moved ~= nil,
+      string.format("bar moves to the %s", other), monitor_reserved())
+    for _, r in ipairs(M.layers()) do
+      if is_bar_layer(r[2]) then geo[r[1]] = r end
+    end
+    for _, m in ipairs(awake()) do
+      local b = geo[m.name]
+      if not b then
+        run:add("FAIL", string.format("%s: bar present after moving", m.name), "")
+      else
+        local bottom_edge = m.y + m.height / (m.scale or 1.0)
+        local at = math.abs((b[4] + b[6]) - bottom_edge) < 2 and "bottom"
+          or (b[4] == m.y and "top" or "?")
+        run:check(at == other,
+          string.format("%s: bar drawn at the %s", m.name, other),
+          string.format("y=%s h=%s", tostring(b[4]), tostring(b[6])))
+      end
+    end
+    asleep_note(string.format("bar at the %s", other))
+    local saved = M.read_json(M.LAYOUT) or {}
+    run:check(saved.position == other, "position saved")
+  end)
+  M.ipc("tamlinux-shell", "setBarPosition", pos0)
+  local back = M.wait_for(function()
+    for _, m in ipairs(M.monitors()) do
+      local res = m.reserved or {}
+      if not (res[idx[pos0]] and res[idx[pos0]] > 0) then return nil end
+    end
+    return true
+  end, 4)
+  run:check(back ~= nil,
+    string.format("bar back at the %s on every screen", pos0), monitor_reserved())
+  if not ok then error(err, 0) end
+
+  local t0 = doc0.transparent
+  if t0 == nil then t0 = false end
+  local _, a = M.ipc("tamlinux-shell", "toggleBarTransparency")
+  local after1 = M.read_json(M.LAYOUT) or {}
+  run:check((after1.transparent or false) == (not t0),
+    "transparency toggles and saves", a)
+  local _, b = M.ipc("tamlinux-shell", "toggleBarTransparency")
+  local after2 = M.read_json(M.LAYOUT) or {}
+  run:check((after2.transparent or false) == t0,
+    "transparency restored", b)
+
+  local ok_hide, err_hide = pcall(function()
+    local ok_off, ans_off = M.ipc("tamlinux-shell", "setBar", "off")
+    run:check(ok_off and ans_off == "hidden", "bar hides", ans_off)
+    local free = M.wait_for(function()
+      for _, m in ipairs(awake()) do
+        local sum = 0
+        for _, v in ipairs(m.reserved or {}) do sum = sum + v end
+        if sum ~= 0 then return nil end
+      end
+      return true
+    end, 3)
+    run:check(free ~= nil, "hidden bar reserves nothing", monitor_reserved())
+    local parts = {}
+    for _, r in ipairs(M.layers()) do
+      if is_bar_layer(r[2]) then parts[#parts + 1] = string.format("%s=%s", r[1], tostring(r[4])) end
+    end
+    run:info("hidden bar layers", "{" .. table.concat(parts, ", ") .. "}")
+    asleep_note("bar hidden")
+    run:check(M.wait_for(function() return exists(M.BAR_FLAG) end, 2) ~= nil,
+      "bar-off flag written")
+  end)
+  local ok_on, ans_on = M.ipc("tamlinux-shell", "setBar", "on")
+  local shown = M.wait_for(function()
+    for _, m in ipairs(M.monitors()) do
+      local res = m.reserved or {}
+      if not (res[idx[pos0]] and res[idx[pos0]] > 0) then return nil end
+    end
+    return true
+  end, 4)
+  run:check(ok_on and shown ~= nil, "bar shows on every screen again", ans_on)
+  run:check(M.wait_for(function() return not exists(M.BAR_FLAG) end, 2) ~= nil,
+    "bar-off flag removed")
+  if not ok_hide then error(err_hide, 0) end
+
+  local _, ans_left = M.ipc("tamlinux-shell", "setBarPosition", "left")
+  run:check(ans_left == "unknown", "unsupported position refused", ans_left)
+  local doc1 = M.read_json(M.LAYOUT) or {}
+  local function doc_equal(x, y)
+    -- Compare the two fields the Python check effectively preserves by
+    -- re-reading the whole document: use a shallow JSON-ish compare.
+    local function ser(v)
+      if type(v) ~= "table" then return tostring(v) end
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = k end
+      table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+      local parts = {}
+      for _, k in ipairs(keys) do parts[#parts + 1] = tostring(k) .. "=" .. ser(v[k]) end
+      return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return ser(x) == ser(y)
+  end
+  run:check(doc_equal(doc1, doc0), "layout.json unchanged after the round trips",
+    doc_equal(doc1, doc0) and "" or string.format("%s/%s -> %s/%s",
+      tostring(doc0.position), tostring(doc0.transparent),
+      tostring(doc1.position), tostring(doc1.transparent)))
+end
+
+local function stage_stress(run, ctx)
+  local pid = M.main_pid()
+  local rss0 = M.rss_kb(pid)
+  local cursor = M.journal_cursor()
+  local ids = M.panel_ids(run)
+  local out = M.focused_output()
+  local rounds = ctx.rounds or 15
+  local ok, err = pcall(function()
+    M.ipc("tamlinux-shell", "setRouteFocus", out)
+    local t0 = monotonic()
+    local calls = 0
+    for _ = 1, rounds do
+      for _, pid_ in ipairs(ids) do
+        M.ipc("tamlinux-shell", "toggle", pid_)
+        calls = calls + 1
+      end
+    end
+    local dur = monotonic() - t0
+    run:info("rapid toggles",
+      string.format("%d toggles in %.1f s on %s", calls, dur, out))
+    for _, pid_ in ipairs(ids) do M.ipc("tamlinux-shell", "hide", pid_) end
+    local settled = M.wait_for(function()
+      return #M.popup_layers() == 0
+    end, 3)
+    run:check(settled, "every panel closed after rapid toggling",
+      layer_names(M.popup_layers()))
+  end)
+  M.ipc("tamlinux-shell", "setRouteFocus", "")
+  if not ok then error(err, 0) end
+
+  local burst = ctx.burst or 10
+  local _, dnd0 = M.ipc("notifications", "dndState")
+  M.ipc("notifications", "setDnd", "off")
+  local ok2, err2 = pcall(function()
+    for i = 1, burst do
+      M.sh({ "notify-send", "-a", "check-live", "-t", "2000",
+        string.format("check-live burst %d/%d", i, burst), "stress" }, 10)
+    end
+    local shown = M.wait_for(function()
+      local rows = layers_named("tamlinux-notifications")
+      if #rows > 0 then return rows end
+      return nil
+    end, 3)
+    run:check(shown ~= nil,
+      string.format("%d notifications in a burst show", burst),
+      shown and tostring(#shown) or "0")
+    M.ipc("notifications", "dismissAll")
+    run:check(M.wait_for(function()
+      return #layers_named("tamlinux-notifications") == 0
+    end, 4) ~= nil, "dismissAll clears them")
+  end)
+  M.ipc("notifications", "setDnd",
+    (dnd0 == "on" or dnd0 == "true") and "on" or "off")
+  if not ok2 then error(err2, 0) end
+
+  local lat = {}
+  for _ = 1, 40 do
+    local t = monotonic()
+    M.ipc("tamlinux-shell", "ping")
+    lat[#lat + 1] = (monotonic() - t) * 1000
+  end
+  table.sort(lat)
+  local p95 = lat[math.floor(#lat * 0.95)]
+  local sorted = {}
+  for i, v in ipairs(lat) do sorted[i] = v end
+  local median
+  if #sorted % 2 == 1 then median = sorted[math.floor(#sorted / 2) + 1]
+  else median = (sorted[#sorted / 2] + sorted[#sorted / 2 + 1]) / 2 end
+  run:check(p95 < 250, "IPC latency",
+    string.format("p50 %.0f ms, p95 %.0f ms, max %.0f ms",
+      median, p95, lat[#lat]), true)
+  local rss1 = M.rss_kb(M.main_pid())
+  run:check(M.main_pid() == pid, "the shell survived the stress",
+    string.format("pid %d -> %d", pid, M.main_pid()))
+  run:check(rss1 - rss0 < 150 * 1024, "memory growth under stress",
+    string.format("%d -> %d MiB (%+.0f)", rss0 / 1024, rss1 / 1024,
+      (rss1 - rss0) / 1024), true)
+  local bad = M.unexpected(M.journal_since({ cursor = cursor }))
+  run:check(#bad == 0, "journal clean during stress", M.summarize(bad), true)
+end
+
+local function stage_restart(run, ctx)
+  local digests0 = { [M.LAYOUT] = M.file_digest(M.LAYOUT),
+    [M.SETTINGS] = M.file_digest(M.SETTINGS) }
+  local times = {}
+  for i = 1, ctx.restarts or 2 do
+    local old = M.main_pid()
+    local t0 = monotonic()
+    local rc, _, err_out = M.sh({ "systemctl", "--user", "restart", M.UNIT }, 30)
+    run:check(rc == 0, string.format("restart %d: systemctl restart", i),
+      (err_out:gsub("^%s+", ""):gsub("%s+$", "")))
+    local ready = M.wait_for(function()
+      local pid = M.main_pid()
+      if pid == 0 or pid == old then return nil end
+      local ok_ping = M.ipc("tamlinux-shell", "ping")
+      if not ok_ping then return nil end
+      local bars = 0
+      for _, r in ipairs(M.layers()) do
+        if is_bar_layer(r[2]) then bars = bars + 1 end
+      end
+      if bars == #M.monitors() then return true end
+      return nil
+    end, 20, 0.1)
+    local dt = monotonic() - t0
+    times[#times + 1] = dt
+    run:check(ready ~= nil,
+      string.format("restart %d: bars on every screen and IPC up", i),
+      string.format("%.2f s", dt))
+    local okp = M.wait_for(function()
+      local _, s = M.ipc("polkit", "state")
+      if s:find('"registered":true', 1, true) then return true end
+      return nil
+    end, 5)
+    run:check(okp ~= nil,
+      string.format("restart %d: polkit agent registered again", i))
+    sleep_s(1.0)
+    local kids = {}
+    for _, p in ipairs(M.cgroup_pids()) do kids[#kids + 1] = M.cmdline(p) end
+    local paste_all = M.user_procs("clipboard/capture.sh")
+    local paste_kids = 0
+    for _, k in ipairs(kids) do
+      if k:sub(1, 7) == "wl-paste" then paste_kids = paste_kids + 1 end
+    end
+    run:check(paste_kids == 2 and #paste_all == 2,
+      string.format("restart %d: two clipboard watchers, no orphans", i),
+      string.format("%d for the user", #paste_all))
+    local inotify_kids = 0
+    for _, k in ipairs(kids) do
+      if k:sub(1, 11) == "inotifywait" then inotify_kids = inotify_kids + 1 end
+    end
+    run:check(inotify_kids == 1,
+      string.format("restart %d: one background watcher", i))
+    local unit = {}
+    for _, p in ipairs(M.cgroup_pids()) do unit[p] = true end
+    local stray = {}
+    for _, p in ipairs(M.user_procs("inotifywait")) do
+      if not unit[p] then
+        local c = M.cmdline(p)
+        if c:find("tamlinux", 1, true) or c:find("omarchy/current", 1, true) then
+          stray[#stray + 1] = p
+        end
+      end
+    end
+    run:check(#stray == 0,
+      string.format("restart %d: no orphaned background watcher", i),
+      detail_list(stray))
+  end
+  local digests1 = { [M.LAYOUT] = M.file_digest(M.LAYOUT),
+    [M.SETTINGS] = M.file_digest(M.SETTINGS) }
+  run:check(digests0[M.LAYOUT] == digests1[M.LAYOUT]
+    and digests0[M.SETTINGS] == digests1[M.SETTINGS],
+    "layout and settings unchanged by restarts")
+  if #times > 0 then
+    local parts = {}
+    for _, t in ipairs(times) do parts[#parts + 1] = string.format("%.2f s", t) end
+    run:info("restart times", table.concat(parts, ", "))
+  end
+  run:check(M.unit_props("NRestarts").NRestarts == "0",
+    "restarts were clean (no crash restarts)")
+end
+
+local function stage_soak(run, ctx)
+  local minutes = ctx.soak or 0
+  if minutes <= 0 then
+    run:info("soak", "skipped (--soak MINUTES)")
+    return
+  end
+  local pid = M.main_pid()
+  local samples = {}
+  local deadline = monotonic() + minutes * 60
+  while monotonic() < deadline do
+    local rss = M.rss_kb(pid)
+    local cpu = M.cpu_percent(pid, 10)
+    samples[#samples + 1] = { rss, cpu }
+    if M.main_pid() ~= pid then
+      run:add("FAIL", "soak: shell restarted",
+        string.format("%d -> %d", pid, M.main_pid()))
+      return
+    end
+    sleep_s(math.max(0, math.min(20, deadline - monotonic())))
+  end
+  if #samples == 0 then return end
+  local first, last = samples[1][1], samples[#samples][1]
+  local cpu_sum, cpu_max = 0, 0
+  for _, s in ipairs(samples) do
+    cpu_sum = cpu_sum + s[2]
+    cpu_max = math.max(cpu_max, s[2])
+  end
+  local slope = (last - first) / 1024 / math.max(minutes, 1e-9) * 60
+  run:check(slope < 20, "soak: memory trend",
+    string.format("%d -> %d MiB over %s min (%+.0f MiB/h)",
+      first / 1024, last / 1024, tostring(minutes), slope), true)
+  run:check(cpu_sum / #samples < 3, "soak: average CPU",
+    string.format("%.2f%% (max %.1f%%)", cpu_sum / #samples, cpu_max), true)
+end
+
+M.STAGES = {
+  passive = stage_passive, panels = stage_panels, services = stage_services,
+  bar = stage_bar, stress = stage_stress, restart = stage_restart,
+  soak = stage_soak,
+}
+M.stage_passive = stage_passive
+M.stage_panels = stage_panels
+M.stage_services = stage_services
+M.stage_bar = stage_bar
+M.stage_stress = stage_stress
+M.stage_restart = stage_restart
+M.stage_soak = stage_soak
+
+local function write_report(run, path, args, started)
+  local dir = path:match("^(.*)/[^/]*$") or "."
+  os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+  local counts = {}
+  for _, row in ipairs(run.results) do
+    counts[row[2]] = (counts[row[2]] or 0) + 1
+  end
+  local f = assert(io.open(path, "wb"))
+  f:write(string.format("# Tamlinux live check — %s\n\n", started))
+  local keys = {}
+  for k in pairs(counts) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local counts_text = {}
+  for _, k in ipairs(keys) do
+    counts_text[#counts_text + 1] = string.format("%s %d", k, counts[k])
+  end
+  local rev = read_file(M.HOME .. "/.local/share/tamlinux/shell-revision")
+  f:write(string.format("Stages: %s. Revision: %s.  %s\n\n",
+    args.stages,
+    rev and (rev:gsub("^%s+", ""):gsub("%s+$", "")):sub(1, 12) or "unknown",
+    table.concat(counts_text, ", ")))
+  f:write("| Stage | Result | Check | Detail |\n| --- | --- | --- | --- |\n")
+  for _, row in ipairs(run.results) do
+    local d = tostring(row[4]):gsub("|", "\\|"):gsub("\n", " "):sub(1, 400)
+    f:write(string.format("| %s | %s | %s | %s |\n",
+      row[1], row[2], row[3], d))
+  end
+  f:close()
+  return counts
+end
+
+local USAGE = [[usage: check-live [-h] [--stages STAGES] [--report REPORT]
+              [--restarts RESTARTS] [--soak SOAK] [--burst BURST]
+              [--rounds ROUNDS] [--cpu-seconds CPU_SECONDS] [-v]
+Put the running Tamlinux shell through its paces on the live desktop.
+]]
+
+function M.main(argv)
+  argv = argv or {}
+  local args = { stages = "passive", report = "", restarts = 2, soak = 0,
+    burst = 10, rounds = 15, cpu_seconds = 5, verbose = false }
+  local i = 1
+  local function arg_error(msg)
+    io.stderr:write(USAGE)
+    io.stderr:write("check-live: error: " .. msg .. "\n")
+    return 2
+  end
+  while i <= #argv do
+    local a = argv[i]
+    local function value()
+      local v = argv[i + 1]; i = i + 2; return v
+    end
+    if a == "--stages" then args.stages = value()
+    elseif a == "--report" then args.report = value()
+    elseif a == "--restarts" then args.restarts = tonumber(value())
+    elseif a == "--soak" then args.soak = tonumber(value())
+    elseif a == "--burst" then args.burst = tonumber(value())
+    elseif a == "--rounds" then args.rounds = tonumber(value())
+    elseif a == "--cpu-seconds" then args.cpu_seconds = tonumber(value())
+    elseif a == "-v" or a == "--verbose" then args.verbose = true; i = i + 1
+    elseif a:sub(1, 9) == "--stages=" then args.stages = a:sub(10); i = i + 1
+    elseif a:sub(1, 9) == "--report=" then args.report = a:sub(10); i = i + 1
+    elseif a:sub(1, 11) == "--restarts=" then args.restarts = tonumber(a:sub(12)); i = i + 1
+    elseif a:sub(1, 7) == "--soak=" then args.soak = tonumber(a:sub(8)); i = i + 1
+    elseif a:sub(1, 8) == "--burst=" then args.burst = tonumber(a:sub(9)); i = i + 1
+    elseif a:sub(1, 9) == "--rounds=" then args.rounds = tonumber(a:sub(10)); i = i + 1
+    elseif a:sub(1, 14) == "--cpu-seconds=" then args.cpu_seconds = tonumber(a:sub(15)); i = i + 1
+    elseif a == "-h" or a == "--help" then
+      io.stdout:write(USAGE); return 0
+    else
+      return arg_error("unrecognized arguments: " .. a)
+    end
+  end
+  if args.restarts == nil or args.soak == nil or args.burst == nil
+    or args.rounds == nil or args.cpu_seconds == nil then
+    return arg_error("argument: expected a number")
+  end
+  local stage_order = { "passive", "panels", "services", "bar", "stress",
+    "restart", "soak" }
+  local stages
+  if args.stages == "all" then
+    stages = {}
+    for _, s in ipairs(stage_order) do
+      if s ~= "soak" then stages[#stages + 1] = s end
+    end
+    if args.soak > 0 then stages[#stages + 1] = "soak" end
+  else
+    stages = {}
+    for part in (args.stages .. ","):gmatch("(.-),") do
+      stages[#stages + 1] = part
+    end
+  end
+  local unknown = {}
+  for _, s in ipairs(stages) do
+    if not M.STAGES[s] then unknown[#unknown + 1] = s end
+  end
+  if #unknown > 0 then
+    return arg_error("unknown stage: " .. table.concat(unknown, ", "))
+  end
+  if not os.getenv("WAYLAND_DISPLAY")
+    or not os.getenv("HYPRLAND_INSTANCE_SIGNATURE") then
+    io.stderr:write("check-live needs the desktop session's "
+      .. "WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE\n")
+    return 2
+  end
+
+  local started_epoch = os.time()
+  local started = os.date("%Y-%m-%d %H:%M", started_epoch)
+  local run = Run.new(args.verbose)
+  local ctx = { restarts = args.restarts, soak = args.soak, burst = args.burst,
+    rounds = args.rounds, cpu_seconds = args.cpu_seconds }
+  for _, name in ipairs(stages) do
+    run.stage = name
+    print(string.format("== %s", name))
+    io.stdout:flush()
+    local ok, err = pcall(M.STAGES[name], run, ctx)
+    if not ok then
+      local ename = type(err) == "table" and err.name or "Exception"
+      local emsg = type(err) == "table" and err.message or tostring(err)
+      run:add("FAIL", string.format("%s stage raised", name),
+        string.format("%s: %s", ename, emsg))
+    end
+    if name ~= "passive" and name ~= "soak" then
+      local left = M.popup_layers()
+      local parts = {}
+      for _, r in ipairs(left) do parts[#parts + 1] = r[1] .. "/" .. r[2] end
+      run:check(#left == 0, string.format("%s: nothing left open", name),
+        detail_list(parts))
+    end
+  end
+  M.ipc("tamlinux-shell", "setRouteFocus", "")
+
+  local path = args.report
+  if path == "" then
+    path = M.STATE .. "/check-live/"
+      .. os.date("%Y%m%d-%H%M%S", started_epoch) .. ".md"
+  end
+  local counts = write_report(run, path, args, started)
+  local keys = {}
+  for k in pairs(counts) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do
+    parts[#parts + 1] = string.format("%s %d", k, counts[k])
+  end
+  print("\n" .. table.concat(parts, ", ")
+    .. string.format("\nreport: %s", path))
+  return counts.FAIL and 1 or 0
+end
+
+-- Exported constants/helpers used by tests and other stages.
+M.UNKNOWN_NOISE = KNOWN_NOISE
+M.is_quiet_layer = is_quiet_layer
+
+local function is_main()
+  return arg and arg[0] and arg[0]:match("check%-live$") ~= nil
+end
+if is_main() then os.exit(M.main(arg)) end
+return M
 
-def sh(argv, timeout=10, check=False):
-    try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return 124, "", "timeout"
-    except FileNotFoundError:
-        return 127, "", "not found"
-    return p.returncode, p.stdout, p.stderr
-
-
-def shell_path():
-    return os.path.realpath(SHELL_LINK)
-
-
-def ipc(target, method, *args, timeout=3):
-    """One call to the live shell. Returns (ok, answer)."""
-    rc, out, err = sh(["qs", "ipc", "-n", "-p", shell_path(), "call", "--",
-                       target, method, *args], timeout=timeout)
-    out = out.strip()
-    bad = (rc != 0 or out in ("Target not found.", "Function not found.")
-           or out.startswith(("Too few", "Too many", "Not ready")))
-    return (not bad), (out if out else err.strip())
-
-
-def hypr(*args):
-    rc, out, _ = sh(["hyprctl", "-j", *args])
-    if rc != 0:
-        return None
-    try:
-        return json.loads(out)
-    except json.JSONDecodeError:
-        return None
-
-
-def monitors():
-    return hypr("monitors") or []
-
-
-def layers():
-    """[(monitor, namespace, x, y, w, h, pid)] for every mapped layer."""
-    rows = []
-    for mon, v in (hypr("layers") or {}).items():
-        for level in v.get("levels", {}).values():
-            for layer in level:
-                rows.append((mon, layer["namespace"], layer["x"], layer["y"],
-                             layer["w"], layer["h"], layer["pid"]))
-    return rows
-
-
-def popup_layers():
-    """Every layer the shell maps besides its bars, backgrounds and tooltips.
-    Plugins name their own (fred-keyboard-panel), so match by process."""
-    pid = main_pid()
-    return [r for r in layers() if r[6] == pid and not QUIET_LAYERS.match(r[1])]
-
-
-def wait_for(predicate, timeout=2.0, step=0.05):
-    end = time.monotonic() + timeout
-    while True:
-        value = predicate()
-        if value:
-            return value
-        if time.monotonic() >= end:
-            return value
-        time.sleep(step)
-
-
-def unit_props(*names):
-    rc, out, _ = sh(["systemctl", "--user", "show", UNIT, "-p", ",".join(names)])
-    props = {}
-    for line in out.splitlines():
-        k, _, v = line.partition("=")
-        props[k] = v
-    return props
-
-
-def main_pid():
-    pid = unit_props("MainPID").get("MainPID", "0")
-    return int(pid) if pid.isdigit() else 0
-
-
-def cgroup_pids():
-    cg = unit_props("ControlGroup").get("ControlGroup", "")
-    try:
-        with open(f"/sys/fs/cgroup{cg}/cgroup.procs") as f:
-            return [int(x) for x in f.read().split()]
-    except OSError:
-        return []
-
-
-def cmdline(pid):
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return f.read().replace(b"\0", b" ").decode(errors="replace").strip()
-    except OSError:
-        return ""
-
-
-def environ(pid):
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as f:
-            raw = f.read().split(b"\0")
-    except OSError:
-        return {}
-    env = {}
-    for item in raw:
-        k, _, v = item.decode(errors="replace").partition("=")
-        if k:
-            env[k] = v
-    return env
-
-
-def user_procs(pattern):
-    rc, out, _ = sh(["pgrep", "-u", str(os.getuid()), "-f", pattern])
-    return [int(x) for x in out.split()] if rc == 0 else []
-
-
-def rss_kb(pid):
-    try:
-        with open(f"/proc/{pid}/smaps_rollup") as f:
-            text = f.read()
-    except OSError:
-        return 0, 0
-    rss = re.search(r"^Rss:\s+(\d+)", text, re.M)
-    pss = re.search(r"^Pss:\s+(\d+)", text, re.M)
-    return int(rss.group(1)) if rss else 0, int(pss.group(1)) if pss else 0
-
-
-def cpu_ticks(pid):
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            fields = f.read().rsplit(")", 1)[1].split()
-        return int(fields[11]) + int(fields[12])
-    except (OSError, IndexError, ValueError):
-        return 0
-
-
-def cpu_percent(pid, seconds):
-    hz = os.sysconf("SC_CLK_TCK")
-    a = cpu_ticks(pid)
-    time.sleep(seconds)
-    b = cpu_ticks(pid)
-    return 100.0 * (b - a) / hz / seconds
-
-
-def journal_cursor():
-    rc, out, _ = sh(["journalctl", "--user", "-u", UNIT, "-n", "0", "--show-cursor", "-q"])
-    m = re.search(r"cursor:\s*(\S+)", out)
-    return m.group(1) if m else None
-
-
-def journal_since(cursor=None, since=None):
-    argv = ["journalctl", "--user", "-u", UNIT, "-o", "cat", "--no-pager", "-q"]
-    if cursor:
-        argv += ["--after-cursor", cursor]
-    elif since:
-        argv += ["--since", since]
-    rc, out, _ = sh(argv, timeout=30)
-    return out.splitlines()
-
-
-def unexpected(lines):
-    hits = []
-    for line in lines:
-        if "TAMLINUX_EVIDENCE" in line and "unavailable" not in line and "failed" not in line:
-            continue
-        if any(p.search(line) for p in KNOWN_NOISE):
-            continue
-        if WARN_RE.search(line):
-            hits.append(line.strip())
-    return hits
-
-
-def summarize(lines, limit=8):
-    counts = {}
-    for line in lines:
-        key = re.sub(r"\d+", "N", re.sub(r"\x1b\[[0-9;]*m", "", line))[:200]
-        counts[key] = counts.get(key, 0) + 1
-    top = sorted(counts.items(), key=lambda kv: -kv[1])[:limit]
-    return "; ".join(f"{n}× {k}" for k, n in top)
-
-
-def file_digest(path):
-    try:
-        with open(path, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
-    except OSError:
-        return None
-
-
-def read_json(path):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-def installed_plugins():
-    """The plugins the active deployment installed, from its own record."""
-    selected = (read_json(SELECTION) or {}).get("plugins")
-    if isinstance(selected, list):
-        return sorted(selected)
-    try:
-        return sorted(name for name in os.listdir(PLUGIN_LINKS) if name.startswith("fred."))
-    except OSError:
-        return []
-
-
-def evidence_after(cursor, prefix):
-    for line in journal_since(cursor):
-        m = re.search(r"TAMLINUX_EVIDENCE " + re.escape(prefix) + r"(.*)$", line)
-        if m:
-            return m.group(1).strip()
-    return None
-
-
-def live_outputs():
-    """Enabled outputs. A screen blanked by DPMS still maps layers, so its
-    panels are checked too; they just are not visible until it wakes."""
-    return [m["name"] for m in monitors() if not m.get("disabled")]
-
-
-def focused_output():
-    for m in monitors():
-        if m.get("focused"):
-            return m["name"]
-    return ""
-
-
-def panel_ids(run):
-    ids = []
-    for section in ("left", "center", "right"):
-        cursor = journal_cursor()
-        ipc("tamlinux-shell", "probePanels", section)
-        found = wait_for(lambda: evidence_after(cursor, f"panels {section}"), timeout=2)
-        if found is None:
-            run.add("FAIL", f"probePanels {section}", "no evidence line")
-            continue
-        ids += [x for x in found.split(",") if x]
-    return ids
-
-
-# --- stages ---------------------------------------------------------------
-
-def stage_passive(run, ctx):
-    props = unit_props("ActiveState", "SubState", "NRestarts", "ActiveEnterTimestamp",
-                       "MainPID", "ExecMainStartTimestamp")
-    run.check(props.get("ActiveState") == "active", "service active",
-              f"{props.get('ActiveState')}/{props.get('SubState')}")
-    run.check(props.get("NRestarts", "0") == "0", "no automatic restarts since start",
-              f"NRestarts={props.get('NRestarts')}", warn=True)
-    ctx["since"] = props.get("ActiveEnterTimestamp", "")
-    run.info("running since", ctx["since"])
-
-    pid = main_pid()
-    ctx["pid"] = pid
-    run.check(pid > 0 and "quickshell" in cmdline(pid), "main process is Quickshell", cmdline(pid))
-    shells = [p for p in user_procs("quickshell") if "quickshell" in cmdline(p).split(" ")[0]]
-    run.check(len(shells) == 1, "exactly one Quickshell", f"{len(shells)}: {shells}")
-    omarchy = [p for p in user_procs("omarchy") if "quickshell" in cmdline(p) or "qs " in cmdline(p)]
-    run.check(not omarchy, "no Omarchy shell running", str(omarchy))
-
-    revision = ""
-    try:
-        with open(os.path.join(HOME, ".local/share/tamlinux/shell-revision")) as f:
-            revision = f.read().strip()
-    except OSError:
-        pass
-    rc, head, _ = sh(["git", "-C", REPO, "rev-parse", "HEAD"])
-    run.check(bool(revision), "deployed shell revision recorded", revision[:12])
-    run.info("deployed vs this checkout",
-             "same" if revision and revision == head.strip() else f"deployed {revision[:12]}, checkout {head.strip()[:12]}")
-    run.check(shell_path() in cmdline(pid), "running the deployed tree", shell_path())
-    try:
-        with open(os.path.join(HOME, ".config/tamlinux/version")) as f:
-            run.info("config version", f.read().strip())
-    except OSError:
-        run.add("WARN", "config version", "~/.config/tamlinux/version missing")
-
-    # The session environment a logout/login or reboot can leave stale.
-    env = environ(pid)
-    sig = env.get("HYPRLAND_INSTANCE_SIGNATURE", "")
-    runtime = env.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    rc, live_sig, _ = sh(["hyprctl", "instances", "-j"])
-    live = [i.get("instance") for i in (json.loads(live_sig) if rc == 0 and live_sig.strip() else [])]
-    run.check(sig in live, "shell talks to the running Hyprland instance", f"{sig[:24]}… live={len(live)}")
-    run.check(os.path.exists(os.path.join(runtime, env.get("WAYLAND_DISPLAY", "-"))),
-              "WAYLAND_DISPLAY socket exists", env.get("WAYLAND_DISPLAY"))
-    cc = env.get("TAMLINUX_COMPOSITOR_COMMANDS", "")
-    run.check(bool(cc) and os.path.isfile(os.path.join(cc, "compositor_backend.lua")),
-              "TAMLINUX_COMPOSITOR_COMMANDS reaches the backend", cc)
-    run.check(env.get("TAMLINUX_HOST_ACTIONS") == "1", "host actions live")
-    run.check(env.get("TAMLINUX_COMPOSITOR_LIVE_ACTIONS") == "1", "compositor live actions on")
-    for key in ("OMARCHY_PATH",):
-        run.check(key not in env, f"{key} not in the shell's environment", env.get(key, ""), warn=True)
-    bg = env.get("TAMLINUX_BACKGROUND_LINK", "")
-    run.check("omarchy" not in bg, "background link outside Omarchy state", bg, warn=True)
-
-    # Children: one watcher each, no strays left by an earlier instance.
-    kids = cgroup_pids()
-    names = [cmdline(p) for p in kids]
-    paste = [n for n in names if n.startswith("wl-paste")]
-    run.check(len(paste) == 2, "two clipboard watchers in the unit", f"{len(paste)}")
-    inotify = [n for n in names if n.startswith("inotifywait")]
-    run.check(len(inotify) == 1, "one background watcher in the unit", f"{len(inotify)}")
-    strays = [p for p in user_procs("clipboard/capture.sh") if p not in kids]
-    run.check(not strays, "no clipboard watchers outside the unit", str(strays))
-
-    # IPC: every target answers.
-    rc, out, _ = sh(["qs", "ipc", "-n", "-p", shell_path(), "show"], timeout=5)
-    functions = {}
-    current = None
-    for line in out.splitlines():
-        m = re.match(r"^target (\S+)", line)
-        if m:
-            current = functions.setdefault(m.group(1), set())
-        m = re.match(r"^\s+function (\w+)\(", line)
-        if m and current is not None:
-            current.add(m.group(1))
-    targets = set(functions)
-    ctx["targets"] = targets
-    want = set(SERVICE_TARGETS) | {"tamlinux-shell"}
-    missing = sorted(want - targets)
-    run.check(not missing, "every expected IPC target registered", ", ".join(missing) or f"{len(targets)} targets")
-    stale = sorted(t for t in targets if "omarchy" in t)
-    run.check(not stale, "no omarchy.* IPC targets", ", ".join(stale))
-    for t in sorted(set(SERVICE_TARGETS) & targets):
-        if "ping" in functions[t]:
-            ok, ans = ipc(t, "ping")
-            run.check(ok and ans in ("ok", "pong"), f"{t} ping", ans)
-    t0 = time.monotonic()
-    ok, _ = ipc("tamlinux-shell", "ping")
-    run.check(ok, "shell ping", f"{(time.monotonic() - t0) * 1000:.0f} ms")
-
-    # Service state.
-    ok, pol = ipc("polkit", "state")
-    pol = json.loads(pol) if ok and pol.startswith("{") else {}
-    run.check(pol.get("registered") is True, "polkit agent registered", pol)
-    ok, dnd = ipc("notifications", "dndState")
-    ctx["dnd"] = dnd
-    run.info("Do Not Disturb", dnd)
-    ok, idle = ipc("idle", "status")
-    idle = json.loads(idle) if ok and idle.startswith("{") else {}
-    run.check(idle.get("enabled") is True, "idle service enabled", f"stayAwake={idle.get('stayAwake')}")
-    ok, nl = ipc("nightlight", "status")
-    run.info("night light", nl)
-    ok, n = ipc("emojis", "count")
-    run.check(ok and n.isdigit() and int(n) > 1000, "emoji list loaded", n)
-    ok, n = ipc("clipboard", "count")
-    run.check(ok and n.isdigit(), "clipboard history readable", n)
-    ok, cur = ipc("background", "current")
-    run.check(ok and os.path.isfile(cur), "background image exists", cur)
-    ok, theme = ipc("theme", "current")
-    run.check(ok and valid_theme_state(theme), "theme palette loaded", theme[:160])
-    ok, n = ipc("tamlinux-shell", "refreshIndicators")
-    run.check(ok and n == str(len(monitors())), "indicators on every screen", f"{n} copies, {len(monitors())} screens")
-    ok, mon = ipc("tamlinux-shell", "call", "fred.monitor", "state")
-    if ok and mon.startswith("{"):
-        st = json.loads(mon)
-        run.check(st.get("focusedMonitor") == focused_output(), "fred.monitor focus matches Hyprland",
-                  f"plugin {st.get('focusedMonitor')}, Hyprland {focused_output()}", warn=True)
-
-    # Layers and reserved space.
-    pos = (read_json(LAYOUT) or {}).get("position", "top")
-    ctx["position"] = pos
-    rows = layers()
-    for m in monitors():
-        name = m["name"]
-        bars = [r for r in rows if r[0] == name and BAR_LAYER.match(r[1])]
-        bgs = [r for r in rows if r[0] == name and r[1] == "tamlinux-background"]
-        run.check(len(bars) == 1, f"{name}: one bar", [b[1] for b in bars])
-        run.check(len(bgs) == 1, f"{name}: one background", len(bgs))
-        if bars:
-            b = bars[0]
-            run.check(b[4] == m["width"] / m["scale"] or abs(b[4] - m["width"] / m["scale"]) < 2,
-                      f"{name}: bar spans the screen", f"{b[4]} of {m['width'] / m['scale']:.0f}")
-            res = m.get("reserved", [0, 0, 0, 0])
-            want_res = b[5]
-            got = res[1] if pos == "top" else res[3]
-            run.check(got == want_res, f"{name}: {pos} reserves the bar height", f"reserved={res} bar h={b[5]}")
-    leftovers = popup_layers()
-    run.check(not leftovers, "no popup or panel left open", [(r[0], r[1]) for r in leftovers], warn=True)
-    run.check(not os.path.exists(BAR_FLAG), "bar-off flag absent")
-
-    # Widget registration at the last start.
-    lines = journal_since(since=ctx["since"]) if ctx["since"] else []
-    layout = read_json(LAYOUT) or {}
-    ids = [e.get("id") for s in ("left", "center", "right") for e in layout.get("layout", {}).get(s, [])]
-    hosts = {}
-    for line in lines:
-        m = re.search(r"widget-registered (\S+) host=(\S+)", line)
-        if m:
-            hosts.setdefault(m.group(2), set()).add(m.group(1))
-    for m in monitors():
-        key = f"{m['name']}#0"
-        got = hosts.get(key, set())
-        absent = [i for i in ids if i not in got]
-        run.check(not absent, f"{m['name']}: every layout widget registered",
-                  ", ".join(absent) or f"{len(got)} widgets")
-    plug = [l for l in lines if "tamlinux-shell: plugins:" in l]
-    if plug:
-        loaded = plug[-1].split("plugins:", 1)[1].replace(" ", "").split(",")
-        run.check(sorted(loaded) == installed_plugins(), "all bundled plugins loaded", ",".join(loaded))
-    rejected = [l for l in lines if "reject" in l.lower()]
-    run.check(not rejected, "no plugin rejected", "; ".join(rejected[:3]))
-
-    # Journal since the last start.
-    bad = unexpected(lines)
-    run.check(not bad, "journal: no unexpected warnings since start",
-              f"{len(bad)} lines: {summarize(bad)}" if bad else f"{len(lines)} lines", warn=True)
-    ev = [l for l in lines if "TAMLINUX_EVIDENCE" in l]
-    try:
-        started = datetime.datetime.strptime(ctx["since"][4:23], "%Y-%m-%d %H:%M:%S")
-        minutes = max((datetime.datetime.now() - started).total_seconds() / 60, 1 / 60)
-    except ValueError:
-        minutes = 1
-    rate = len(lines) / minutes
-    detail = f"{rate:.1f} lines/min over {minutes:.0f} min, {len(ev)} evidence lines; top: {summarize(ev, 3)}"
-    if minutes < 10:
-        run.info("journal volume (started under 10 min ago)", detail)
-    else:
-        run.check(rate < 20, "journal volume", detail, warn=True)
-
-    # Core dumps this boot.
-    rc, out, _ = sh(["coredumpctl", "list", "--since", "-1d", "--no-pager", "--no-legend", "-q"])
-    dumps = [l for l in out.splitlines() if re.search(r"quickshell|qs\b|wl-paste|hyprsunset|python3", l)]
-    run.check(not dumps, "no shell-related core dumps in the last day", "; ".join(d[:120] for d in dumps[:3]))
-
-    # Resources.
-    rss, pss = rss_kb(pid)
-    ctx["rss0"] = rss
-    run.check(rss < 1024 * 1024, "shell resident memory", f"RSS {rss / 1024:.0f} MiB, PSS {pss / 1024:.0f} MiB",
-              warn=True)
-    mem = unit_props("MemoryCurrent", "MemoryPeak")
-    run.info("unit memory", f"current {int(mem.get('MemoryCurrent', '0') or 0) / 2**20:.0f} MiB, "
-             f"peak {int(mem.get('MemoryPeak', '0') or 0) / 2**20:.0f} MiB"
-             if mem.get("MemoryCurrent", "").isdigit() else str(mem))
-    cpu = cpu_percent(pid, ctx.get("cpu_seconds", 5))
-    run.check(cpu < 3.0, "idle CPU", f"{cpu:.2f}% over {ctx.get('cpu_seconds', 5)} s", warn=True)
-
-    # Saved settings parse.
-    run.check(read_json(LAYOUT) is not None, "layout.json parses")
-    s = read_json(SETTINGS)
-    run.check(isinstance(s, dict) and "entries" in s, "settings.json parses",
-              f"{len(s.get('entries', {}))} entries" if isinstance(s, dict) else "")
-
-
-def stage_panels(run, ctx):
-    outputs = live_outputs()
-    asleep = [m["name"] for m in monitors() if not m.get("dpmsStatus", True)]
-    if asleep:
-        run.info("blanked screens (checked, not visible)", ", ".join(asleep))
-    ids = panel_ids(run)
-    run.info("bar panels", ",".join(ids))
-    try:
-        for out in outputs:
-            ipc("tamlinux-shell", "setRouteFocus", out)
-            for pid_ in ids:
-                t0 = time.monotonic()
-                ok, ans = ipc("tamlinux-shell", "summon", pid_)
-                opened = wait_for(lambda: [r for r in popup_layers() if r[0] == out
-                                           and not r[1].endswith("-dismiss")], timeout=2)
-                ms = (time.monotonic() - t0) * 1000
-                run.check(ok and ans == "ok" and bool(opened), f"{out}: {pid_} opens there",
-                          f"{ans}, {[r[1] for r in opened] if opened else 'no layer'}, {ms:.0f} ms")
-                elsewhere = [r for r in popup_layers() if r[0] != out and not r[1].endswith("-dismiss")]
-                run.check(not elsewhere, f"{out}: {pid_} opens nowhere else", [(r[0], r[1]) for r in elsewhere])
-                ipc("tamlinux-shell", "hide", pid_)
-                gone = wait_for(lambda: not popup_layers(), timeout=2)
-                run.check(gone, f"{out}: {pid_} closes", [(r[0], r[1]) for r in popup_layers()])
-            if len(ids) >= 2:
-                ipc("tamlinux-shell", "summon", ids[0])
-                wait_for(lambda: [r for r in popup_layers() if r[0] == out], timeout=2)
-                ipc("tamlinux-shell", "summon", ids[-1])
-                time.sleep(0.4)
-                here = [r for r in popup_layers() if r[0] == out and not r[1].endswith("-dismiss")]
-                run.check(len(here) == 1, f"{out}: one popup at a time", [r[1] for r in here])
-                ipc("tamlinux-shell", "hide", ids[0])
-                ipc("tamlinux-shell", "hide", ids[-1])
-                wait_for(lambda: not popup_layers(), timeout=2)
-        # Two screens at once: each keeps its own popup.
-        if len(outputs) >= 2 and ids:
-            ipc("tamlinux-shell", "setRouteFocus", outputs[0])
-            ipc("tamlinux-shell", "summon", ids[0])
-            ipc("tamlinux-shell", "setRouteFocus", outputs[1])
-            ipc("tamlinux-shell", "summon", ids[-1])
-            time.sleep(0.5)
-            panels = sorted({r[0] for r in popup_layers() if not r[1].endswith("-dismiss")})
-            run.info("popups on two screens at once", f"open on {panels}")
-            ipc("tamlinux-shell", "setRouteFocus", outputs[0]); ipc("tamlinux-shell", "hide", ids[0])
-            ipc("tamlinux-shell", "setRouteFocus", outputs[1]); ipc("tamlinux-shell", "hide", ids[-1])
-            run.check(wait_for(lambda: not popup_layers(), timeout=2), "both close",
-                      [(r[0], r[1]) for r in popup_layers()])
-        # Keys: SUPER + CTRL + n reaches the Nth right-hand panel.
-        ipc("tamlinux-shell", "setRouteFocus", outputs[0])
-        ok, first = ipc("tamlinux-shell", "togglePanelAt", "right", "1")
-        opened = wait_for(lambda: popup_layers(), timeout=2)
-        run.check(ok and first != "unknown" and bool(opened), "togglePanelAt right 1", first)
-        ipc("tamlinux-shell", "togglePanelAt", "right", "1")
-        run.check(wait_for(lambda: not popup_layers(), timeout=2), "togglePanelAt again closes it")
-        ok, ans = ipc("tamlinux-shell", "togglePanelAt", "right", "99")
-        run.check(ans == "unknown", "an out-of-range panel number is refused", ans)
-        ok, ans = ipc("tamlinux-shell", "summon", "omarchy.osd")
-        run.check(ans == "unknown", "omarchy.osd route refused", ans)
-    finally:
-        ipc("tamlinux-shell", "setRouteFocus", "")
-        for pid_ in ids:
-            ipc("tamlinux-shell", "hide", pid_)
-
-
-def stage_services(run, ctx):
-    token = f"check-live {os.getpid()}-{int(time.time())}"
-    ok, dnd0 = ipc("notifications", "dndState")
-    try:
-        ipc("notifications", "setDnd", "off")
-        rc, nid, err = sh(["notify-send", "-a", "check-live", "-p", "-t", "4000", token, "Tamlinux live check"])
-        shown = wait_for(lambda: [r for r in layers() if r[1] == "tamlinux-notifications"], timeout=3)
-        run.check(rc == 0 and bool(shown), "a notification shows", f"id {nid.strip()} on {[r[0] for r in shown] if shown else '-'}")
-        ok, ans = ipc("notifications", "dismiss", token)
-        gone = wait_for(lambda: not [r for r in layers() if r[1] == "tamlinux-notifications"], timeout=3)
-        run.check(gone, "dismissing it by summary removes it", ans)
-        ipc("notifications", "setDnd", "on")
-        ok, state = ipc("notifications", "isDnd")
-        run.check(state in ("on", "true"), "Do Not Disturb turns on", state)
-        n = ipc("tamlinux-shell", "refreshIndicators")[1]
-        sh(["notify-send", "-a", "check-live", "-t", "3000", token + " dnd", "should stay hidden"])
-        time.sleep(1.0)
-        leaked = [r for r in layers() if r[1] == "tamlinux-notifications"]
-        run.check(not leaked, "Do Not Disturb holds a normal notification", [r[0] for r in leaked])
-        ipc("notifications", "dismiss", token + " dnd")
-    finally:
-        ipc("notifications", "setDnd", "on" if dnd0 in ("on", "true") else "off")
-        ok, back = ipc("notifications", "dndState")
-        run.check(back == dnd0, "Do Not Disturb restored", f"{dnd0} -> {back}")
-
-    payload = json.dumps({"icon": "", "message": "check-live", "duration": 700})
-    ok, ans = ipc("osd", "show", payload)
-    shown = wait_for(lambda: [r for r in layers() if r[1] == "tamlinux-osd"], timeout=2)
-    run.check(ok and bool(shown), "OSD shows", f"on {[r[0] for r in shown] if shown else '-'}")
-    if shown:
-        run.check(shown[0][0] == focused_output(), "OSD on the focused screen", f"{shown[0][0]} vs {focused_output()}",
-                  warn=True)
-    gone = wait_for(lambda: not [r for r in layers() if r[1] == "tamlinux-osd"], timeout=3)
-    ok, st = ipc("osd", "state")
-    run.check(gone and st == "closed", "OSD hides after its duration", st)
-
-    for target, ns, opener, args in (("clipboard", "tamlinux-clipboard", "open", ()),
-                                     ("emojis", "tamlinux-emojis", "open", ()),
-                                     ("reminders", "tamlinux-reminders", "open", ()),
-                                     ("menu", "tamlinux-menu", "summon", ("",))):
-        try:
-            ok, ans = ipc(target, opener, *args)
-            shown = wait_for(lambda: [r for r in layers() if r[1] == ns], timeout=2)
-            run.check(ok and bool(shown), f"{target} opens", f"{ans or 'ok'} on {[r[0] for r in shown] if shown else '-'}")
-        finally:
-            ipc(target, "close")
-        run.check(wait_for(lambda: not [r for r in layers() if r[1] == ns], timeout=2), f"{target} closes")
-
-    ok, nl0 = ipc("nightlight", "status")
-    on0 = '"enabled":true' in nl0
-    try:
-        ok, ans = ipc("nightlight", "toggle", timeout=8)
-        flipped = wait_for(lambda: ('"enabled":true' in ipc("nightlight", "status")[1]) != on0, timeout=6, step=0.3)
-        run.check(flipped, "night light toggles", ans)
-    finally:
-        ok, now = ipc("nightlight", "status")
-        if ('"enabled":true' in now) != on0:
-            ipc("nightlight", "toggle", timeout=8)
-        back = wait_for(lambda: ('"enabled":true' in ipc("nightlight", "status")[1]) == on0, timeout=6, step=0.3)
-        run.check(back, "night light restored", ipc("nightlight", "status")[1])
-
-    def stay():
-        ok, s = ipc("idle", "status")
-        return json.loads(s).get("stayAwake") if ok and s.startswith("{") else None
-    s0 = stay()
-    try:
-        ipc("idle", "toggle")
-        run.check(wait_for(lambda: stay() == (not s0), timeout=3), "Stay Awake toggles", f"from {s0}")
-        n = ipc("tamlinux-shell", "refreshIndicators")[1]
-        run.check(n == str(len(monitors())), "indicators refresh on every screen", n)
-    finally:
-        if stay() != s0:
-            ipc("idle", "toggle")
-        run.check(wait_for(lambda: stay() == s0, timeout=3), "Stay Awake restored", f"{stay()}")
-        try:
-            with open(os.path.join(STATE, "indicators/stay-awake")) as f:
-                run.info("stay-awake file", f.read().strip() or "(empty)")
-        except OSError:
-            run.info("stay-awake file", "absent")
-
-    ok, ans = ipc("media", "status")
-    run.check(ok and ans.startswith("{"), "media status answers", ans[:80])
-    ok, ans = ipc("battery", "status")
-    run.check(ok and ans.startswith("{"), "battery status answers", ans[:80])
-    ok, ans = ipc("keybindings", "ping")
-    run.check(ok, "keybindings service answers", ans)
-
-
-def stage_bar(run, ctx):
-    # Moving and hiding the bar animate, and a screen blanked by DPMS sends no
-    # frame callbacks, so its bar keeps the old state until it wakes. Assert
-    # on awake screens; report the blanked ones.
-    doc0 = read_json(LAYOUT) or {}
-    pos0 = doc0.get("position", "top")
-    other = "bottom" if pos0 == "top" else "top"
-    idx = {"top": 1, "bottom": 3}
-
-    def awake():
-        return [m for m in monitors() if m.get("dpmsStatus", True)]
-
-    def asleep_note(label):
-        rows = [(m["name"], m["reserved"]) for m in monitors() if not m.get("dpmsStatus", True)]
-        if rows:
-            run.info(f"{label} on blanked screens (applies on wake)", rows)
-
-    try:
-        ok, ans = ipc("tamlinux-shell", "setBarPosition", other)
-        moved = wait_for(lambda: all(m["reserved"][idx[other]] > 0 and m["reserved"][idx[pos0]] == 0
-                                     for m in awake()), timeout=4)
-        run.check(ok and bool(moved), f"bar moves to the {other}", [(m["name"], m["reserved"]) for m in awake()])
-        geo = {r[0]: r for r in layers() if BAR_LAYER.match(r[1])}
-        for m in awake():
-            b = geo.get(m["name"])
-            if not b:
-                run.add("FAIL", f"{m['name']}: bar present after moving")
-                continue
-            bottom_edge = m["y"] + m["height"] / m["scale"]
-            at = "bottom" if abs((b[3] + b[5]) - bottom_edge) < 2 else ("top" if b[3] == m["y"] else "?")
-            run.check(at == other, f"{m['name']}: bar drawn at the {other}", f"y={b[3]} h={b[5]}")
-        asleep_note(f"bar at the {other}")
-        run.check((read_json(LAYOUT) or {}).get("position") == other, "position saved")
-    finally:
-        ipc("tamlinux-shell", "setBarPosition", pos0)
-        back = wait_for(lambda: all(m["reserved"][idx[pos0]] > 0 for m in monitors()), timeout=4)
-        run.check(bool(back), f"bar back at the {pos0} on every screen", [m["reserved"] for m in monitors()])
-
-    t0 = doc0.get("transparent", False)
-    ok, a = ipc("tamlinux-shell", "toggleBarTransparency")
-    run.check((read_json(LAYOUT) or {}).get("transparent") == (not t0), "transparency toggles and saves", a)
-    ok, b = ipc("tamlinux-shell", "toggleBarTransparency")
-    run.check((read_json(LAYOUT) or {}).get("transparent") == t0, "transparency restored", b)
-
-    try:
-        ok, ans = ipc("tamlinux-shell", "setBar", "off")
-        run.check(ok and ans == "hidden", "bar hides", ans)
-        free = wait_for(lambda: all(sum(m["reserved"]) == 0 for m in awake()), timeout=3)
-        run.check(bool(free), "hidden bar reserves nothing", [(m["name"], m["reserved"]) for m in awake()])
-        geo = {r[0]: r for r in layers() if BAR_LAYER.match(r[1])}
-        run.info("hidden bar layers", {n: r[3] for n, r in geo.items()})
-        asleep_note("bar hidden")
-        run.check(wait_for(lambda: os.path.exists(BAR_FLAG), timeout=2), "bar-off flag written")
-    finally:
-        ok, ans = ipc("tamlinux-shell", "setBar", "on")
-        shown = wait_for(lambda: all(m["reserved"][idx[pos0]] > 0 for m in monitors()), timeout=4)
-        run.check(ok and bool(shown), "bar shows on every screen again", ans)
-        run.check(wait_for(lambda: not os.path.exists(BAR_FLAG), timeout=2), "bar-off flag removed")
-    ok, ans = ipc("tamlinux-shell", "setBarPosition", "left")
-    run.check(ans == "unknown", "unsupported position refused", ans)
-    doc1 = read_json(LAYOUT) or {}
-    run.check(doc1 == doc0, "layout.json unchanged after the round trips",
-              "" if doc1 == doc0 else f"{doc0.get('position')}/{doc0.get('transparent')} -> {doc1.get('position')}/{doc1.get('transparent')}")
-
-
-def stage_stress(run, ctx):
-    pid = main_pid()
-    rss0, _ = rss_kb(pid)
-    cursor = journal_cursor()
-    ids = panel_ids(run)
-    out = focused_output()
-    rounds = ctx.get("rounds", 15)
-    try:
-        ipc("tamlinux-shell", "setRouteFocus", out)
-        t0 = time.monotonic()
-        calls = 0
-        for _ in range(rounds):
-            for pid_ in ids:
-                ipc("tamlinux-shell", "toggle", pid_)
-                calls += 1
-        dur = time.monotonic() - t0
-        run.info("rapid toggles", f"{calls} toggles in {dur:.1f} s on {out}")
-        for pid_ in ids:
-            ipc("tamlinux-shell", "hide", pid_)
-        settled = wait_for(lambda: not popup_layers(), timeout=3)
-        run.check(settled, "every panel closed after rapid toggling", [(r[0], r[1]) for r in popup_layers()])
-    finally:
-        ipc("tamlinux-shell", "setRouteFocus", "")
-
-    burst = ctx.get("burst", 10)
-    ok, dnd0 = ipc("notifications", "dndState")
-    ipc("notifications", "setDnd", "off")
-    try:
-        for i in range(burst):
-            sh(["notify-send", "-a", "check-live", "-t", "2000", f"check-live burst {i + 1}/{burst}", "stress"])
-        shown = wait_for(lambda: [r for r in layers() if r[1] == "tamlinux-notifications"], timeout=3)
-        run.check(bool(shown), f"{burst} notifications in a burst show", len(shown) if shown else 0)
-        ipc("notifications", "dismissAll")
-        run.check(wait_for(lambda: not [r for r in layers() if r[1] == "tamlinux-notifications"], timeout=4),
-                  "dismissAll clears them")
-    finally:
-        ipc("notifications", "setDnd", "on" if dnd0 in ("on", "true") else "off")
-
-    lat = []
-    for _ in range(40):
-        t = time.monotonic()
-        ok, _ = ipc("tamlinux-shell", "ping")
-        lat.append((time.monotonic() - t) * 1000)
-    lat.sort()
-    p95 = lat[int(len(lat) * 0.95) - 1]
-    run.check(p95 < 250, "IPC latency", f"p50 {statistics.median(lat):.0f} ms, p95 {p95:.0f} ms, max {lat[-1]:.0f} ms",
-              warn=True)
-    rss1, _ = rss_kb(main_pid())
-    run.check(main_pid() == pid, "the shell survived the stress", f"pid {pid} -> {main_pid()}")
-    run.check(rss1 - rss0 < 150 * 1024, "memory growth under stress",
-              f"{rss0 / 1024:.0f} -> {rss1 / 1024:.0f} MiB ({(rss1 - rss0) / 1024:+.0f})", warn=True)
-    bad = unexpected(journal_since(cursor))
-    run.check(not bad, "journal clean during stress", summarize(bad), warn=True)
-
-
-def stage_restart(run, ctx):
-    digests0 = {p: file_digest(p) for p in (LAYOUT, SETTINGS)}
-    times = []
-    for i in range(ctx.get("restarts", 2)):
-        old = main_pid()
-        t0 = time.monotonic()
-        rc, _, err = sh(["systemctl", "--user", "restart", UNIT], timeout=30)
-        run.check(rc == 0, f"restart {i + 1}: systemctl restart", err.strip())
-
-        def ready():
-            if main_pid() in (0, old):
-                return False
-            if not ipc("tamlinux-shell", "ping")[0]:
-                return False
-            bars = [r for r in layers() if BAR_LAYER.match(r[1])]
-            return len(bars) == len(monitors())
-        ok = wait_for(ready, timeout=20, step=0.1)
-        dt = time.monotonic() - t0
-        times.append(dt)
-        run.check(bool(ok), f"restart {i + 1}: bars on every screen and IPC up", f"{dt:.2f} s")
-        okp = wait_for(lambda: '"registered":true' in ipc("polkit", "state")[1], timeout=5)
-        run.check(bool(okp), f"restart {i + 1}: polkit agent registered again")
-        time.sleep(1.0)
-        kids = [cmdline(p) for p in cgroup_pids()]
-        paste_all = user_procs("clipboard/capture.sh")
-        run.check(sum(k.startswith("wl-paste") for k in kids) == 2 and len(paste_all) == 2,
-                  f"restart {i + 1}: two clipboard watchers, no orphans", f"{len(paste_all)} for the user")
-        run.check(sum(k.startswith("inotifywait") for k in kids) == 1, f"restart {i + 1}: one background watcher")
-        unit = cgroup_pids()
-        stray = [p for p in user_procs("inotifywait") if p not in unit
-                 and ("tamlinux" in cmdline(p) or "omarchy/current" in cmdline(p))]
-        run.check(not stray, f"restart {i + 1}: no orphaned background watcher", stray)
-    digests1 = {p: file_digest(p) for p in (LAYOUT, SETTINGS)}
-    run.check(digests0 == digests1, "layout and settings unchanged by restarts")
-    if times:
-        run.info("restart times", ", ".join(f"{t:.2f} s" for t in times))
-    run.check(unit_props("NRestarts").get("NRestarts") == "0", "restarts were clean (no crash restarts)")
-
-
-def stage_soak(run, ctx):
-    minutes = ctx.get("soak", 0)
-    if minutes <= 0:
-        run.info("soak", "skipped (--soak MINUTES)")
-        return
-    pid = main_pid()
-    samples = []
-    end = time.monotonic() + minutes * 60
-    while time.monotonic() < end:
-        rss, _ = rss_kb(pid)
-        cpu = cpu_percent(pid, 10)
-        samples.append((rss, cpu))
-        if main_pid() != pid:
-            run.add("FAIL", "soak: shell restarted", f"{pid} -> {main_pid()}")
-            return
-        time.sleep(max(0, min(20, end - time.monotonic())))
-    first, last = samples[0][0], samples[-1][0]
-    cpus = [c for _, c in samples]
-    slope = (last - first) / 1024 / max(minutes, 1e-9) * 60
-    run.check(slope < 20, "soak: memory trend", f"{first / 1024:.0f} -> {last / 1024:.0f} MiB over {minutes} min "
-              f"({slope:+.0f} MiB/h)", warn=True)
-    run.check(statistics.mean(cpus) < 3, "soak: average CPU", f"{statistics.mean(cpus):.2f}% (max {max(cpus):.1f}%)",
-              warn=True)
-
-
-STAGES = {"passive": stage_passive, "panels": stage_panels, "services": stage_services,
-          "bar": stage_bar, "stress": stage_stress, "restart": stage_restart, "soak": stage_soak}
-
-
-def write_report(run, path, args, started):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    counts = {}
-    for _, status, _, _ in run.results:
-        counts[status] = counts.get(status, 0) + 1
-    with open(path, "w") as f:
-        f.write(f"# Tamlinux live check — {started:%Y-%m-%d %H:%M}\n\n")
-        f.write(f"Stages: {args.stages}. Revision: ")
-        try:
-            with open(os.path.join(HOME, ".local/share/tamlinux/shell-revision")) as r:
-                f.write(r.read().strip()[:12])
-        except OSError:
-            f.write("unknown")
-        f.write(".  " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + "\n\n")
-        f.write("| Stage | Result | Check | Detail |\n| --- | --- | --- | --- |\n")
-        for stage, status, name, detail in run.results:
-            d = detail.replace("|", "\\|").replace("\n", " ")
-            f.write(f"| {stage} | {status} | {name} | {d[:400]} |\n")
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--stages", default="passive", help="comma list, or all")
-    ap.add_argument("--report", default="")
-    ap.add_argument("--restarts", type=int, default=2)
-    ap.add_argument("--soak", type=float, default=0, help="minutes")
-    ap.add_argument("--burst", type=int, default=10)
-    ap.add_argument("--rounds", type=int, default=15, help="rapid toggle rounds")
-    ap.add_argument("--cpu-seconds", type=int, default=5)
-    ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
-    stages = list(STAGES) if args.stages == "all" else args.stages.split(",")
-    if args.stages == "all":
-        stages.remove("soak")
-        if args.soak > 0:
-            stages.append("soak")
-    unknown = [s for s in stages if s not in STAGES]
-    if unknown:
-        ap.error("unknown stage: " + ", ".join(unknown))
-    if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        print("check-live needs the desktop session's WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE", file=sys.stderr)
-        return 2
-
-    started = datetime.datetime.now()
-    run = Run(args.verbose)
-    ctx = {"restarts": args.restarts, "soak": args.soak, "burst": args.burst,
-           "rounds": args.rounds, "cpu_seconds": args.cpu_seconds}
-    for name in stages:
-        run.stage = name
-        print(f"== {name}", flush=True)
-        try:
-            STAGES[name](run, ctx)
-        except Exception as e:  # a broken check is a finding, not a crash
-            run.add("FAIL", f"{name} stage raised", f"{type(e).__name__}: {e}")
-        if name != "passive" and name != "soak":
-            left = popup_layers()
-            run.check(not left, f"{name}: nothing left open", [(r[0], r[1]) for r in left])
-    ipc("tamlinux-shell", "setRouteFocus", "")
-
-    path = args.report or os.path.join(STATE, "check-live", f"{started:%Y%m%d-%H%M%S}.md")
-    write_report(run, path, args, started)
-    counts = {}
-    for _, status, _, _ in run.results:
-        counts[status] = counts.get(status, 0) + 1
-    print("\n" + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + f"\nreport: {path}")
-    return 1 if counts.get("FAIL") else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+
+
+
+

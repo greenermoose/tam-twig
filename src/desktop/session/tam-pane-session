@@ -33,4 +33,4 @@ export EDITOR="${EDITOR:-tam-launch-editor --inline}"
 export TAMLINUX_VERSION_NOTES="$session_dir/../version-notes.txt"
 export TAMLINUX_STAY_AWAKE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/stay-awake"
 unset WAYLAND_SOCKET WAYLAND_DISPLAY DISPLAY TAM_PANE_SOCKET HYPRLAND_INSTANCE_SIGNATURE
-exec /usr/bin/python3 -I "$session_dir/session-owner.py" run "$compositor" -c "$config"
+exec /usr/bin/luajit "$session_dir/session-owner.lua" run "$compositor" -c "$config"

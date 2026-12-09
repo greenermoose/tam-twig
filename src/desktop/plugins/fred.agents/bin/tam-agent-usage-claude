@@ -1,905 +1,1326 @@
-#!/usr/bin/python3
-# omarchy:summary=Print the Claude Code usage record as JSON
-# omarchy:args=[--force] [--limits-only]
-# omarchy:hidden=true
-"""Collect Claude Code usage into one display-ready JSON record.
-
-Everything the agents panel shows for Claude comes from this one
-command: local transcript stats from ~/.claude/projects, the stats-cache and
-history fallbacks for machines without transcripts, pi/omp and opencode
-sessions that ran on an Anthropic provider, and the authoritative rate
-limits from Anthropic's OAuth usage endpoint. The panel itself only ever
-reads the JSON this prints; it never talks to disk formats or endpoints.
-"""
-
-from __future__ import annotations
-
-import argparse
-import datetime as dt
-import fcntl
-import hashlib
-import json
-import os
-import re
-import sqlite3
-import sys
-import tempfile
-import time
-import urllib.error
-import urllib.request
-from pathlib import Path
-from typing import Any
-
-AGENT_ID = "claude"
-AGENT_NAME = "Claude"
-AUTH_HELP = "Run `claude auth login` to restore authoritative usage."
-USAGE_ENDPOINT = "https://api.anthropic.com/api/oauth/usage"
-PROBE_MIN_INTERVAL_SECONDS = 15
-
-
-def config_dir() -> Path:
-  return expand_path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
-
-
-def expand_path(value: str) -> Path:
-  return Path(os.path.expandvars(os.path.expanduser(value))).resolve()
-
-
-def cache_root() -> Path:
-  root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "tamlinux" / "agents"
-  root.mkdir(parents=True, exist_ok=True)
-  return root
-
-
-def date_string(value: dt.date) -> str:
-  return value.strftime("%Y-%m-%d")
-
-
-def recent_date_strings() -> list[str]:
-  today = dt.datetime.now().date()
-  return [date_string(today - dt.timedelta(days=offset)) for offset in range(6, -1, -1)]
-
-
-def local_date_string() -> str:
-  return date_string(dt.datetime.now().date())
-
-
-def local_date_from_timestamp(value: Any) -> str:
-  if value is None:
-    return local_date_string()
-
-  if isinstance(value, (int, float)):
-    try:
-      seconds = float(value) / 1000.0 if float(value) > 10_000_000_000 else float(value)
-      return date_string(dt.datetime.fromtimestamp(seconds).date())
-    except Exception:
-      return local_date_string()
-
-  raw = str(value).strip()
-  if not raw:
-    return local_date_string()
-
-  # Claude JSONL timestamps are usually ISO-8601. Python accepts offsets but
-  # not a trailing Z until we normalize it to +00:00.
-  try:
-    parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    if parsed.tzinfo is not None:
-      parsed = parsed.astimezone()
-    return date_string(parsed.date())
-  except Exception:
-    return local_date_string()
-
-
-def usage_token(usage: dict[str, Any], snake_key: str, camel_key: str) -> int:
-  value = usage.get(snake_key, usage.get(camel_key, 0))
-  try:
-    return round(float(value or 0))
-  except Exception:
-    return 0
-
-
-def number(value: Any) -> int:
-  try:
-    n = float(value or 0)
-    return round(n) if n == n else 0
-  except Exception:
-    return 0
-
-
-def empty_bucket() -> dict[str, int]:
-  return {
-    "inputTokens": 0,
-    "outputTokens": 0,
-    "cacheReadInputTokens": 0,
-    "cacheCreationInputTokens": 0,
-  }
-
-
-# ---------------------------------------------------------------- local scan
-
-
-def scan_projects(projects_path: Path) -> dict[str, Any]:
-  today = local_date_string()
-  recent_dates = recent_date_strings()
-  recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
-
-  seen: set[str] = set()
-  sessions: set[str] = set()
-  active_days: set[str] = set()
-  today_sessions: set[str] = set()
-  today_tokens: dict[str, int] = {}
-  usage_by_model: dict[str, dict[str, int]] = {}
-  prompts = 0
-  today_prompt_count = 0
-  today_token_total = 0
-
-  files = projects_path.rglob("*.jsonl") if projects_path.is_dir() else []
-  for path in files:
-    try:
-      with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line_number, line in enumerate(handle, 1):
-          # Cheap pre-filter before JSON parsing keeps files with unrelated
-          # lines inexpensive.
-          if '"usage":' not in line:
-            continue
-
-          try:
-            entry = json.loads(line)
-          except Exception:
-            continue
-
-          message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
-          if entry.get("type") != "assistant" and message.get("role") != "assistant":
-            continue
-
-          usage = message.get("usage") or entry.get("usage")
-          if not isinstance(usage, dict):
-            continue
-
-          message_id = message.get("id") or entry.get("messageId") or ""
-          unique_key = str(message_id) if message_id else f"{path}:{entry.get('uuid') or entry.get('requestId') or line_number}"
-          if unique_key in seen:
-            continue
-          seen.add(unique_key)
-
-          input_tokens = usage_token(usage, "input_tokens", "inputTokens")
-          output_tokens = usage_token(usage, "output_tokens", "outputTokens")
-          cache_read = usage_token(usage, "cache_read_input_tokens", "cacheReadInputTokens")
-          cache_write = usage_token(usage, "cache_creation_input_tokens", "cacheCreationInputTokens")
-          total = input_tokens + output_tokens + cache_read + cache_write
-          if total <= 0:
-            continue
-
-          model = str(message.get("model") or entry.get("model") or "claude")
-          day = local_date_from_timestamp(entry.get("timestamp") or message.get("timestamp"))
-          session_key = str(entry.get("sessionId") or path)
-          sessions.add(session_key)
-          active_days.add(day)
-          prompts += 1
-
-          bucket = usage_by_model.setdefault(model, empty_bucket())
-          bucket["inputTokens"] += input_tokens
-          bucket["outputTokens"] += output_tokens
-          bucket["cacheReadInputTokens"] += cache_read
-          bucket["cacheCreationInputTokens"] += cache_write
-
-          if day in recent:
-            # recentDays.messageCount is actually a token total, despite the
-            # legacy name shared with synced snapshots.
-            recent[day]["messageCount"] += total
-
-          if day == today:
-            today_prompt_count += 1
-            today_sessions.add(session_key)
-            today_token_total += total
-            today_tokens[model] = today_tokens.get(model, 0) + total
-    except Exception as exc:
-      print(f"Ignoring unreadable Claude project file {path}: {exc}", file=sys.stderr)
-
-  return {
-    "todayPrompts": today_prompt_count,
-    "todaySessions": len(today_sessions),
-    "todayTotalTokens": today_token_total,
-    "todayTokensByModel": today_tokens,
-    "recentDays": [recent[day] for day in recent_dates],
-    "modelUsage": usage_by_model,
-    "totalPrompts": prompts,
-    "totalSessions": len(sessions),
-    # Days with any recorded usage, for the all-time "N days" summary. The
-    # dates travel too: merging snapshots from several machines needs their
-    # union, which a count alone cannot give.
-    "activeDays": len(active_days),
-    "activeDates": sorted(active_days),
-  }
-
-
-def scan_cache_paths(projects_path: Path) -> tuple[Path, Path]:
-  digest = hashlib.sha1(str(projects_path).encode("utf-8")).hexdigest()[:16]
-  root = cache_root()
-  return root / f"claude-scan-{digest}.json", root / f"claude-scan-{digest}.lock"
-
-
-def read_fresh_json(path: Path, max_age_seconds: float) -> dict[str, Any] | None:
-  if max_age_seconds <= 0 or not path.exists():
-    return None
-  try:
-    if time.time() - path.stat().st_mtime <= max_age_seconds:
-      return json.loads(path.read_text(encoding="utf-8"))
-  except Exception:
-    return None
-  return None
-
-
-def write_json(path: Path, payload: dict[str, Any]) -> None:
-  # A temp name unique to this writer, not derived from the target: several
-  # collectors can run at once (the update command backgrounds one per agent,
-  # the panel refreshes on its own), and a shared temp path means the second
-  # replace finds the first one's file already moved away.
-  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-  tmp = Path(tmp_name)
-  try:
-    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-      handle.write(json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n")
-    # mkstemp opens at 0600; these caches were world-readable before.
-    tmp.chmod(0o644)
-    tmp.replace(path)
-  except BaseException:
-    tmp.unlink(missing_ok=True)
-    raise
-
-
-def cached_scan(projects_path: Path, max_age_seconds: float) -> dict[str, Any]:
-  cache_file, lock_file = scan_cache_paths(projects_path)
-
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if cached is not None:
-    return cached
-
-  with lock_file.open("w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    cached = read_fresh_json(cache_file, max_age_seconds)
-    if cached is not None:
-      return cached
-    summary = scan_projects(projects_path)
-    write_json(cache_file, summary)
-    return summary
-
-
-# ------------------------------------------------------------- local fallback
-#
-# A machine without transcripts on disk can still know its history: Claude
-# Code keeps aggregate counters in stats-cache.json and per-prompt history in
-# history.jsonl. Only consulted when the project scan comes back empty.
-
-
-def stats_cache_fallback(claude_dir: Path) -> dict[str, Any] | None:
-  try:
-    data = json.loads((claude_dir / "stats-cache.json").read_text(encoding="utf-8"))
-  except Exception:
-    return None
-
-  today = local_date_string()
-  daily_model_tokens = data.get("dailyModelTokens") or []
-  today_tokens = {}
-  for entry in daily_model_tokens:
-    if isinstance(entry, dict) and entry.get("date") == today:
-      today_tokens = entry.get("tokensByModel") or {}
-      break
-
-  daily_activity = [day for day in (data.get("dailyActivity") or []) if isinstance(day, dict)]
-  active_dates = sorted({str(day.get("date")) for day in daily_activity if number(day.get("messageCount")) > 0 and day.get("date")})
-  today_prompts, today_sessions = today_prompts_from_history(claude_dir)
-
-  return {
-    "todayPrompts": today_prompts,
-    "todaySessions": today_sessions,
-    "todayTotalTokens": sum(number(v) for v in today_tokens.values()),
-    "todayTokensByModel": today_tokens,
-    "recentDays": daily_activity[-7:],
-    "modelUsage": data.get("modelUsage") or {},
-    "totalPrompts": number(data.get("totalMessages")),
-    "totalSessions": number(data.get("totalSessions")),
-    "activeDays": len(active_dates),
-    "activeDates": active_dates,
-  }
-
-
-def today_prompts_from_history(claude_dir: Path) -> tuple[int, int]:
-  prompts = 0
-  sessions: set[str] = set()
-  start_of_day = dt.datetime.combine(dt.datetime.now().date(), dt.time.min).timestamp() * 1000
-  try:
-    with (claude_dir / "history.jsonl").open("r", encoding="utf-8", errors="replace") as handle:
-      lines = handle.readlines()
-  except Exception:
-    return 0, 0
-
-  for line in reversed(lines):
-    line = line.strip()
-    if not line:
-      continue
-    try:
-      entry = json.loads(line)
-    except Exception:
-      continue
-    if number(entry.get("timestamp")) < start_of_day:
-      break
-    prompts += 1
-    if entry.get("sessionId"):
-      sessions.add(str(entry.get("sessionId")))
-  return prompts, len(sessions)
-
-
-# --------------------------------------------------------------- pi and omp
-#
-# These agents can consume a Claude subscription without writing native
-# Claude Code transcripts. Their compatible JSONL session formats carry the
-# provider, model, and token usage on every assistant message.
-
-
-def scan_pi_usage(max_age_seconds: float) -> dict[str, Any] | None:
-  roots = [
-    Path.home() / ".pi" / "agent" / "sessions",
-    Path.home() / ".omp" / "agent" / "sessions",
-  ]
-  cache_file = cache_root() / "claude-pi-sessions.json"
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if cached is not None:
-    return cached.get("stats")
-
-  today = local_date_string()
-  recent_dates = recent_date_strings()
-  recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
-  sessions: set[str] = set()
-  active_days: set[str] = set()
-  today_sessions: set[str] = set()
-  today_tokens: dict[str, int] = {}
-  usage_by_model: dict[str, dict[str, int]] = {}
-  seen: set[str] = set()
-  prompts = 0
-  today_prompt_count = 0
-  today_token_total = 0
-
-  for root in roots:
-    files = root.rglob("*.jsonl") if root.is_dir() else []
-    for path in files:
-      try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-          for line_number, line in enumerate(handle, 1):
-            if '"usage"' not in line or '"assistant"' not in line:
-              continue
-            try:
-              entry = json.loads(line)
-              message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
-              if entry.get("type") != "message" or message.get("role") != "assistant":
-                continue
-              provider = str(message.get("provider") or "")
-              if provider != "anthropic":
-                continue
-              unique_key = f"{path}:{entry.get('id') or line_number}"
-              if unique_key in seen:
-                continue
-              seen.add(unique_key)
-              usage = message.get("usage") or {}
-              input_tokens = usage_token(usage, "input", "inputTokens")
-              output_tokens = usage_token(usage, "output", "outputTokens")
-              cache_read = usage_token(usage, "cacheRead", "cache_read_input_tokens")
-              cache_write = usage_token(usage, "cacheWrite", "cache_creation_input_tokens")
-              total = input_tokens + output_tokens + cache_read + cache_write
-              if total <= 0:
-                total = number(usage.get("totalTokens"))
-                input_tokens = total
-              if total <= 0:
-                continue
-              model = str(message.get("model") or "claude")
-              day = local_date_from_timestamp(entry.get("timestamp") or message.get("timestamp"))
-            except Exception:
-              continue
-
-            session_key = str(path)
-            sessions.add(session_key)
-            active_days.add(day)
-            prompts += 1
-            bucket = usage_by_model.setdefault(model, empty_bucket())
-            bucket["inputTokens"] += input_tokens
-            bucket["outputTokens"] += output_tokens
-            bucket["cacheReadInputTokens"] += cache_read
-            bucket["cacheCreationInputTokens"] += cache_write
-            if day in recent:
-              recent[day]["messageCount"] += total
-            if day == today:
-              today_prompt_count += 1
-              today_sessions.add(session_key)
-              today_token_total += total
-              today_tokens[model] = today_tokens.get(model, 0) + total
-      except OSError:
-        continue
-
-  stats = None
-  if prompts > 0:
-    stats = {
-      "todayPrompts": today_prompt_count,
-      "todaySessions": len(today_sessions),
-      "todayTotalTokens": today_token_total,
-      "todayTokensByModel": today_tokens,
-      "recentDays": [recent[day] for day in recent_dates],
-      "modelUsage": usage_by_model,
-      "totalPrompts": prompts,
-      "totalSessions": len(sessions),
-      "activeDays": len(active_days),
-      "activeDates": sorted(active_days),
-    }
-  write_json(cache_file, {"stats": stats})
-  return stats
-
-
-# ---------------------------------------------------------------- opencode
-#
-# A Claude subscription burned entirely through opencode never writes a
-# transcript under ~/.claude, but opencode records per-message provider,
-# model, and token usage in its own database. Scan it for Anthropic-provider
-# messages and merge the result into whatever the transcript scan found.
-
-
-def scan_opencode_usage(max_age_seconds: float) -> dict[str, Any] | None:
-  db = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "opencode" / "opencode.db"
-  if not db.is_file():
-    return None
-
-  # Same freshness contract as the transcript scan: --limits-only promises to
-  # reuse recent local stats, and a big opencode history walked on every panel
-  # open would break that promise.
-  cache_file = cache_root() / f"claude-opencode-{hashlib.sha1(str(db).encode('utf-8')).hexdigest()[:16]}.json"
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if cached is not None:
-    return cached.get("stats")
-
-  today = local_date_string()
-  recent_dates = recent_date_strings()
-  recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
-  sessions: set[str] = set()
-  active_days: set[str] = set()
-  today_sessions: set[str] = set()
-  today_tokens: dict[str, int] = {}
-  usage_by_model: dict[str, dict[str, int]] = {}
-  prompts = 0
-  today_prompt_count = 0
-  today_token_total = 0
-
-  try:
-    # Read-only: opencode may be writing right now.
-    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-  except sqlite3.Error:
-    return None
-  try:
-    conn.execute("PRAGMA query_only = ON")
-    for session_id, raw in conn.execute("SELECT session_id, data FROM message"):
-      # One malformed row must not abort the scan, so every shape assumption
-      # lives inside the try.
-      try:
-        entry = json.loads(raw)
-        # Exact match: opencode provider ids are free-form, and a custom
-        # "anthropic-proxy" gateway is not this subscription.
-        if not isinstance(entry, dict) or entry.get("role") != "assistant":
-          continue
-        if str(entry.get("providerID") or "") != "anthropic":
-          continue
-        tokens = entry.get("tokens") or {}
-        cache = tokens.get("cache") or {}
-        input_tokens = number(tokens.get("input"))
-        # opencode keeps thinking tokens out of output; both are generated.
-        output_tokens = number(tokens.get("output")) + number(tokens.get("reasoning"))
-        cache_read = number(cache.get("read"))
-        cache_write = number(cache.get("write"))
-        total = input_tokens + output_tokens + cache_read + cache_write
-        if total <= 0:
-          continue
-
-        created = number((entry.get("time") or {}).get("created"))
-        day = dt.datetime.fromtimestamp(created / 1000).strftime("%Y-%m-%d") if created > 0 else today
-        model = str(entry.get("modelID") or "claude").rstrip("/").split("/")[-1]
-      except Exception:
-        continue
-      session_key = "opencode:" + str(session_id)
-      sessions.add(session_key)
-      active_days.add(day)
-      prompts += 1
-
-      bucket = usage_by_model.setdefault(model, empty_bucket())
-      bucket["inputTokens"] += input_tokens
-      bucket["outputTokens"] += output_tokens
-      bucket["cacheReadInputTokens"] += cache_read
-      bucket["cacheCreationInputTokens"] += cache_write
-
-      if day in recent:
-        recent[day]["messageCount"] += total
-      if day == today:
-        today_prompt_count += 1
-        today_sessions.add(session_key)
-        today_token_total += total
-        today_tokens[model] = today_tokens.get(model, 0) + total
-  except sqlite3.Error:
-    return None
-  finally:
-    conn.close()
-
-  stats = None
-  if prompts > 0:
-    stats = {
-      "todayPrompts": today_prompt_count,
-      "todaySessions": len(today_sessions),
-      "todayTotalTokens": today_token_total,
-      "todayTokensByModel": today_tokens,
-      "recentDays": [recent[day] for day in recent_dates],
-      "modelUsage": usage_by_model,
-      "totalPrompts": prompts,
-      "totalSessions": len(sessions),
-      "activeDays": len(active_days),
-      "activeDates": sorted(active_days),
-    }
-  write_json(cache_file, {"stats": stats})
-  return stats
-
-
-def merge_stats(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-  merged = dict(base)
-  for key in ("todayPrompts", "todaySessions", "todayTotalTokens", "totalPrompts", "totalSessions"):
-    merged[key] = number(base.get(key)) + number(extra.get(key))
-
-  combined = dict(base.get("todayTokensByModel") or {})
-  for model, count in (extra.get("todayTokensByModel") or {}).items():
-    combined[model] = number(combined.get(model)) + number(count)
-  merged["todayTokensByModel"] = combined
-
-  usage = {model: dict(bucket) for model, bucket in (base.get("modelUsage") or {}).items()}
-  for model, bucket in (extra.get("modelUsage") or {}).items():
-    target = usage.setdefault(model, empty_bucket())
-    for field, count in (bucket or {}).items():
-      target[field] = number(target.get(field)) + number(count)
-  merged["modelUsage"] = usage
-
-  by_date: dict[str, int] = {}
-  for source in (base.get("recentDays") or [], extra.get("recentDays") or []):
-    for day in source:
-      date = str((day or {}).get("date") or "")
-      if date:
-        by_date[date] = by_date.get(date, 0) + number((day or {}).get("messageCount"))
-  merged["recentDays"] = [{"date": date, "messageCount": by_date[date]} for date in sorted(by_date)]
-
-  # Sources overlap in time, so union dates rather than summing counts. A
-  # fallback that only knows a count still bounds the answer from below.
-  dates = set(base.get("activeDates") or []) | set(extra.get("activeDates") or [])
-  merged["activeDates"] = sorted(dates)
-  merged["activeDays"] = max(len(dates), number(base.get("activeDays")), number(extra.get("activeDays")))
-  return merged
-
-
-# ------------------------------------------------------------------- limits
-
-
-# The access token, its expiry, and the display-safe plan label from the
-# CLI's login. Nothing else leaves the credential store: the token goes
-# nowhere but the Authorization header of the limits probe, and only the
-# plan label may travel into the printed record.
-def oauth_login(claude_dir: Path) -> tuple[str, int, str]:
-  try:
-    data = json.loads((claude_dir / ".credentials.json").read_text(encoding="utf-8"))
-  except Exception:
-    return "", 0, ""
-  login = data.get("claudeAiOauth")
-  if not isinstance(login, dict):
-    return "", 0, ""
-  plan = plan_label(str(login.get("rateLimitTier") or ""), str(login.get("subscriptionType") or ""))
-  return str(login.get("accessToken") or ""), number(login.get("expiresAt")), plan
-
-
-def plan_label(tier: str, subscription: str) -> str:
-  if tier:
-    match = re.search(r"max_(\d+x)", tier, re.IGNORECASE)
-    if match:
-      return "Max " + match.group(1)
-  if subscription:
-    return subscription[0].upper() + subscription[1:]
-  return ""
-
-
-def parse_utilization(value: Any) -> float:
-  try:
-    return float(str(value).strip().replace("%", ""))
-  except Exception:
-    return float("nan")
-
-
-def normalize_utilization(value: Any, percent_scale: bool) -> float:
-  n = parse_utilization(value)
-  if not (n >= 0):
-    return -1.0
-  # Anthropic's OAuth usage endpoint currently reports percentages (for
-  # example 37.0 or 1.0). Older payloads sometimes used fractions (0.37).
-  # A payload containing any value >= 1 is percent-scaled, so 1.0 renders
-  # as 1%, not 100%.
-  if percent_scale or n > 1:
-    return min(1.0, n / 100.0)
-  return min(1.0, n)
-
-
-def normalize_reset_at(value: Any) -> str:
-  if value is None:
-    return ""
-  raw = str(value).strip()
-  if raw == "":
-    return ""
-  if raw.isdigit():
-    ts = int(raw)
-    if ts < 1e12:
-      ts *= 1000
-    try:
-      return dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).isoformat()
-    except Exception:
-      return raw
-  try:
-    parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    return parsed.isoformat()
-  except Exception:
-    return raw
-
-
-def usage_bucket(payload: dict[str, Any], key: str) -> dict[str, Any] | None:
-  bucket = payload.get(key)
-  return bucket if isinstance(bucket, dict) else None
-
-
-# An entry's `kind` names its window the way the flat buckets' keys do
-# ("weekly_scoped", "five_hour_scoped"). The panel reads a window out of free
-# text, which cannot survive a model name like "Opus 5 (1M context)" — the
-# "1M" reads as a one-minute window — so the window is settled here instead
-# and travels as an explicit title. It is capitalized the way the flat windows
-# title themselves, so "Fable Weekly" sits beside "Weekly" rather than under it.
-def scoped_window(kind: str) -> str:
-  text = kind.lower()
-  if "month" in text:
-    return "Monthly"
-  if "week" in text or "day" in text:
-    return "Weekly"
-  if "hour" in text or "session" in text:
-    return "Session"
-  return ""
-
-
-# Alongside the flat buckets, the payload carries a `limits` array, and that
-# array is the only place a model-scoped allowance shows up — a weekly window
-# that only Fable draws from, say. The matching legacy keys
-# (`seven_day_opus`, `seven_day_sonnet`, …) stayed behind at null, so a
-# collector that reads buckets alone silently drops a limit the account is
-# actually spending against. A model can hold more than one scoped window, and
-# only the pair of model and window tells them apart, so both make the title
-# and both make the key that keeps a repeat out.
-def scoped_limits(payload: dict[str, Any], percent_scale: bool) -> list[dict[str, Any]]:
-  entries = payload.get("limits")
-  if not isinstance(entries, list):
-    return []
-  out: list[dict[str, Any]] = []
-  seen: set[tuple[str, str]] = set()
-  for entry in entries:
-    if not isinstance(entry, dict):
-      continue
-    scope = entry.get("scope")
-    model = scope.get("model") if isinstance(scope, dict) else None
-    if not isinstance(model, dict):
-      continue
-    # A display name is what the panel wants, but an entry carrying only an id
-    # still names a window worth showing.
-    name = str(model.get("display_name") or model.get("id") or "").strip()
-    kind = str(entry.get("kind") or "").strip()
-    if name == "" or (name, kind) in seen:
-      continue
-    percent = normalize_utilization(entry.get("percent"), percent_scale)
-    if percent < 0:
-      continue
-    seen.add((name, kind))
-    window = scoped_window(kind)
-    title = name + " " + window if window else name
-    out.append({
-      "label": title,
-      "title": title,
-      "percent": percent,
-      "resetsAt": normalize_reset_at(entry.get("resets_at")),
-    })
+#!/usr/bin/luajit
+-- omarchy:summary=Print the Claude Code usage record as JSON
+-- omarchy:args=[--force] [--limits-only]
+-- omarchy:hidden=true
+-- tam-agent-usage-claude -- Collect Claude Code usage into one display-ready JSON record.
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
+
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
+
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
+
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
+
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
+
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
+
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
+
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
+
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
   return out
+end
+local function script_dir_of(path) return dirname(path) end
 
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
 
-def probe_limits(access_token: str) -> dict[str, Any]:
-  request = urllib.request.Request(
-    USAGE_ENDPOINT,
-    headers={
-      "Authorization": "Bearer " + access_token,
-      "anthropic-beta": "oauth-2025-04-20",
-      "Accept": "application/json",
-    },
-  )
-  try:
-    with urllib.request.urlopen(request, timeout=10) as response:
-      payload = json.loads(response.read().decode("utf-8", errors="replace"))
-  except urllib.error.HTTPError as error:
-    retry_after = error.headers.get("retry-after", "") if error.headers else ""
-    if error.code == 429:
-      help_text = "Anthropic's usage endpoint is rate limiting checks right now" + (
-        f" (retry after {retry_after}s)" if retry_after else ""
-      ) + ". Local Claude Code stats are still shown."
-    else:
-      help_text = f"Anthropic's usage endpoint returned status {error.code}. Local Claude Code stats are still shown."
-    return {"ok": False, "helpText": help_text}
-  except Exception:
-    # A transport failure reached no server at all — no route, no DNS. Any
-    # real answer, including an error status, is a server we should stop
-    # pestering; this is not.
-    return {
-      "ok": False,
-      "transport": True,
-      "helpText": "Couldn't reach Anthropic's usage endpoint. Retrying shortly. Local Claude Code stats are still shown.",
-    }
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
 
-  weekly = usage_bucket(payload, "seven_day_oauth_apps") or usage_bucket(payload, "seven_day")
-  session = usage_bucket(payload, "five_hour")
-  raw = [session.get("utilization") if session else None, weekly.get("utilization") if weekly else None]
-  # One payload speaks one convention, so the scoped entries settle the scale
-  # alongside the buckets rather than assuming their own.
-  entries = payload.get("limits")
-  if isinstance(entries, list):
-    raw += [entry.get("percent") for entry in entries if isinstance(entry, dict)]
-  percent_scale = any(parse_utilization(v) >= 1 for v in raw)
-
-  limits = []
-  if session is not None:
-    percent = normalize_utilization(session.get("utilization"), percent_scale)
-    if percent >= 0:
-      limits.append({"label": "Session (5-hour)", "percent": percent, "resetsAt": normalize_reset_at(session.get("resets_at"))})
-  if weekly is not None:
-    percent = normalize_utilization(weekly.get("utilization"), percent_scale)
-    if percent >= 0:
-      limits.append({"label": "Weekly (7-day)", "percent": percent, "resetsAt": normalize_reset_at(weekly.get("resets_at"))})
-  limits.extend(scoped_limits(payload, percent_scale))
-
-  if not limits:
-    return {"ok": False, "helpText": "Anthropic's usage endpoint returned no limits. Local Claude Code stats are still shown."}
-  return {"ok": True, "limits": limits}
-
-
-# A cached percentage outlives the probe that measured it, but only until its
-# window rolls over: once a window has reset, the figure describes a period
-# that is over, and a stale 78% would misreport an allowance that is now
-# untouched. A window with no reset time, or one that will not parse, is kept
-# — an unreadable timestamp is no reason to throw away a real number.
-def limit_window_open(entry: dict[str, Any], now: dt.datetime) -> bool:
-  raw = str(entry.get("resetsAt") or "")
-  if raw == "":
-    return True
-  try:
-    resets_at = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-  except Exception:
-    return True
-  if resets_at.tzinfo is None:
-    resets_at = resets_at.replace(tzinfo=dt.timezone.utc)
-  return resets_at > now
-
-
-def usable_cached_limits(cached: dict[str, Any]) -> list[dict[str, Any]]:
-  entries = cached.get("limits")
-  if not isinstance(entries, list):
-    return []
-  now = dt.datetime.now(dt.timezone.utc)
-  return [entry for entry in entries if isinstance(entry, dict) and limit_window_open(entry, now)]
-
-
-def collect_limits(access_token: str, expires_at_ms: int, force: bool) -> dict[str, Any]:
-  result = {"limits": [], "usageStatusText": "", "authHelpText": AUTH_HELP}
-
-  # A panel that is opened and shut repeatedly must not turn into a request
-  # per flick, so recent probe results are reused for a short window — and
-  # kept as the answer of record when a later probe fails.
-  probe_cache = cache_root() / "claude-limits.json"
-  cached = read_fresh_json(probe_cache, float("inf")) or {}
-  fallback = usable_cached_limits(cached)
-
-  # Probing needs a live token and only the Claude Code CLI can mint one: it
-  # refreshes the credential file when it runs, so a machine left alone long
-  # enough finds the saved token lapsed. Say so — an empty limits list with
-  # nothing else set hides the whole section and explains nothing — and keep
-  # showing the last numbers whose window has not since reset.
-  if access_token == "":
-    result["limits"] = fallback
-    result["usageStatusText"] = "Waiting for auth"
-    return result
-  if expires_at_ms > 0 and expires_at_ms <= time.time() * 1000:
-    result["limits"] = fallback
-    result["usageStatusText"] = "Sign-in expired"
-    result["authHelpText"] = (
-      "Claude Code's saved sign-in expired"
-      + (" — showing the last known limits." if fallback else ".")
-      + " Start Claude Code, or run `claude auth login`, to refresh it."
-    )
-    return result
-
-  # --force is a person asking for fresh numbers, so it skips the reuse window
-  # entirely; the interval is there to absorb repeated panel opens, not to
-  # overrule someone who pressed refresh.
-  fetched_at = number(cached.get("fetchedAtMs")) / 1000
-  if fallback and not force and time.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS:
-    result["limits"] = fallback
-    return result
-
-  probe = probe_limits(access_token)
-  if probe["ok"]:
-    result["limits"] = probe["limits"]
-    write_json(probe_cache, {"fetchedAtMs": round(time.time() * 1000), "limits": probe["limits"]})
-    return result
-
-  # The first probe after login often fires before DHCP has handed out a
-  # route. Ask the shell to try again sooner than its regular interval.
-  if probe.get("transport"):
-    result["retryAdvised"] = True
-  if fallback:
-    result["limits"] = fallback
-  else:
-    result["usageStatusText"] = "Claude limits unavailable"
-    result["authHelpText"] = probe["helpText"]
-  return result
-
-
-# -------------------------------------------------------------------- record
-
-
-def main() -> int:
-  parser = argparse.ArgumentParser()
-  parser.add_argument("--force", action="store_true", help="rescan transcripts and re-probe limits, ignoring caches")
-  parser.add_argument("--limits-only", action="store_true", help="reuse any recent transcript scan; only the limits probe must be fresh")
-  parser.add_argument("--cache-seconds", type=float, default=20)
-  args = parser.parse_args()
-
-  claude_dir = config_dir()
-  scan_age = 0 if args.force else (900 if args.limits_only else args.cache_seconds)
-  stats = cached_scan(claude_dir / "projects", scan_age)
-
-  if number(stats.get("totalPrompts")) <= 0:
-    fallback = stats_cache_fallback(claude_dir)
-    if fallback is not None:
-      stats = fallback
-    else:
-      # No transcripts and no aggregate cache, but history.jsonl alone can
-      # still put numbers on today.
-      today_prompts, today_sessions = today_prompts_from_history(claude_dir)
-      if today_prompts or today_sessions:
-        stats = dict(stats, todayPrompts=today_prompts, todaySessions=today_sessions)
-
-  pi_usage = scan_pi_usage(scan_age)
-  if pi_usage is not None:
-    stats = merge_stats(stats, pi_usage)
-
-  opencode = scan_opencode_usage(scan_age)
-  if opencode is not None:
-    stats = merge_stats(stats, opencode)
-
-  access_token, expires_at_ms, plan = oauth_login(claude_dir)
-  limits = collect_limits(access_token, expires_at_ms, args.force)
-
-  record = {
-    "schemaVersion": 1,
-    "id": AGENT_ID,
-    "name": AGENT_NAME,
-    "updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
-    "ready": number(stats.get("totalPrompts")) > 0 or len(limits["limits"]) > 0,
-    "hasLocalStats": True,
-    "tierLabel": plan,
-    "usageStatusText": limits["usageStatusText"],
-    "authHelpText": limits["authHelpText"],
-    "limits": limits["limits"],
-  }
-  if limits.get("retryAdvised"):
-    record["retryAdvised"] = True
-  record.update(stats)
-  print(json.dumps(record, separators=(",", ":"), sort_keys=True))
+-- ============================================================== agent common
+local function home_dir()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local f = io.popen("getent passwd " .. q(tostring(tonumber(io.popen("id -u"):read("*l")) or 0)) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if line then local home = line:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)"); if home and home ~= "" then return home end end
+  return "/"
+end
+M._home_dir = home_dir
+local function today_str() return os.date("%Y-%m-%d") end
+local function recent_date_strings()
+  local now = os.time()
+  local out = {}
+  for offset = 6, 0, -1 do out[#out + 1] = os.date("%Y-%m-%d", now - offset * 86400) end
+  return out
+end
+local function days_from_civil(y, m, d)
+  local yy = m <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+-- Parse ISO-8601 (Z or offset, optional fractional) to epoch seconds (UTC). nil on failure.
+local function parse_iso_ts(s)
+  if type(s) ~= "string" then return nil end
+  local body = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local offset = 0
+  local core = body
+  if body:sub(-1) == "Z" or body:sub(-1) == "z" then
+    core = body:sub(1, -2)
+  else
+    local i, j, sign, th, tm = body:find("([+%-])(%d%d):?(%d%d)$")
+    if i then
+      offset = (sign == "-" and -1 or 1) * (tonumber(th) * 3600 + tonumber(tm) * 60)
+      core = body:sub(1, i - 1)
+    end
+  end
+  local y, mo, d, hh, mi, ss, frac = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)$")
+  if not y then y, mo, d, hh, mi, ss = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)$") end
+  if not y then
+    local y2, mo2, d2 = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y2 then return nil end
+    return days_from_civil(tonumber(y2), tonumber(mo2), tonumber(d2)) * 86400 - offset
+  end
+  local ts = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+    + tonumber(hh) * 3600 + tonumber(mi) * 60 + tonumber(ss)
+  if frac then ts = ts + tonumber("0" .. frac) end
+  return ts - offset
+end
+M._parse_iso_ts = parse_iso_ts
+local function iso_utc_from_ts(ts)
+  return os.date("!%Y-%m-%dT%H:%M:%S+00:00", math.floor(ts))
+end
+M._iso_utc_from_ts = iso_utc_from_ts
+local function iso_now_utc() return iso_utc_from_ts(os.time()) end
+-- Local stamp like "%Y-%m-%d %H:%M %Z" for an ISO string; "" when unparsable.
+local function format_local_stamp(iso_str)
+  local ts = parse_iso_ts(iso_str or "")
+  if ts == nil then return "" end
+  return os.date("%Y-%m-%d %H:%M %Z", math.floor(ts))
+end
+local function local_day_from_ts(ts) return os.date("%Y-%m-%d", math.floor(ts)) end
+local function xdg_dir(envname, fallback_suffix)
+  local v = os.getenv(envname)
+  if v and v ~= "" then return v end
+  return join(home_dir(), fallback_suffix)
+end
+local function cache_root()
+  local root = join(join(xdg_dir("XDG_CACHE_HOME", ".cache"), "tamlinux"), "agents")
+  mkdir_p(root)
+  return root
+end
+M._cache_root = cache_root
+local function runtime_path()
+  local parts = { os.getenv("PATH") or "", join(home_dir(), ".local/bin"),
+    join(home_dir(), ".npm-global/bin"), join(home_dir(), ".local/share/mise/shims") }
+  local out = {}
+  for _, p in ipairs(parts) do if p ~= "" then out[#out + 1] = p end end
+  return table.concat(out, ":")
+end
+M._runtime_path = runtime_path
+local function which_cmd(name, path)
+  local f = io.popen("PATH=" .. q(path or runtime_path()) .. " command -v " .. q(name) .. " 2>/dev/null")
+  local out = f:read("*l"); f:close()
+  if out and out ~= "" then return out end
+  return nil
+end
+M._which = which_cmd
+local function find_files(root, name_pat)
+  local out = {}
+  if not isdir(root) then return out end
+  local cmd = "find " .. q(root) .. " -name " .. q(name_pat) .. " -type f -print 2>/dev/null"
+  local f = io.popen(cmd)
+  for line in f:lines() do out[#out + 1] = line end
+  f:close()
+  table.sort(out)
+  return out
+end
+local function read_file_lines(path)
+  local lines = {}
+  local f = io.open(path, "rb")
+  if not f then return lines end
+  for line in f:lines() do lines[#lines + 1] = line end
+  f:close()
+  return lines
+end
+local function stat_mtime_size(path)
+  local f = io.popen("stat -c '%Y|%s' -- " .. q(path) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if not line then return nil, nil end
+  local mt, sz = line:match("^(%d+)|(%d+)$")
+  return tonumber(mt), tonumber(sz)
+end
+local function read_fresh_json(path, max_age, allow_future)
+  if max_age == nil or max_age <= 0 or not isfile(path) then return nil end
+  local mt = stat_mtime_size(path)
+  if mt == nil then return nil end
+  local age = os.time() - mt
+  if (allow_future or age >= 0) and age <= max_age then
+    local f = io.open(path, "rb"); if not f then return nil end
+    local data = f:read("*a") or ""; f:close()
+    local v = json_decode(data)
+    return v
+  end
+  return nil
+end
+M._read_fresh_json = read_fresh_json
+local function write_json_file(path, payload)
+  local dir = dirname(path)
+  mkdir_p(dir)
+  local tmp = join(dir, "." .. basename(path) .. "." .. random_hex(6) .. ".tmp")
+  local fd = fd_open(tmp, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then error("cannot write " .. path) end
+  fd_write_all(fd, json_encode(payload) .. "\n")
+  C.close(fd)
+  os.execute("chmod 0644 -- " .. q(tmp) .. " 2>/dev/null")
+  if C.rename(tmp, path) ~= 0 then C.unlink(tmp); error("cannot write " .. path) end
+end
+M._write_json_file = write_json_file
+local function acquire_file_lock(path)
+  mkdir_p(dirname(path))
+  local fd = fd_open(path, O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then return nil end
+  if C.flock(fd, LOCK_EX) ~= 0 then C.close(fd); return nil end
+  return fd
+end
+local function release_file_lock(fd) if fd then C.close(fd) end end
+local function num_value(v)
+  if type(v) == "number" then return math.floor(v) end
+  if type(v) == "string" then local n = tonumber(v); return n and math.floor(n) or 0 end
+  if v == true then return 1 end
   return 0
+end
+local function float_value(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+  return nil
+end
+local function empty_bucket()
+  return obj({ inputTokens = 0, outputTokens = 0, cacheReadInputTokens = 0, cacheCreationInputTokens = 0 })
+end
+local function bucket_add(bucket, model, inp, outp, cr, cw)
+  local b = bucket[model]
+  if not b then b = empty_bucket(); bucket[model] = b end
+  b.inputTokens = b.inputTokens + inp
+  b.outputTokens = b.outputTokens + outp
+  b.cacheReadInputTokens = b.cacheReadInputTokens + cr
+  b.cacheCreationInputTokens = b.cacheCreationInputTokens + cw
+  return b
+end
+local function set_new() local s = {}; return s, function(set, v) set[v] = true end end
+local function sqlite_json_query(db_path, sql)
+  local r = run_cmd({ "sqlite3", "-readonly", "-json", db_path, sql }, { timeout = 10 })
+  if r.code ~= 0 then return nil end
+  local body = trim(r.out)
+  if body == "" then return {} end
+  local v = json_decode(body)
+  if type(v) ~= "table" or is_obj(v) then return nil end
+  return v
+end
+M._sqlite_json_query = sqlite_json_query
+-- HTTP via curl. Returns {status=, body=, headers=} or {transport=true}.
+local function http_request(url, opts)
+  opts = opts or {}
+  local headerf = tmp_path("ms-hdr")
+  local argv = { "curl", "-sS", "-m", tostring(opts.timeout or 10), "-D", headerf,
+    "-w", "\n%{http_code}" }
+  if opts.method and opts.method ~= "GET" then argv[#argv + 1] = "-X"; argv[#argv + 1] = opts.method end
+  if opts.headers then
+    for k, v in pairs(opts.headers) do argv[#argv + 1] = "-H"; argv[#argv + 1] = k .. ": " .. v end
+  end
+  if opts.body ~= nil then argv[#argv + 1] = "--data-binary"; argv[#argv + 1] = "@-"; end
+  argv[#argv + 1] = url
+  local r = run_cmd(argv, { timeout = (opts.timeout or 10) + 5, input = opts.body })
+  local headers = ""
+  local hf = io.open(headerf, "rb"); if hf then headers = hf:read("*a") or ""; hf:close() end
+  os.remove(headerf)
+  if r.code ~= 0 then return { transport = true } end
+  local body, status = r.out:match("^(.*)\n(%d%d%d)%s*$")
+  if not status then return { transport = true } end
+  return { status = tonumber(status), body = body, headers = headers }
+end
+M._http_request = http_request
+-- ================================================================ claude agent
+M.AGENT_ID = "claude"
+M.AGENT_NAME = "Claude"
+M.AUTH_HELP = "Run `claude auth login` to restore authoritative usage."
+local AUTH_HELP = M.AUTH_HELP
+local USAGE_ENDPOINT = "https://api.anthropic.com/api/oauth/usage"
+M.USAGE_ENDPOINT = USAGE_ENDPOINT
+local PROBE_MIN_INTERVAL_SECONDS = 15
+
+local function expand_path(value)
+  local v = tostring(value)
+  v = v:gsub("~", function() return home_dir() end)
+  v = v:gsub("%$(%b{})", function(name) return os.getenv(name:sub(2, -2)) or "" end)
+  v = v:gsub("%$([%w_]+)", function(name) return os.getenv(name) or "" end)
+  if v:sub(1, 1) ~= "/" then v = join((io.popen("pwd"):read("*l") or "."), v) end
+  -- resolve . and .. components textually (symlinks left for the OS, as Path.resolve
+  -- would also resolve them; cache digests use this string, so keep it stable).
+  local parts, out = {}, {}
+  for part in v:gmatch("[^/]+") do
+    if part == ".." then out[#out] = nil
+    elseif part ~= "." then out[#out + 1] = part end
+  end
+  return "/" .. table.concat(out, "/")
+end
+local function config_dir()
+  return expand_path(os.getenv("CLAUDE_CONFIG_DIR") or "~/.claude")
+end
+M._config_dir = config_dir
+M._expand_path = expand_path
+
+local function local_date_from_timestamp(value)
+  if value == nil or is_null(value) then return today_str() end
+  if type(value) == "number" then
+    local seconds = value > 10000000000 and value / 1000.0 or value
+    return local_day_from_ts(seconds)
+  end
+  local raw = trim(tostring(value))
+  if raw == "" then return today_str() end
+  local ts = parse_iso_ts(raw)
+  if ts == nil then return today_str() end
+  if raw:match("[Zz]$") or raw:match("[+%-]%d%d:?%d%d$") then
+    return local_day_from_ts(ts)
+  end
+  local y, mo, d = raw:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+  if y then return string.format("%s-%s-%s", y, mo, d) end
+  return today_str()
+end
+M._local_date_from_timestamp = local_date_from_timestamp
+
+local function usage_token(usage, snake_key, camel_key)
+  local value = usage[snake_key]
+  if value == nil then value = usage[camel_key] end
+  if value == nil or is_null(value) then value = 0 end
+  local n = float_value(value)
+  if n == nil then return 0 end
+  -- Python round() is banker's rounding; token counts are integral in practice.
+  return math.floor(n + 0.5)
+end
+local function claude_number(value)
+  local n = float_value(value)
+  if n == nil or n ~= n then return 0 end
+  return math.floor(n + 0.5)
+end
+M._number = claude_number
+
+function M.scan_projects(projects_path)
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local recent = {}
+  for _, day in ipairs(recent_dates) do recent[day] = obj({ date = day, messageCount = 0 }) end
+  local seen, sessions, active_days, today_sessions = {}, {}, {}, {}
+  local today_tokens, usage_by_model = obj({}), obj({})
+  local prompts, today_prompt_count, today_token_total = 0, 0, 0
+  local files = isdir(projects_path) and find_files(projects_path, "*.jsonl") or {}
+  for _, path in ipairs(files) do
+    local lines = read_file_lines(path)
+    for line_number, line in ipairs(lines) do
+      if line:find('"usage":', 1, true) then
+        local entry = json_decode(line)
+        if type(entry) == "table" and is_obj(entry) then
+          local message = type(entry.message) == "table" and not is_null(entry.message) and is_obj(entry.message) and entry.message or obj({})
+          if entry.type == "assistant" or message.role == "assistant" then
+            local usage = message.usage
+            if type(usage) ~= "table" or is_null(usage) then usage = entry.usage end
+            if type(usage) == "table" and not is_null(usage) then
+              local message_id = message.id or entry.messageId or ""
+              local unique_key
+              if message_id ~= "" and not is_null(message_id) then unique_key = tostring(message_id)
+              else unique_key = string.format("%s:%s", path, tostring(entry.uuid or entry.requestId or line_number)) end
+              if not seen[unique_key] then
+                seen[unique_key] = true
+                local input_tokens = usage_token(usage, "input_tokens", "inputTokens")
+                local output_tokens = usage_token(usage, "output_tokens", "outputTokens")
+                local cache_read = usage_token(usage, "cache_read_input_tokens", "cacheReadInputTokens")
+                local cache_write = usage_token(usage, "cache_creation_input_tokens", "cacheCreationInputTokens")
+                local total = input_tokens + output_tokens + cache_read + cache_write
+                if total > 0 then
+                  local model = tostring(message.model or entry.model or "claude")
+                  if model == "" or is_null(message.model) then model = "claude" end
+                  local day = local_date_from_timestamp(entry.timestamp or message.timestamp)
+                  local session_key = tostring(entry.sessionId or path)
+                  sessions[session_key] = true
+                  active_days[day] = true
+                  prompts = prompts + 1
+                  bucket_add(usage_by_model, model, input_tokens, output_tokens, cache_read, cache_write)
+                  if recent[day] then recent[day].messageCount = recent[day].messageCount + total end
+                  if day == today then
+                    today_prompt_count = today_prompt_count + 1
+                    today_sessions[session_key] = true
+                    today_token_total = today_token_total + total
+                    today_tokens[model] = (today_tokens[model] or 0) + total
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  local function count(set) local n = 0; for _ in pairs(set) do n = n + 1 end; return n end
+  local active_sorted = {}
+  for d in pairs(active_days) do active_sorted[#active_sorted + 1] = d end
+  table.sort(active_sorted)
+  local recent_days = {}
+  for _, day in ipairs(recent_dates) do recent_days[#recent_days + 1] = recent[day] end
+  return obj({
+    todayPrompts = today_prompt_count, todaySessions = count(today_sessions),
+    todayTotalTokens = today_token_total, todayTokensByModel = today_tokens,
+    recentDays = recent_days, modelUsage = usage_by_model,
+    totalPrompts = prompts, totalSessions = count(sessions),
+    activeDays = #active_sorted, activeDates = active_sorted })
+end
+
+function M.scan_cache_paths(projects_path)
+  local digest = sha1_hex(tostring(projects_path)):sub(1, 16)
+  local root = cache_root()
+  return join(root, "claude-scan-" .. digest .. ".json"), join(root, "claude-scan-" .. digest .. ".lock")
+end
+
+function M.cached_scan(projects_path, max_age)
+  local cache_file, lock_file = M.scan_cache_paths(projects_path)
+  local cached = read_fresh_json(cache_file, max_age, true)
+  if cached ~= nil then return cached end
+  local fd = acquire_file_lock(lock_file)
+  if not fd then error("cannot lock Claude scan cache") end
+  cached = read_fresh_json(cache_file, max_age, true)
+  if cached then release_file_lock(fd); return cached end
+  local summary = M.scan_projects(projects_path)
+  write_json_file(cache_file, summary)
+  release_file_lock(fd)
+  return summary
+end
+
+function M.today_prompts_from_history(claude_dir)
+  local prompts = 0
+  local sessions = {}
+  local t = os.date("*t")
+  local start_of_day = os.time({ year = t.year, month = t.month, day = t.day, hour = 0, min = 0, sec = 0 })
+  local lines = read_file_lines(join(claude_dir, "history.jsonl"))
+  for i = #lines, 1, -1 do
+    local line = trim(lines[i])
+    if line ~= "" then
+      local entry = json_decode(line)
+      if entry ~= nil and claude_number(entry.timestamp) >= start_of_day * 1000 then
+        prompts = prompts + 1
+        if entry.sessionId and not is_null(entry.sessionId) then sessions[tostring(entry.sessionId)] = true end
+      elseif entry ~= nil then
+        break
+      end
+    end
+  end
+  local n = 0; for _ in pairs(sessions) do n = n + 1 end
+  return prompts, n
+end
+
+function M.stats_cache_fallback(claude_dir)
+  local f = io.open(join(claude_dir, "stats-cache.json"), "rb")
+  if not f then return nil end
+  local data = f:read("*a") or ""; f:close()
+  local decoded = json_decode(data)
+  if type(decoded) ~= "table" or is_null(decoded) then return nil end
+  local data_t = decoded
+  local today = today_str()
+  local today_tokens = obj({})
+  local dmt = data_t.dailyModelTokens or {}
+  if type(dmt) == "table" and not is_obj(dmt) then
+    for _, entry in ipairs(dmt) do
+      if type(entry) == "table" and not is_null(entry) and entry.date == today then
+        today_tokens = entry.tokensByModel or obj({}); break
+      end
+    end
+  end
+  local daily_activity = {}
+  local da = data_t.dailyActivity or {}
+  if type(da) == "table" and not is_obj(da) then
+    for _, day in ipairs(da) do if type(day) == "table" and not is_null(day) then daily_activity[#daily_activity + 1] = day end end
+  end
+  local active_set = {}
+  for _, day in ipairs(daily_activity) do
+    if claude_number(day.messageCount) > 0 and day.date and not is_null(day.date) then
+      active_set[tostring(day.date)] = true
+    end
+  end
+  local active_dates = {}
+  for d in pairs(active_set) do active_dates[#active_dates + 1] = d end
+  table.sort(active_dates)
+  local tp, ts = M.today_prompts_from_history(claude_dir)
+  local total_tt = 0
+  if type(today_tokens) == "table" then for _, v in pairs(today_tokens) do total_tt = total_tt + claude_number(v) end end
+  local recent = {}
+  for i = math.max(1, #daily_activity - 6), #daily_activity do recent[#recent + 1] = daily_activity[i] end
+  return obj({
+    todayPrompts = tp, todaySessions = ts, todayTotalTokens = total_tt,
+    todayTokensByModel = today_tokens, recentDays = recent,
+    modelUsage = data_t.modelUsage or obj({}),
+    totalPrompts = claude_number(data_t.totalMessages), totalSessions = claude_number(data_t.totalSessions),
+    activeDays = #active_dates, activeDates = active_dates })
+end
+-- ------------------------------------------------------------------ pi scan
+local function pi_roots()
+  return { join(join(home_dir(), ".pi"), "agent/sessions"), join(join(home_dir(), ".omp"), "agent/sessions") }
+end
+function M.scan_pi_usage(max_age)
+  local cache_file = join(cache_root(), "claude-pi-sessions.json")
+  local cached = read_fresh_json(cache_file, max_age, true)
+  if cached ~= nil and type(cached) == "table" then return cached.stats end
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local recent = {}
+  for _, day in ipairs(recent_dates) do recent[day] = obj({ date = day, messageCount = 0 }) end
+  local sessions, active_days, today_sessions = {}, {}, {}
+  local today_tokens, usage_by_model, seen = obj({}), obj({}), {}
+  local prompts, today_prompt_count, today_token_total = 0, 0, 0
+  for _, root in ipairs(pi_roots()) do
+    if isdir(root) then
+      for _, path in ipairs(find_files(root, "*.jsonl")) do
+        for line_number, line in ipairs(read_file_lines(path)) do
+          if line:find('"usage"', 1, true) and line:find('"assistant"', 1, true) then
+            local entry = json_decode(line)
+            if type(entry) == "table" and is_obj(entry) and entry.type == "message"
+              and type(entry.message) == "table" and not is_null(entry.message) and entry.message.role == "assistant"
+              and tostring(entry.message.provider or "") == "anthropic" then
+              local unique_key = string.format("%s:%s", path, tostring(entry.id or line_number))
+              if not seen[unique_key] then
+                seen[unique_key] = true
+                local usage = entry.message.usage or obj({})
+                local input_tokens = usage_token(usage, "input", "inputTokens")
+                local output_tokens = usage_token(usage, "output", "outputTokens")
+                local cache_read = usage_token(usage, "cacheRead", "cache_read_input_tokens")
+                local cache_write = usage_token(usage, "cacheWrite", "cache_creation_input_tokens")
+                local total = input_tokens + output_tokens + cache_read + cache_write
+                if total <= 0 then total = claude_number(usage.totalTokens); input_tokens = total end
+                if total > 0 then
+                  local model = tostring(entry.message.model or "claude")
+                  local day = local_date_from_timestamp(entry.timestamp or entry.message.timestamp)
+                  sessions[path] = true; active_days[day] = true; prompts = prompts + 1
+                  bucket_add(usage_by_model, model, input_tokens, output_tokens, cache_read, cache_write)
+                  if recent[day] then recent[day].messageCount = recent[day].messageCount + total end
+                  if day == today then
+                    today_prompt_count = today_prompt_count + 1
+                    today_sessions[path] = true
+                    today_token_total = today_token_total + total
+                    today_tokens[model] = (today_tokens[model] or 0) + total
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  local stats = nil
+  if prompts > 0 then
+    local function count(set) local n = 0; for _ in pairs(set) do n = n + 1 end; return n end
+    local active_sorted = {}; for d in pairs(active_days) do active_sorted[#active_sorted + 1] = d end
+    table.sort(active_sorted)
+    local recent_days = {}; for _, day in ipairs(recent_dates) do recent_days[#recent_days + 1] = recent[day] end
+    stats = obj({ todayPrompts = today_prompt_count, todaySessions = count(today_sessions),
+      todayTotalTokens = today_token_total, todayTokensByModel = today_tokens, recentDays = recent_days,
+      modelUsage = usage_by_model, totalPrompts = prompts, totalSessions = count(sessions),
+      activeDays = #active_sorted, activeDates = active_sorted })
+  end
+  write_json_file(cache_file, obj({ stats = stats }))
+  return stats
+end
+
+-- --------------------------------------------------------------- opencode
+function M.scan_opencode_usage(max_age)
+  local db = join(join(xdg_dir("XDG_DATA_HOME", ".local/share"), "opencode"), "opencode.db")
+  if not isfile(db) then return nil end
+  local cache_file = join(cache_root(), "claude-opencode-" .. sha1_hex(db):sub(1, 16) .. ".json")
+  local cached = read_fresh_json(cache_file, max_age, true)
+  if cached ~= nil and type(cached) == "table" then return cached.stats end
+  local rows = sqlite_json_query(db, "SELECT session_id, data FROM message")
+  if rows == nil then return nil end
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local recent = {}
+  for _, day in ipairs(recent_dates) do recent[day] = obj({ date = day, messageCount = 0 }) end
+  local sessions, active_days, today_sessions = {}, {}, {}
+  local today_tokens, usage_by_model = obj({}), obj({})
+  local prompts, today_prompt_count, today_token_total = 0, 0, 0
+  for _, row in ipairs(rows) do
+    local entry = type(row.data) == "string" and json_decode(row.data) or nil
+    if type(entry) == "table" and is_obj(entry) and entry.role == "assistant"
+      and tostring(entry.providerID or "") == "anthropic" then
+      local tokens = (type(entry.tokens) == "table" and not is_null(entry.tokens)) and entry.tokens or obj({})
+      local cache = (type(tokens.cache) == "table" and not is_null(tokens.cache)) and tokens.cache or obj({})
+      local input_tokens = claude_number(tokens.input)
+      local output_tokens = claude_number(tokens.output) + claude_number(tokens.reasoning)
+      local cache_read = claude_number(cache.read)
+      local cache_write = claude_number(cache.write)
+      local total = input_tokens + output_tokens + cache_read + cache_write
+      if total > 0 then
+        local created = 0
+        if type(entry.time) == "table" and not is_null(entry.time) then created = claude_number(entry.time.created) end
+        local day = created > 0 and local_day_from_ts(created / 1000) or today
+        local model = tostring(entry.modelID or "claude"):gsub("/+$", ""):match("[^/]*$") or "claude"
+        if model == "" then model = "claude" end
+        local session_key = "opencode:" .. tostring(row.session_id)
+        sessions[session_key] = true; active_days[day] = true; prompts = prompts + 1
+        bucket_add(usage_by_model, model, input_tokens, output_tokens, cache_read, cache_write)
+        if recent[day] then recent[day].messageCount = recent[day].messageCount + total end
+        if day == today then
+          today_prompt_count = today_prompt_count + 1
+          today_sessions[session_key] = true
+          today_token_total = today_token_total + total
+          today_tokens[model] = (today_tokens[model] or 0) + total
+        end
+      end
+    end
+  end
+  local stats = nil
+  if prompts > 0 then
+    local function count(set) local n = 0; for _ in pairs(set) do n = n + 1 end; return n end
+    local active_sorted = {}; for d in pairs(active_days) do active_sorted[#active_sorted + 1] = d end
+    table.sort(active_sorted)
+    local recent_days = {}; for _, day in ipairs(recent_dates) do recent_days[#recent_days + 1] = recent[day] end
+    stats = obj({ todayPrompts = today_prompt_count, todaySessions = count(today_sessions),
+      todayTotalTokens = today_token_total, todayTokensByModel = today_tokens, recentDays = recent_days,
+      modelUsage = usage_by_model, totalPrompts = prompts, totalSessions = count(sessions),
+      activeDays = #active_sorted, activeDates = active_sorted })
+  end
+  write_json_file(cache_file, obj({ stats = stats }))
+  return stats
+end
+
+function M.merge_stats(base, extra)
+  local merged = obj({})
+  for k, v in pairs(base) do merged[k] = v end
+  for _, key in ipairs({ "todayPrompts", "todaySessions", "todayTotalTokens", "totalPrompts", "totalSessions" }) do
+    merged[key] = claude_number(base[key]) + claude_number(extra[key])
+  end
+  local combined = obj({})
+  if type(base.todayTokensByModel) == "table" then for k, v in pairs(base.todayTokensByModel) do combined[k] = v end end
+  if type(extra.todayTokensByModel) == "table" then
+    for model, count_ in pairs(extra.todayTokensByModel) do combined[model] = claude_number(combined[model]) + claude_number(count_) end
+  end
+  merged.todayTokensByModel = combined
+  local usage = obj({})
+  if type(base.modelUsage) == "table" then
+    for model, bucket in pairs(base.modelUsage) do
+      local copy = empty_bucket()
+      if type(bucket) == "table" then for field, count_ in pairs(bucket) do copy[field] = count_ end end
+      usage[model] = copy
+    end
+  end
+  if type(extra.modelUsage) == "table" then
+    for model, bucket in pairs(extra.modelUsage) do
+      local target = usage[model] or empty_bucket(); usage[model] = target
+      if type(bucket) == "table" then
+        for field, count_ in pairs(bucket) do target[field] = claude_number(target[field]) + claude_number(count_) end
+      end
+    end
+  end
+  merged.modelUsage = usage
+  local by_date = {}
+  for _, source in ipairs({ base.recentDays or {}, extra.recentDays or {} }) do
+    if type(source) == "table" then
+      for _, day in ipairs(source) do
+        local date = tostring((type(day) == "table" and day.date) or "")
+        if date ~= "" then by_date[date] = (by_date[date] or 0) + claude_number(day.messageCount) end
+      end
+    end
+  end
+  local dates = {}
+  for date in pairs(by_date) do dates[#dates + 1] = date end
+  table.sort(dates)
+  local recent_days = {}
+  for _, date in ipairs(dates) do recent_days[#recent_days + 1] = obj({ date = date, messageCount = by_date[date] }) end
+  merged.recentDays = recent_days
+  local date_set = {}
+  for _, source in ipairs({ base.activeDates or {}, extra.activeDates or {} }) do
+    if type(source) == "table" then for _, d in ipairs(source) do date_set[tostring(d)] = true end end
+  end
+  local active_sorted = {}; for d in pairs(date_set) do active_sorted[#active_sorted + 1] = d end
+  table.sort(active_sorted)
+  merged.activeDates = active_sorted
+  merged.activeDays = math.max(#active_sorted, claude_number(base.activeDays), claude_number(extra.activeDays))
+  return merged
+end
+-- ------------------------------------------------------------------- limits
+local function plan_label(tier, subscription)
+  if tier and tier ~= "" then
+    local m = tier:lower():match("max_(%d+x)")
+    if m then
+      local orig = tier:match("[Mm][Aa][Xx]_([0-9][Xx])") or m
+      return "Max " .. orig
+    end
+  end
+  if subscription and subscription ~= "" then
+    return subscription:sub(1, 1):upper() .. subscription:sub(2)
+  end
+  return ""
+end
+M._plan_label = plan_label
+
+function M.oauth_login(claude_dir)
+  local f = io.open(join(claude_dir, ".credentials.json"), "rb")
+  if not f then return "", 0, "" end
+  local data = f:read("*a") or ""; f:close()
+  local decoded = json_decode(data)
+  if type(decoded) ~= "table" or is_null(decoded) then return "", 0, "" end
+  local login = decoded.claudeAiOauth
+  if type(login) ~= "table" or is_null(login) then return "", 0, "" end
+  local plan = plan_label(tostring(login.rateLimitTier or ""), tostring(login.subscriptionType or ""))
+  return tostring(login.accessToken or ""), claude_number(login.expiresAt), plan
+end
+
+local NAN = 0 / 0
+local function parse_utilization(value)
+  if value == nil then return NAN end
+  local s = trim(tostring(value):gsub("%%", ""))
+  return tonumber(s) or NAN
+end
+local function normalize_utilization(value, percent_scale)
+  local n = parse_utilization(value)
+  if not (n >= 0) then return -1.0 end
+  if percent_scale or n > 1 then return math.min(1.0, n / 100.0) end
+  return math.min(1.0, n)
+end
+M._normalize_utilization = normalize_utilization
+
+local function normalize_reset_at(value)
+  if value == nil or is_null(value) then return "" end
+  local raw = trim(tostring(value))
+  if raw == "" then return "" end
+  if raw:match("^%d+$") then
+    local ts = tonumber(raw)
+    if ts < 1e12 then ts = ts * 1000 end
+    return iso_utc_from_ts(ts / 1000)
+  end
+  local ts = parse_iso_ts(raw)
+  if ts ~= nil then
+    -- Python keeps the parsed offset form; emitting UTC is JSON-equivalent.
+    if raw:match("[Zz]$") or raw:match("[+%-]%d%d:?%d%d$") then return iso_utc_from_ts(ts) end
+    return raw
+  end
+  return raw
+end
+M._normalize_reset_at = normalize_reset_at
+
+local function scoped_window(kind)
+  local text = tostring(kind or ""):lower()
+  if text:find("month", 1, true) then return "Monthly" end
+  if text:find("week", 1, true) or text:find("day", 1, true) then return "Weekly" end
+  if text:find("hour", 1, true) or text:find("session", 1, true) then return "Session" end
+  return ""
+end
+
+local function scoped_limits(payload, percent_scale)
+  local entries = payload.limits
+  if type(entries) ~= "table" or is_obj(entries) then return {} end
+  local out, seen = {}, {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and is_obj(entry) then
+      local scope = entry.scope
+      local model = type(scope) == "table" and not is_null(scope) and scope.model or nil
+      if type(model) == "table" and not is_null(model) then
+        local name = trim(tostring(model.display_name or model.id or ""))
+        local kind = trim(tostring(entry.kind or ""))
+        local key = name .. "\0" .. kind
+        if name ~= "" and not seen[key] then
+          local percent = normalize_utilization(entry.percent, percent_scale)
+          if percent >= 0 then
+            seen[key] = true
+            local window = scoped_window(kind)
+            local title = window ~= "" and (name .. " " .. window) or name
+            out[#out + 1] = obj({ label = title, title = title, percent = percent,
+              resetsAt = normalize_reset_at(entry.resets_at) })
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+M._scoped_limits = scoped_limits
+
+function M.probe_limits(access_token)
+  local r = http_request(USAGE_ENDPOINT, { timeout = 10, headers = {
+    Authorization = "Bearer " .. access_token,
+    ["anthropic-beta"] = "oauth-2025-04-20",
+    Accept = "application/json" } })
+  if r.transport then
+    return obj({ ok = false, transport = true,
+      helpText = "Couldn't reach Anthropic's usage endpoint. Retrying shortly. Local Claude Code stats are still shown." })
+  end
+  if r.status ~= 200 then
+    local retry_after = ""
+    if r.headers then retry_after = r.headers:match("[Rr]etry%-[Aa]fter:%s*(%S+)") or "" end
+    local help_text
+    if r.status == 429 then
+      help_text = "Anthropic's usage endpoint is rate limiting checks right now"
+        .. (retry_after ~= "" and (" (retry after " .. retry_after .. "s)") or "")
+        .. ". Local Claude Code stats are still shown."
+    else
+      help_text = string.format("Anthropic's usage endpoint returned status %d. Local Claude Code stats are still shown.", r.status)
+    end
+    return obj({ ok = false, helpText = help_text })
+  end
+  local payload = json_decode(r.body or "")
+  if type(payload) ~= "table" or is_null(payload) then payload = obj({}) end
+  local function bucket(key)
+    local b = payload[key]
+    if type(b) == "table" and is_obj(b) then return b end
+    return nil
+  end
+  local weekly = bucket("seven_day_oauth_apps") or bucket("seven_day")
+  local session = bucket("five_hour")
+  local raw = { session and session.utilization or nil, weekly and weekly.utilization or nil }
+  local entries = payload.limits
+  local percent_scale = false
+  local function check(v) if parse_utilization(v) >= 1 then percent_scale = true end end
+  check(raw[1]); check(raw[2])
+  if type(entries) == "table" and not is_obj(entries) then
+    for _, entry in ipairs(entries) do if type(entry) == "table" then check(entry.percent) end end
+  end
+  local limits = {}
+  if session then
+    local percent = normalize_utilization(session.utilization, percent_scale)
+    if percent >= 0 then
+      limits[#limits + 1] = obj({ label = "Session (5-hour)", percent = percent, resetsAt = normalize_reset_at(session.resets_at) })
+    end
+  end
+  if weekly then
+    local percent = normalize_utilization(weekly.utilization, percent_scale)
+    if percent >= 0 then
+      limits[#limits + 1] = obj({ label = "Weekly (7-day)", percent = percent, resetsAt = normalize_reset_at(weekly.resets_at) })
+    end
+  end
+  for _, l in ipairs(scoped_limits(payload, percent_scale)) do limits[#limits + 1] = l end
+  if #limits == 0 then
+    return obj({ ok = false, helpText = "Anthropic's usage endpoint returned no limits. Local Claude Code stats are still shown." })
+  end
+  return obj({ ok = true, limits = limits })
+end
+
+local function limit_window_open(entry, now_ts)
+  local raw = tostring(entry.resetsAt or "")
+  if raw == "" then return true end
+  local ts = parse_iso_ts(raw)
+  if ts == nil then return true end
+  return ts > now_ts
+end
+local function usable_cached_limits(cached)
+  local entries = cached and cached.limits
+  if type(entries) ~= "table" or is_obj(entries) then return {} end
+  local now = os.time()
+  local out = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and is_obj(entry) and limit_window_open(entry, now) then
+      out[#out + 1] = entry
+    end
+  end
+  return out
+end
+M._usable_cached_limits = usable_cached_limits
+
+function M.collect_limits(access_token, expires_at_ms, force)
+  local result = obj({ limits = {}, usageStatusText = "", authHelpText = AUTH_HELP })
+  local probe_cache = join(cache_root(), "claude-limits.json")
+  local cached = read_fresh_json(probe_cache, math.huge, true) or obj({})
+  if type(cached) ~= "table" or is_null(cached) then cached = obj({}) end
+  local fallback = usable_cached_limits(cached)
+  if access_token == "" then
+    result.limits = fallback; result.usageStatusText = "Waiting for auth"; return result
+  end
+  if expires_at_ms > 0 and expires_at_ms <= os.time() * 1000 then
+    result.limits = fallback
+    result.usageStatusText = "Sign-in expired"
+    result.authHelpText = "Claude Code's saved sign-in expired"
+      .. (#fallback > 0 and " — showing the last known limits." or ".")
+      .. " Start Claude Code, or run `claude auth login`, to refresh it."
+    return result
+  end
+  local fetched_at = claude_number(cached.fetchedAtMs) / 1000
+  if #fallback > 0 and not force and os.time() - fetched_at < PROBE_MIN_INTERVAL_SECONDS then
+    result.limits = fallback; return result
+  end
+  local probe = M.probe_limits(access_token)
+  if probe.ok then
+    result.limits = probe.limits
+    write_json_file(probe_cache, obj({ fetchedAtMs = math.floor(os.time() * 1000), limits = probe.limits }))
+    return result
+  end
+  if probe.transport then result.retryAdvised = true end
+  if #fallback > 0 then
+    result.limits = fallback
+  else
+    result.usageStatusText = "Claude limits unavailable"
+    result.authHelpText = tostring(probe.helpText or "")
+  end
+  return result
+end
+
+function M.main(argv)
+  local force, limits_only, cache_seconds = false, false, 20
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "--force" then force = true
+    elseif a == "--limits-only" then limits_only = true
+    elseif a == "--cache-seconds" then
+      i = i + 1; cache_seconds = tonumber(argv[i]) or 20
+    elseif a == "-h" or a == "--help" then
+      print("usage: tam-agent-usage-claude [-h] [--force] [--limits-only] [--cache-seconds CACHE_SECONDS]"); return 0
+    else
+      io.stderr:write("usage: tam-agent-usage-claude [-h] [--force] [--limits-only] [--cache-seconds CACHE_SECONDS]\n")
+      io.stderr:write("tam-agent-usage-claude: error: unrecognized arguments: " .. tostring(a) .. "\n")
+      os.exit(2)
+    end
+    i = i + 1
+  end
+  local claude_dir = config_dir()
+  local scan_age = force and 0 or (limits_only and 900 or cache_seconds)
+  local stats = M.cached_scan(join(claude_dir, "projects"), scan_age)
+  if claude_number(stats.totalPrompts) <= 0 then
+    local fallback = M.stats_cache_fallback(claude_dir)
+    if fallback ~= nil then stats = fallback
+    else
+      local tp, ts = M.today_prompts_from_history(claude_dir)
+      if tp ~= 0 or ts ~= 0 then stats.todayPrompts = tp; stats.todaySessions = ts end
+    end
+  end
+  local pi_usage = M.scan_pi_usage(scan_age)
+  if pi_usage ~= nil then stats = M.merge_stats(stats, pi_usage) end
+  local opencode = M.scan_opencode_usage(scan_age)
+  if opencode ~= nil then stats = M.merge_stats(stats, opencode) end
+  local access_token, expires_at_ms, plan = M.oauth_login(claude_dir)
+  local limits = M.collect_limits(access_token, expires_at_ms, force)
+  local record = obj({
+    schemaVersion = 1, id = M.AGENT_ID, name = M.AGENT_NAME, updatedAt = iso_now_utc(),
+    ready = claude_number(stats.totalPrompts) > 0 or #limits.limits > 0,
+    hasLocalStats = true, tierLabel = plan, usageStatusText = limits.usageStatusText,
+    authHelpText = limits.authHelpText, limits = limits.limits })
+  if limits.retryAdvised then record.retryAdvised = true end
+  for k, v in pairs(stats) do record[k] = v end
+  print(json_encode(record))
+  return 0
+end
+
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "tam-agent-usage-claude"
+end
+if is_main() then os.exit(M.main(arg) or 0) end
+return M
 
 
-if __name__ == "__main__":
-  raise SystemExit(main())
+
+

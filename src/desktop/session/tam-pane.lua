@@ -328,7 +328,7 @@ tp.mouse_bind("Meta+mouse_down", tp.dsp.tag("back"), { desc = "Previous tag" })
 tp.on("startup", function()
   -- Export WAYLAND_DISPLAY and TAM_PANE_SOCKET to systemd/D-Bus before session services start.
   tp.capture{"/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux"}
-  tp.spawn("/usr/bin/python3 -I /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.py ready")
+  tp.spawn("/usr/bin/luajit /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   tp.spawn("tam-powerprofiles-set autodetect")
 end)
 

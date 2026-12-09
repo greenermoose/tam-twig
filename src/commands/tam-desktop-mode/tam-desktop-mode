@@ -4,4 +4,4 @@ set -euo pipefail
 prefix="$(dirname "$(dirname "$(readlink -f "$0")")")"
 export TAMLINUX_COMPOSITOR_COMMANDS="$prefix/share/tamlinux/workspaces"
 export TAMLINUX_COMPOSITOR_LIVE_ACTIONS=1
-exec python3 -I "$prefix/share/tamlinux/workspaces/tam-desktop-mode" "$@"
+exec /usr/bin/luajit -E "$prefix/share/tamlinux/workspaces/tam-desktop-mode" "$@"

@@ -24,8 +24,22 @@ local function stage_pane_session()
   local theme_init = bin .. "/tam-theme-init"
   H.write(theme_init, "#!/bin/sh\nexit 0\n")
   H.chmod("755", theme_init)
-  H.write(session .. "/session-owner.py",
-    'import json, os\nprint(json.dumps(dict(os.environ)))\n')
+  H.write(session .. "/session-owner.lua", [==[
+local ffi = require("ffi")
+ffi.cdef[[
+extern char **environ;
+]]
+local parts = {}
+local ep = ffi.C.environ
+local i = 0
+while ep[i] ~= nil do
+  local entry = ffi.string(ep[i])
+  local k, v = entry:match("^([^=]*)=(.*)$")
+  if k then parts[#parts + 1] = string.format("%q:%q", k, v) end
+  i = i + 1
+end
+print("{" .. table.concat(parts, ",") .. "}")
+]==])
   local start = bin .. "/tam-pane-session"
   H.write(start, H.read(SESSION .. "/tam-pane-session"))
   H.chmod("755", start)
@@ -136,10 +150,10 @@ if hooks.startup then hooks.startup() end
   H.eq(r.code, 0, r.err)
   H.contains(r.out, "CONFIG\t/usr/bin/tamlinux/tam-launch-terminal --tam-last\tAdwaita")
   H.contains(r.out, "BIND\tMeta+Return=spawn:/usr/bin/tamlinux/tam-launch-terminal --tam-last")
-  H.contains(r.out, "SPAWN\t/usr/bin/python3 -I /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.py ready")
+  H.contains(r.out, "SPAWN\t/usr/bin/luajit /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   H.contains(r.out, "CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux")
   local ci = r.out:find("CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux", 1, true)
-  local si = r.out:find("SPAWN\t/usr/bin/python3 -I /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.py ready", 1, true)
+  local si = r.out:find("SPAWN\t/usr/bin/luajit /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready", 1, true)
   H.not_nil(ci)
   H.not_nil(si)
   H.less(ci, si)

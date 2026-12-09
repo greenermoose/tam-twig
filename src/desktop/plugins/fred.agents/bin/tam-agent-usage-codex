@@ -1,688 +1,1188 @@
-#!/usr/bin/python3
-# omarchy:summary=Print the Codex usage record as JSON
-# omarchy:args=[--force] [--limits-only]
-# omarchy:hidden=true
-"""Collect Codex usage into one display-ready JSON record.
+#!/usr/bin/luajit
+-- omarchy:summary=Print the Codex usage record as JSON
+-- omarchy:args=[--force] [--limits-only]
+-- omarchy:hidden=true
+-- tam-agent-usage-codex -- Collect Codex usage into one display-ready JSON record.
+local M = {}
+local ffi = require("ffi")
+local bit = require("bit")
+pcall(ffi.cdef, [[
+int open(const char*, int, ...);
+int close(int);
+long write(int, const void*, unsigned long);
+long read(int, void*, unsigned long);
+int fsync(int);
+int flock(int, int);
+int fchmod(int, unsigned int);
+int mkdir(const char*, unsigned int);
+int getuid(void);
+int rename(const char*, const char*);
+int unlink(const char*);
+struct stat { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+  unsigned long st_atime; unsigned long st_atimensec; unsigned long st_mtime;
+  unsigned long st_mtimensec; unsigned long st_ctime; unsigned long st_ctimenssec;
+  long __glibc_reserved[3]; };
+int fstat(int, struct stat*);
+int lstat(const char*, struct stat*);
+struct timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct timespec*);
+unsigned int sleep(unsigned int);
+]])
+local C = ffi.C
+local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+local O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = 64, 128, 65536, 131072, 524288
+local LOCK_EX, LOCK_NB = 2, 4
+local S_IFMT, S_IFREG, S_IFDIR, S_IFLNK = 61440, 32768, 16384, 40960
 
-Local stats come from native Codex CLI session files, pi/omp sessions that
-ran through openai-codex, and opencode sessions that ran on an OpenAI
-provider; rate limits and the plan come from the Codex app-server RPC. The agents
-panel only ever reads the JSON this prints.
-"""
+local function getuid() return tonumber(C.getuid()) end
+local function monotonic()
+  local ts = ffi.new("struct timespec")
+  C.clock_gettime(1, ts)
+  return tonumber(ts.tv_sec) + tonumber(ts.tv_nsec) / 1e9
+end
+local function sleep(s) os.execute("sleep " .. tostring(s)) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function isabs(p) return type(p) == "string" and p:sub(1, 1) == "/" end
+local function join(base, name)
+  if base:sub(-1) == "/" then return base .. name end
+  return base .. "/" .. name
+end
+local function dirname(p) return (p:match("^(.*)/[^/]*$")) or "/" end
+local function basename(p) return p:match("[^/]+$") or p end
+local function realpath(p)
+  local f = io.popen("readlink -f " .. q(p) .. " 2>/dev/null")
+  local out = f:read("*l"); if f then f:close() end
+  return (out ~= nil and out ~= "") and out or p
+end
+local function stat_path(p, follow)
+  local st = ffi.new("struct stat")
+  local rc
+  if follow then
+    local f = io.popen("stat -c '%a|%u|%s|%F' -- " .. q(p) .. " 2>/dev/null")
+    local line = f:read("*l"); f:close()
+    if not line then return nil end
+    local mode, uid, size, ftype = line:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    if not mode then return nil end
+    return { mode = tonumber(mode, 8), uid = tonumber(uid), size = tonumber(size),
+      isreg = ftype == "regular file", isdir = ftype == "directory", islink = ftype == "symbolic link" }
+  end
+  rc = C.lstat(p, st)
+  if rc ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function islink(p) local s = stat_path(p); return s ~= nil and s.islink end
+local function isfile(p) local s = stat_path(p, true); return s ~= nil and s.isreg end
+local function isdir(p) local s = stat_path(p, true); return s ~= nil and s.isdir end
+local function file_exists(p) local s = stat_path(p); return s ~= nil end
+local function mkdir_mode(p, mode)
+  if C.mkdir(p, mode) == 0 then return true end
+  return false -- EEXIST or error; caller re-stats
+end
+local function mkdir_p(p)
+  local f = io.popen("mkdir -p -- " .. q(p) .. " 2>/dev/null")
+  local st = f:read("*a"); f:close()
+  return isdir(p)
+end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function random_bytes(n)
+  local f = io.open("/dev/urandom", "rb")
+  if not f then return string.rep("\0", n) end
+  local s = f:read(n) or ""; f:close()
+  while #s < n do s = s .. string.rep("\0", n - #s) end
+  return s
+end
+local function hex_of(bytes) return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function random_hex(nbytes) return hex_of(random_bytes(nbytes)) end
+local function sha256_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha256sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+local function sha1_hex(s)
+  local f = io.popen("printf %s " .. q(s) .. " | sha1sum 2>/dev/null")
+  local out = f:read("*a"); f:close()
+  return (out or ""):match("^(%x+)")
+end
+M._sha1_hex = sha1_hex
 
-import argparse
-import fcntl
-import hashlib
-import json
-import os
-import select
-import shutil
-import sqlite3
-import subprocess
-import sys
-import tempfile
-import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+-- ------------------------------------------------------------------ JSON
+local OBJMT = { __is_json_obj = true }
+local JSON_NULL = setmetatable({}, { __tostring = function() return "null" end })
+local function obj(t) return setmetatable(t or {}, OBJMT) end
+local function is_obj(t) return type(t) == "table" and getmetatable(t) == OBJMT end
+local function is_null(t) return t == JSON_NULL end
+M.JSON_NULL = JSON_NULL
+M.obj = obj
+M.is_obj = is_obj
 
-AGENT_ID = "codex"
-AGENT_NAME = "Codex"
-AUTH_HELP = "Run `codex login` to authenticate."
+local function json_decode(s)
+  if type(s) ~= "string" then return nil, "not a string" end
+  local pos, len = 1, #s
+  local parse_value
+  local function err(m) return nil, m .. " at " .. pos end
+  local function ws()
+    while pos <= len do local c = s:sub(pos, pos); if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1 else break end end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= len do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == '"' then out[#out + 1] = '"'; pos = pos + 2
+        elseif e == "\\" then out[#out + 1] = "\\"; pos = pos + 2
+        elseif e == "/" then out[#out + 1] = "/"; pos = pos + 2
+        elseif e == "b" then out[#out + 1] = "\b"; pos = pos + 2
+        elseif e == "f" then out[#out + 1] = "\f"; pos = pos + 2
+        elseif e == "n" then out[#out + 1] = "\n"; pos = pos + 2
+        elseif e == "r" then out[#out + 1] = "\r"; pos = pos + 2
+        elseif e == "t" then out[#out + 1] = "\t"; pos = pos + 2
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local cp = tonumber(hex, 16)
+          if not cp then return nil, "bad \\u escape" end
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(pos, pos + 1) == "\\u" then
+            local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
+            if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00); pos = pos + 6
+            end
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(192 + math.floor(cp / 64), 128 + cp % 64)
+          elseif cp < 0x10000 then out[#out + 1] = string.char(224 + math.floor(cp / 4096), 128 + math.floor(cp / 64) % 64, 128 + cp % 64)
+          else out[#out + 1] = string.char(240 + math.floor(cp / 262144), 128 + math.floor(cp / 4096) % 64, 128 + math.floor(cp / 64) % 64, 128 + cp % 64) end
+        else return nil, "bad escape" end
+      else out[#out + 1] = c; pos = pos + 1 end
+    end
+    return nil, "unterminated string"
+  end
+  parse_value = function()
+    ws()
+    if pos > len then return nil, "unexpected end" end
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1; local t = obj({}); ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k, e = parse_string(); if k == nil then return nil, e end
+        ws(); if s:sub(pos, pos) ~= ":" then return nil, "expected :" end; pos = pos + 1
+        local v, e2 = parse_value(); if e2 then return nil, e2 end
+        t[k] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "}" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or }" end
+      end
+    elseif c == "[" then
+      pos = pos + 1; local t = {}; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        local v, e = parse_value(); if e then return nil, e end
+        t[#t + 1] = v; ws()
+        local cc = s:sub(pos, pos)
+        if cc == "]" then pos = pos + 1; return t
+        elseif cc == "," then pos = pos + 1 else return nil, "expected , or ]" end
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
+      if not num then return nil, "invalid value" end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v, e = parse_value()
+  if e then return nil, e end
+  ws()
+  if pos <= len then return nil, "trailing data" end
+  return v
+end
+M.json_decode = json_decode
 
-# A scan this recent is only reused to dedup concurrent collector runs (the
-# update command backgrounds one per agent while the panel refreshes on its
-# own); every periodic widget refresh lands a real rescan, however low
-# refreshIntervalSec is set. --limits-only promises only fresh limits, so it
-# may reuse a scan for up to 15 minutes.
-SCAN_REUSE_SECONDS = 20
-LIMITS_ONLY_REUSE_SECONDS = 900
+local function json_escape(s)
+  return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
+    if c == '"' then return '\\"'
+    elseif c == "\\" then return "\\\\"
+    elseif c == "\n" then return "\\n"
+    elseif c == "\t" then return "\\t"
+    elseif c == "\r" then return "\\r"
+    elseif c == "\b" then return "\\b"
+    elseif c == "\f" then return "\\f"
+    else return string.format("\\u%04x", c:byte()) end
+  end))
+end
+local function is_array(t)
+  if is_null(t) or is_obj(t) then return false end
+  local n = #t
+  if n == 0 then
+    for k in pairs(t) do if k ~= nil then return false end end
+    return true
+  end
+  for k in pairs(t) do if type(k) ~= "number" or k < 1 or k > n or math.floor(k) ~= k then return false end end
+  return true
+end
+local encode_value
+encode_value = function(v)
+  if is_null(v) then return "null" end
+  local t = type(v)
+  if t == "string" then return '"' .. json_escape(v) .. '"' end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then error("non-finite JSON number") end
+    if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", math.floor(v)) end
+    return tostring(v)
+  end
+  if t == "table" then
+    if is_array(v) then
+      local parts = {}
+      for i = 1, #v do parts[#parts + 1] = encode_value(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. encode_value(v[k]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot JSON-encode " .. t)
+end
+local function json_encode(v) return encode_value(v) end
+M.json_encode = json_encode
+-- ------------------------------------------------------------- processes
+local function decode_status(st)
+  if st == nil then return 127 end
+  if type(st) == "boolean" then return st and 0 or 1 end
+  if type(st) ~= "number" then return 127 end
+  if st == 0 then return 0 end
+  if st >= 256 then return math.floor(st / 256) end
+  return st
+end
+local function tmp_path(prefix)
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local f = io.popen("mktemp " .. q(join(base, prefix .. ".XXXXXX")) .. " 2>/dev/null")
+  local p = f:read("*l"); f:close()
+  return p
+end
+-- run_cmd(argv, {timeout=, env={k=v} (replace-all if env_replace), input=})
+-- returns code, out, err
+local function run_cmd(argv, opts)
+  opts = opts or {}
+  local outf, errf = tmp_path("ms-out"), tmp_path("ms-err")
+  local inf = nil
+  if opts.input ~= nil then
+    inf = tmp_path("ms-in")
+    local f = assert(io.open(inf, "wb")); f:write(opts.input); f:close()
+  end
+  local qa = {}
+  for _, a in ipairs(argv) do qa[#qa + 1] = q(a) end
+  local parts = {}
+  if opts.timeout then parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout) end
+  if opts.env then
+    local e = { "env", "-i" }
+    for k, v in pairs(opts.env) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  elseif opts.env_override then
+    local e = { "env" }
+    for k, v in pairs(opts.env_override) do e[#e + 1] = q(k .. "=" .. v) end
+    parts[#parts + 1] = table.concat(e, " ")
+  end
+  parts[#parts + 1] = table.concat(qa, " ")
+  local scriptf = tmp_path("ms-script")
+  local sf = assert(io.open(scriptf, "w")); sf:write(table.concat(parts, " ") .. "\n"); sf:close()
+  local cmd = table.concat(parts, " ") -- replaced below
+  local full = (opts.timeout and ("timeout -s KILL " .. tonumber(opts.timeout) .. " ") or "")
+    .. "sh " .. q(scriptf)
+    .. " <" .. (inf and q(inf) or "/dev/null")
+    .. " >" .. q(outf) .. " 2>" .. q(errf)
+  local st = os.execute(full)
+  local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
+  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  os.remove(scriptf); os.remove(outf); os.remove(errf)
+  if inf then os.remove(inf) end
+  return res
+end
+M._run_cmd = run_cmd
 
+-- ------------------------------------------------------------- fd helpers
+local function fd_open(path, flags, mode)
+  local fd
+  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if fd == nil or fd < 0 then return nil end
+  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  if mode ~= nil then C.fchmod(fd, mode) end
+  return fd
+end
+local function fd_read_all(fd)
+  local chunks = {}
+  local buf = ffi.new("char[65536]")
+  while true do
+    local n = tonumber(C.read(fd, buf, 65536))
+    if n == nil or n <= 0 then break end
+    chunks[#chunks + 1] = ffi.string(buf, n)
+  end
+  return table.concat(chunks)
+end
+local function fd_write_all(fd, data)
+  local off = 1
+  while off <= #data do
+    local n = tonumber(C.write(fd, data:sub(off), #data - off + 1))
+    if n == nil or n <= 0 then return false end
+    off = off + n
+  end
+  return true
+end
+local function fd_fstat(fd)
+  local st = ffi.new("struct stat")
+  if C.fstat(fd, st) ~= 0 then return nil end
+  local m = tonumber(st.st_mode)
+  return { mode = bit.band(m, 4095), uid = tonumber(st.st_uid), size = tonumber(st.st_size),
+    isreg = bit.band(m, S_IFMT) == S_IFREG, isdir = bit.band(m, S_IFMT) == S_IFDIR,
+    islink = bit.band(m, S_IFMT) == S_IFLNK }
+end
+local function fsync_fd(fd) if fd ~= nil and fd >= 0 then C.fsync(fd) end end
+local function fsync_dir(path)
+  local fd = fd_open(path, O_RDONLY + O_DIRECTORY + O_NOFOLLOW + O_CLOEXEC)
+  if fd then C.fsync(fd); C.close(fd) end
+end
 
-def local_day(value):
-  if value is None:
-    return datetime.now().strftime("%Y-%m-%d")
-  if isinstance(value, (int, float)):
-    # pi message timestamps are milliseconds; Codex timestamps are usually seconds.
-    if value > 10_000_000_000:
-      value = value / 1000
-    return datetime.fromtimestamp(value).strftime("%Y-%m-%d")
-  text = str(value)
-  try:
-    if text.endswith("Z"):
-      dt = datetime.fromisoformat(text[:-1] + "+00:00")
-    else:
-      dt = datetime.fromisoformat(text)
-    if dt.tzinfo is not None:
-      dt = dt.astimezone()
-    return dt.strftime("%Y-%m-%d")
-  except Exception:
-    return datetime.now().strftime("%Y-%m-%d")
+-- ---------------------------------------------------------------- backend
+local MAX_COMMAND_OUTPUT = 1024 * 1024
+M.MAX_COMMAND_OUTPUT = MAX_COMMAND_OUTPUT
+local _backend = nil
+local function load_backend()
+  if _backend then return _backend end
+  local root = os.getenv("TAMLINUX_COMPOSITOR_COMMANDS") or ""
+  if not isabs(root) then error("compositor commands unavailable") end
+  local backend_path = join(root, "compositor_backend.lua")
+  local commands_path = join(root, "compositor_commands.lua")
+  for _, p in ipairs({ backend_path, commands_path }) do
+    if islink(p) or not isfile(p) then error("compositor commands unavailable") end
+  end
+  _backend = { path = backend_path }
+  function _backend.run(op, payload)
+    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    if payload ~= nil then
+      if type(payload) == "table" then
+        for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end
+      else argv[#argv + 1] = tostring(payload) end
+    end
+    return run_cmd(argv, { timeout = 10 })
+  end
+  return _backend
+end
+M._load_backend = load_backend
+M._reset_backend = function() _backend = nil end
 
+function M.read_monitors()
+  local result = load_backend().run("monitors-all", nil)
+  local text = result.out or ""
+  if result.code ~= 0 or #text > MAX_COMMAND_OUTPUT then error("monitor read failed") end
+  return trim(text)
+end
 
-def number(value):
-  try:
-    return int(value or 0)
-  except Exception:
-    return 0
+local function script_parents(path)
+  -- list ancestors from immediate parent upwards
+  local out = {}
+  local p = dirname(path)
+  while true do
+    out[#out + 1] = basename(p)
+    if p == "/" then break end
+    p = dirname(p)
+    if #out > 12 then break end
+  end
+  return out
+end
+local function script_dir_of(path) return dirname(path) end
 
+function M.tam_command(name)
+  local tam_bin = os.getenv("TAMLINUX_BIN") or ""
+  if tam_bin ~= "" then
+    if not isabs(tam_bin) then error("TAMLINUX_BIN must be an absolute path") end
+    return join(tam_bin, name)
+  end
+  local candidates = {}
+  local here = realpath(arg and arg[0] or "")
+  if here ~= "" then
+    local parents = script_parents(here) -- [fred.monitor, plugins, tamlinux, share, <prefix>, ...]
+    if #parents >= 5 and parents[1] == "fred.monitor" and parents[2] == "plugins"
+      and parents[3] == "tamlinux" and parents[4] == "share" then
+      local prefix = dirname(dirname(dirname(dirname(dirname(here)))))
+      candidates[#candidates + 1] = join(join(prefix, "bin"), name)
+    end
+  end
+  candidates[#candidates + 1] = "/usr/bin/tamlinux/" .. name
+  candidates[#candidates + 1] = "/usr/lib/tamlinux/current/bin/" .. name
+  candidates[#candidates + 1] = "/usr/bin/" .. name
+  local home = os.getenv("HOME") or ""
+  local local_bin = join(join(join(home, ".local"), "bin"), name)
+  candidates[#candidates + 1] = local_bin
+  for _, c in ipairs(candidates) do
+    if isfile(c) then
+      local f = io.popen("test -x " .. q(c) .. " && echo 1"); local x = f:read("*l"); f:close()
+      if x == "1" then return c end
+    end
+  end
+  return local_bin
+end
 
-def model_name(raw):
-  value = str(raw or "codex")
-  return value if value else "codex"
+function M.command_output(argv, timeout)
+  local r = run_cmd(argv, { timeout = timeout })
+  if r.code ~= 0 then error("command failed: " .. argv[1]) end
+  if #r.out > MAX_COMMAND_OUTPUT then error("command output too large") end
+  return trim(r.out)
+end
 
-
-def runtime_env():
-  home = str(Path.home())
-  path_parts = [
-    os.environ.get("PATH", ""),
-    f"{home}/.local/bin",
-    f"{home}/.npm-global/bin",
-    f"{home}/.local/share/mise/shims",
-  ]
-  env = os.environ.copy()
-  env["PATH"] = os.pathsep.join(part for part in path_parts if part)
-  return env
-
-
-ENV = runtime_env()
-
-
-def find_command(name):
-  return shutil.which(name, path=ENV.get("PATH"))
-
-
-now = datetime.now()
-today = now.strftime("%Y-%m-%d")
-recent_dates = [(now - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(6, -1, -1)]
-recent = {day: {"date": day, "messageCount": 0} for day in recent_dates}
-today_tokens_by_model = {}
-model_usage = {}
-today_sessions = set()
-active_days = set()
-
-today_prompts = 0
-today_total_tokens = 0
-total_prompts = 0
-total_sessions = set()
-seen_pi_messages = set()
-
-
-def add_usage(day, session_key, model, input_tokens, output_tokens, cache_read, cache_write):
-  global today_prompts, today_total_tokens, total_prompts
-  total = input_tokens + output_tokens + cache_read + cache_write
-  total_prompts += 1
-  total_sessions.add(session_key)
-  active_days.add(day)
-
-  bucket = model_usage.setdefault(model, {
-    "inputTokens": 0,
-    "outputTokens": 0,
-    "cacheReadInputTokens": 0,
-    "cacheCreationInputTokens": 0,
-  })
-  bucket["inputTokens"] += input_tokens
-  bucket["outputTokens"] += output_tokens
-  bucket["cacheReadInputTokens"] += cache_read
-  bucket["cacheCreationInputTokens"] += cache_write
-
-  if day in recent:
-    recent[day]["messageCount"] += total
-
-  if day == today:
-    today_prompts += 1
-    today_sessions.add(session_key)
-    today_total_tokens += total
-    today_tokens_by_model[model] = today_tokens_by_model.get(model, 0) + total
-
-
-def scan_pi_sessions():
-  roots = [
-    Path.home() / ".pi" / "agent" / "sessions",
-    Path.home() / ".omp" / "agent" / "sessions",
-  ]
-  rg = find_command("rg") or "rg"
-  for root in roots:
-    if not root.exists():
-      continue
-    try:
-      proc = subprocess.Popen(
-        [rg, "--json", "-e", r'"provider"\s*:\s*"openai-codex"', "-e", r'"api"\s*:\s*"openai-codex', str(root)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        errors="replace",
-        env=ENV,
-      )
-    except FileNotFoundError:
-      return
-
-    assert proc.stdout is not None
-    for raw in proc.stdout:
-      try:
-        event = json.loads(raw)
-        if event.get("type") != "match":
-          continue
-        line = event.get("data", {}).get("lines", {}).get("text", "")
-        path = event.get("data", {}).get("path", {}).get("text", "pi-session")
-        entry = json.loads(line)
-      except Exception:
-        continue
-
-      if entry.get("type") != "message":
-        continue
-      message_key = path + ":" + str(entry.get("id") or "")
-      if message_key in seen_pi_messages:
-        continue
-      seen_pi_messages.add(message_key)
-      message = entry.get("message") or {}
-      if message.get("role") != "assistant":
-        continue
-      provider = str(message.get("provider") or "")
-      api = str(message.get("api") or "")
-      if provider != "openai-codex" and not api.startswith("openai-codex"):
-        continue
-
-      usage = message.get("usage") or {}
-      if not usage:
-        continue
-      total = number(usage.get("totalTokens"))
-      input_tokens = number(usage.get("input"))
-      output_tokens = number(usage.get("output"))
-      cache_read = number(usage.get("cacheRead"))
-      cache_write = number(usage.get("cacheWrite"))
-      if total and not (input_tokens or output_tokens or cache_read or cache_write):
-        input_tokens = total
-      if not (input_tokens or output_tokens or cache_read or cache_write):
-        continue
-
-      day = local_day(entry.get("timestamp") or message.get("timestamp"))
-      session_key = path
-      add_usage(day, session_key, model_name(message.get("model")), input_tokens, output_tokens, cache_read, cache_write)
-
-    try:
-      proc.wait(timeout=1)
-    except Exception:
-      proc.kill()
-
-
-def scan_opencode_sessions():
-  # A subscription burned entirely through opencode leaves no native session
-  # files, but opencode records per-message provider, model, and token usage
-  # in its own database. Read-only: opencode may be writing right now.
-  # Returns whether the scan ran to completion: a scan cut short by a
-  # database error still contributes what it read, but must not be cached
-  # as if it were the whole story.
-  db = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "opencode" / "opencode.db"
-  if not db.is_file():
-    return True
-  try:
-    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-  except sqlite3.Error:
-    return False
-  try:
-    conn.execute("PRAGMA query_only = ON")
-    # OpenCode DBs grow huge (every historical message, JSON included), and
-    # Python-side json.loads of every row wasted ~600 MB of RSS on machines
-    # whose subscription never ran on OpenAI. The json_extract conditions are
-    # the authority for the rows that reach them: role == "assistant" and
-    # providerID == "openai", the same exact-match values the Python filter
-    # below checks. The guards in front are pure acceleration, not a perfect
-    # proxy for the Python filter:
-    #   - The LIKE gates skip rows whose JSON cannot contain the two
-    #     key/value pairs, avoiding the JSON parse of tens-of-MB blobs. They
-    #     can differ from json.loads on duplicate keys (Python keeps the
-    #     last, SQLite json_extract keeps the first) and ASCII-escaped
-    #     values (\"ass\\u0069stant\" decodes for Python but not for LIKE),
-    #     so a row the authority would accept can be gated out. Both cases
-    #     are vanishingly rare in real opencode data.
-    #   - json_valid guards the parse itself: json_extract() RAISES on
-    #     malformed JSON instead of returning NULL, and one such row would
-    #     otherwise abort the whole scan. SQLite does not promise that AND
-    #     terms evaluate left to right, so the guard is a CASE around each
-    #     json_extract rather than a separate AND term. Rows that are not
-    #     well-formed JSON are skipped here; the per-row try/except below
-    #     stays as the final safety net for rows that pass the SQL filter
-    #     but fail json.loads.
-    for session_id, raw in conn.execute(
-      "SELECT session_id, data FROM message"
-      " WHERE data LIKE '%\"role\"%:%\"assistant\"%'"
-      " AND data LIKE '%\"providerID\"%:%\"openai\"%'"
-      " AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END = 'assistant'"
-      " AND CASE WHEN json_valid(data) THEN json_extract(data, '$.providerID') END = 'openai'"
-    ):
-      # One malformed row must not abort the scan, so every shape assumption
-      # lives inside the try.
-      try:
-        entry = json.loads(raw)
-        # Exact match: opencode provider ids are free-form, and a custom
-        # "openai-local" gateway is not this subscription.
-        if not isinstance(entry, dict) or entry.get("role") != "assistant":
-          continue
-        if str(entry.get("providerID") or "") != "openai":
-          continue
-        tokens = entry.get("tokens") or {}
-        cache = tokens.get("cache") or {}
-        input_tokens = number(tokens.get("input"))
-        # opencode keeps thinking tokens out of output; both are generated.
-        output_tokens = number(tokens.get("output")) + number(tokens.get("reasoning"))
-        cache_read = number(cache.get("read"))
-        cache_write = number(cache.get("write"))
-        if not (input_tokens or output_tokens or cache_read or cache_write):
-          continue
-        day = local_day((entry.get("time") or {}).get("created"))
-        model = model_name(str(entry.get("modelID") or "").rstrip("/").split("/")[-1])
-      except Exception:
-        continue
-      add_usage(day, "opencode:" + str(session_id), model, input_tokens, output_tokens, cache_read, cache_write)
-  except sqlite3.Error:
-    # Transient lock, schema migration, corruption: the numbers stop here,
-    # incomplete.
-    return False
-  finally:
-    conn.close()
-  return True
-
-
-def scan_native_codex_sessions():
-  codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
-  roots = [codex_home / "sessions", codex_home / "archived_sessions"]
-  files = []
-  cutoff = time.time() - 30 * 24 * 60 * 60
-  for root in roots:
-    if not root.exists():
-      continue
-    for path in root.rglob("*.jsonl"):
-      try:
-        if path.stat().st_mtime >= cutoff:
-          files.append(path)
-      except OSError:
-        pass
-
-  for path in files:
-    current_model = "codex"
-    try:
-      with path.open(errors="replace") as handle:
-        for raw in handle:
-          try:
-            entry = json.loads(raw)
-          except Exception:
-            continue
-          if entry.get("type") == "turn_context":
-            payload = entry.get("payload") or {}
-            current_model = model_name(payload.get("model") or payload.get("model_slug") or current_model)
-            continue
-          payload = entry.get("payload") or entry
-          if entry.get("type") == "response_item" and isinstance(payload, dict):
-            payload = payload.get("payload") or payload
-          if not isinstance(payload, dict):
-            continue
-          if payload.get("type") != "token_count":
-            continue
-          info = payload.get("info") or {}
-          # total_token_usage is cumulative for the session. Adding every
-          # snapshot makes usage grow quadratically, so count the last turn.
-          usage = info.get("last_token_usage") or {}
-          cache_read = number(usage.get("cached_input_tokens"))
-          cache_write = number(usage.get("cache_write_input_tokens"))
-          # Cached tokens are included in input_tokens, and reasoning tokens
-          # are included in output_tokens. Keep the cache split without
-          # counting either category twice.
-          input_tokens = max(0, number(usage.get("input_tokens")) - cache_read - cache_write)
-          output_tokens = number(usage.get("output_tokens"))
-          if not (input_tokens or output_tokens or cache_read or cache_write):
-            continue
-          day = local_day(entry.get("timestamp") or path.stat().st_mtime)
-          add_usage(day, str(path), current_model, input_tokens, output_tokens, cache_read, cache_write)
-    except Exception:
-      continue
-
-
-def cache_root():
-  root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "tamlinux" / "agents"
-  root.mkdir(parents=True, exist_ok=True)
+-- ============================================================== agent common
+local function home_dir()
+  local h = os.getenv("HOME")
+  if h and h ~= "" then return h end
+  local f = io.popen("getent passwd " .. q(tostring(tonumber(io.popen("id -u"):read("*l")) or 0)) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if line then local home = line:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)"); if home and home ~= "" then return home end end
+  return "/"
+end
+M._home_dir = home_dir
+local function today_str() return os.date("%Y-%m-%d") end
+local function recent_date_strings()
+  local now = os.time()
+  local out = {}
+  for offset = 6, 0, -1 do out[#out + 1] = os.date("%Y-%m-%d", now - offset * 86400) end
+  return out
+end
+local function days_from_civil(y, m, d)
+  local yy = m <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+-- Parse ISO-8601 (Z or offset, optional fractional) to epoch seconds (UTC). nil on failure.
+local function parse_iso_ts(s)
+  if type(s) ~= "string" then return nil end
+  local body = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local offset = 0
+  local core = body
+  if body:sub(-1) == "Z" or body:sub(-1) == "z" then
+    core = body:sub(1, -2)
+  else
+    local i, j, sign, th, tm = body:find("([+%-])(%d%d):?(%d%d)$")
+    if i then
+      offset = (sign == "-" and -1 or 1) * (tonumber(th) * 3600 + tonumber(tm) * 60)
+      core = body:sub(1, i - 1)
+    end
+  end
+  local y, mo, d, hh, mi, ss, frac = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.%d+)$")
+  if not y then y, mo, d, hh, mi, ss = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)$") end
+  if not y then
+    local y2, mo2, d2 = core:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y2 then return nil end
+    return days_from_civil(tonumber(y2), tonumber(mo2), tonumber(d2)) * 86400 - offset
+  end
+  local ts = days_from_civil(tonumber(y), tonumber(mo), tonumber(d)) * 86400
+    + tonumber(hh) * 3600 + tonumber(mi) * 60 + tonumber(ss)
+  if frac then ts = ts + tonumber("0" .. frac) end
+  return ts - offset
+end
+M._parse_iso_ts = parse_iso_ts
+local function iso_utc_from_ts(ts)
+  return os.date("!%Y-%m-%dT%H:%M:%S+00:00", math.floor(ts))
+end
+M._iso_utc_from_ts = iso_utc_from_ts
+local function iso_now_utc() return iso_utc_from_ts(os.time()) end
+-- Local stamp like "%Y-%m-%d %H:%M %Z" for an ISO string; "" when unparsable.
+local function format_local_stamp(iso_str)
+  local ts = parse_iso_ts(iso_str or "")
+  if ts == nil then return "" end
+  return os.date("%Y-%m-%d %H:%M %Z", math.floor(ts))
+end
+local function local_day_from_ts(ts) return os.date("%Y-%m-%d", math.floor(ts)) end
+local function xdg_dir(envname, fallback_suffix)
+  local v = os.getenv(envname)
+  if v and v ~= "" then return v end
+  return join(home_dir(), fallback_suffix)
+end
+local function cache_root()
+  local root = join(join(xdg_dir("XDG_CACHE_HOME", ".cache"), "tamlinux"), "agents")
+  mkdir_p(root)
   return root
+end
+M._cache_root = cache_root
+local function runtime_path()
+  local parts = { os.getenv("PATH") or "", join(home_dir(), ".local/bin"),
+    join(home_dir(), ".npm-global/bin"), join(home_dir(), ".local/share/mise/shims") }
+  local out = {}
+  for _, p in ipairs(parts) do if p ~= "" then out[#out + 1] = p end end
+  return table.concat(out, ":")
+end
+M._runtime_path = runtime_path
+local function which_cmd(name, path)
+  local f = io.popen("PATH=" .. q(path or runtime_path()) .. " command -v " .. q(name) .. " 2>/dev/null")
+  local out = f:read("*l"); f:close()
+  if out and out ~= "" then return out end
+  return nil
+end
+M._which = which_cmd
+local function find_files(root, name_pat)
+  local out = {}
+  if not isdir(root) then return out end
+  local cmd = "find " .. q(root) .. " -name " .. q(name_pat) .. " -type f -print 2>/dev/null"
+  local f = io.popen(cmd)
+  for line in f:lines() do out[#out + 1] = line end
+  f:close()
+  table.sort(out)
+  return out
+end
+local function read_file_lines(path)
+  local lines = {}
+  local f = io.open(path, "rb")
+  if not f then return lines end
+  for line in f:lines() do lines[#lines + 1] = line end
+  f:close()
+  return lines
+end
+local function stat_mtime_size(path)
+  local f = io.popen("stat -c '%Y|%s' -- " .. q(path) .. " 2>/dev/null")
+  local line = f:read("*l"); f:close()
+  if not line then return nil, nil end
+  local mt, sz = line:match("^(%d+)|(%d+)$")
+  return tonumber(mt), tonumber(sz)
+end
+local function read_fresh_json(path, max_age, allow_future)
+  if max_age == nil or max_age <= 0 or not isfile(path) then return nil end
+  local mt = stat_mtime_size(path)
+  if mt == nil then return nil end
+  local age = os.time() - mt
+  if (allow_future or age >= 0) and age <= max_age then
+    local f = io.open(path, "rb"); if not f then return nil end
+    local data = f:read("*a") or ""; f:close()
+    local v = json_decode(data)
+    return v
+  end
+  return nil
+end
+M._read_fresh_json = read_fresh_json
+local function write_json_file(path, payload)
+  local dir = dirname(path)
+  mkdir_p(dir)
+  local tmp = join(dir, "." .. basename(path) .. "." .. random_hex(6) .. ".tmp")
+  local fd = fd_open(tmp, O_WRONLY + O_CREAT + O_EXCL + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then error("cannot write " .. path) end
+  fd_write_all(fd, json_encode(payload) .. "\n")
+  C.close(fd)
+  os.execute("chmod 0644 -- " .. q(tmp) .. " 2>/dev/null")
+  if C.rename(tmp, path) ~= 0 then C.unlink(tmp); error("cannot write " .. path) end
+end
+M._write_json_file = write_json_file
+local function acquire_file_lock(path)
+  mkdir_p(dirname(path))
+  local fd = fd_open(path, O_RDWR + O_CREAT + O_NOFOLLOW + O_CLOEXEC, 384)
+  if not fd then return nil end
+  if C.flock(fd, LOCK_EX) ~= 0 then C.close(fd); return nil end
+  return fd
+end
+local function release_file_lock(fd) if fd then C.close(fd) end end
+local function num_value(v)
+  if type(v) == "number" then return math.floor(v) end
+  if type(v) == "string" then local n = tonumber(v); return n and math.floor(n) or 0 end
+  if v == true then return 1 end
+  return 0
+end
+local function float_value(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+  return nil
+end
+local function empty_bucket()
+  return obj({ inputTokens = 0, outputTokens = 0, cacheReadInputTokens = 0, cacheCreationInputTokens = 0 })
+end
+local function bucket_add(bucket, model, inp, outp, cr, cw)
+  local b = bucket[model]
+  if not b then b = empty_bucket(); bucket[model] = b end
+  b.inputTokens = b.inputTokens + inp
+  b.outputTokens = b.outputTokens + outp
+  b.cacheReadInputTokens = b.cacheReadInputTokens + cr
+  b.cacheCreationInputTokens = b.cacheCreationInputTokens + cw
+  return b
+end
+local function set_new() local s = {}; return s, function(set, v) set[v] = true end end
+local function sqlite_json_query(db_path, sql)
+  local r = run_cmd({ "sqlite3", "-readonly", "-json", db_path, sql }, { timeout = 10 })
+  if r.code ~= 0 then return nil end
+  local body = trim(r.out)
+  if body == "" then return {} end
+  local v = json_decode(body)
+  if type(v) ~= "table" or is_obj(v) then return nil end
+  return v
+end
+M._sqlite_json_query = sqlite_json_query
+-- HTTP via curl. Returns {status=, body=, headers=} or {transport=true}.
+local function http_request(url, opts)
+  opts = opts or {}
+  local headerf = tmp_path("ms-hdr")
+  local argv = { "curl", "-sS", "-m", tostring(opts.timeout or 10), "-D", headerf,
+    "-w", "\n%{http_code}" }
+  if opts.method and opts.method ~= "GET" then argv[#argv + 1] = "-X"; argv[#argv + 1] = opts.method end
+  if opts.headers then
+    for k, v in pairs(opts.headers) do argv[#argv + 1] = "-H"; argv[#argv + 1] = k .. ": " .. v end
+  end
+  if opts.body ~= nil then argv[#argv + 1] = "--data-binary"; argv[#argv + 1] = "@-"; end
+  argv[#argv + 1] = url
+  local r = run_cmd(argv, { timeout = (opts.timeout or 10) + 5, input = opts.body })
+  local headers = ""
+  local hf = io.open(headerf, "rb"); if hf then headers = hf:read("*a") or ""; hf:close() end
+  os.remove(headerf)
+  if r.code ~= 0 then return { transport = true } end
+  local body, status = r.out:match("^(.*)\n(%d%d%d)%s*$")
+  if not status then return { transport = true } end
+  return { status = tonumber(status), body = body, headers = headers }
+end
+M._http_request = http_request
+-- ================================================================ codex agent
+M.AGENT_ID = "codex"
+M.AGENT_NAME = "Codex"
+local AUTH_HELP = "Run `codex login` to authenticate."
+M.AUTH_HELP = AUTH_HELP
+local SCAN_REUSE_SECONDS = 20
+local LIMITS_ONLY_REUSE_SECONDS = 900
+M.SCAN_REUSE_SECONDS, M.LIMITS_ONLY_REUSE_SECONDS = SCAN_REUSE_SECONDS, LIMITS_ONLY_REUSE_SECONDS
 
+local function codex_number(value)
+  local n = float_value(value)
+  if n == nil then return 0 end
+  return math.floor(n)
+end
+local function local_day(value)
+  if value == nil or is_null(value) then return today_str() end
+  if type(value) == "number" then
+    local ts = value
+    if ts > 10000000000 then ts = ts / 1000 end
+    return local_day_from_ts(ts)
+  end
+  local raw = tostring(value)
+  local ts = parse_iso_ts(raw)
+  if ts == nil then return today_str() end
+  if raw:match("[Zz]$") or raw:match("[+%-]%d%d:?%d%d$") then return local_day_from_ts(ts) end
+  local y, mo, d = raw:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+  if y then return string.format("%s-%s-%s", y, mo, d) end
+  return today_str()
+end
+M._local_day = local_day
+local function model_name(raw)
+  local v = tostring(raw or "codex")
+  if v == "" or is_null(raw) then return "codex" end
+  return v
+end
+local function find_command(name) return which_cmd(name, runtime_path()) end
+M._find_command = find_command
 
-def scan_cache_paths():
-  codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
-  db = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "opencode" / "opencode.db"
-  # The digest covers every data path the scan reads: the codex session
-  # roots, the opencode DB, and (via Path.home()) the pi/omp session roots.
-  digest = hashlib.sha1((str(Path.home()) + "\n" + str(codex_home) + "\n" + str(db)).encode("utf-8")).hexdigest()[:16]
-  root = cache_root()
-  return root / f"codex-scan-{digest}.json", root / f"codex-scan-{digest}.lock"
+-- Aggregates are rebuilt per scan (the Python module keeps them at import).
+local function new_aggregates()
+  local today = today_str()
+  local recent_dates = recent_date_strings()
+  local agg = {
+    today = today, recent_dates = recent_dates, recent = {},
+    today_tokens_by_model = obj({}), model_usage = obj({}),
+    today_sessions = {}, active_days = {},
+    today_prompts = 0, today_total_tokens = 0, total_prompts = 0,
+    total_sessions = {}, seen_pi_messages = {},
+  }
+  for _, day in ipairs(recent_dates) do agg.recent[day] = obj({ date = day, messageCount = 0 }) end
+  function agg.add_usage(day, session_key, model, input_tokens, output_tokens, cache_read, cache_write)
+    local total = input_tokens + output_tokens + cache_read + cache_write
+    agg.total_prompts = agg.total_prompts + 1
+    agg.total_sessions[session_key] = true
+    agg.active_days[day] = true
+    bucket_add(agg.model_usage, model, input_tokens, output_tokens, cache_read, cache_write)
+    if agg.recent[day] then agg.recent[day].messageCount = agg.recent[day].messageCount + total end
+    if day == agg.today then
+      agg.today_prompts = agg.today_prompts + 1
+      agg.today_sessions[session_key] = true
+      agg.today_total_tokens = agg.today_total_tokens + total
+      agg.today_tokens_by_model[model] = (agg.today_tokens_by_model[model] or 0) + total
+    end
+  end
+  function agg.stats()
+    local function count(set) local n = 0; for _ in pairs(set) do n = n + 1 end; return n end
+    local active_sorted = {}; for d in pairs(agg.active_days) do active_sorted[#active_sorted + 1] = d end
+    table.sort(active_sorted)
+    local recent_days = {}; for _, day in ipairs(agg.recent_dates) do recent_days[#recent_days + 1] = agg.recent[day] end
+    return obj({
+      todayPrompts = agg.today_prompts, todaySessions = count(agg.today_sessions),
+      todayTotalTokens = agg.today_total_tokens, todayTokensByModel = agg.today_tokens_by_model,
+      recentDays = recent_days, totalPrompts = agg.total_prompts,
+      totalSessions = count(agg.total_sessions), activeDays = #active_sorted,
+      activeDates = active_sorted, modelUsage = agg.model_usage })
+  end
+  return agg
+end
 
+local function scan_pi_sessions(agg)
+  local roots = { join(join(home_dir(), ".pi"), "agent/sessions"), join(join(home_dir(), ".omp"), "agent/sessions") }
+  local rg = find_command("rg") or "rg"
+  if not which_cmd("rg", runtime_path()) then return end
+  for _, root in ipairs(roots) do
+    if isdir(root) then
+      local r = run_cmd({ rg, "--json", "-e", '"provider"\\s*:\\s*"openai-codex"',
+        "-e", '"api"\\s*:\\s*"openai-codex', root }, { timeout = 60, env_override = { PATH = runtime_path() } })
+      for line in (r.out or ""):gmatch("(.-)\n") do
+        local event = json_decode(line)
+        if type(event) == "table" and is_obj(event) and event.type == "match" then
+          local data = event.data or {}
+          local text = type(data) == "table" and type(data.lines) == "table" and data.lines.text or ""
+          local path = type(data) == "table" and type(data.path) == "table" and data.path.text or "pi-session"
+          local entry = type(text) == "string" and json_decode(text) or nil
+          if type(entry) == "table" and is_obj(entry) and entry.type == "message" then
+            local message_key = tostring(path) .. ":" .. tostring(entry.id or "")
+            if not agg.seen_pi_messages[message_key] then
+              agg.seen_pi_messages[message_key] = true
+              local message = (type(entry.message) == "table" and not is_null(entry.message)) and entry.message or obj({})
+              if message.role == "assistant" then
+                local provider = tostring(message.provider or "")
+                local api = tostring(message.api or "")
+                if provider == "openai-codex" or api:sub(1, 11) == "openai-codex" then
+                  local usage = (type(message.usage) == "table" and not is_null(message.usage)) and message.usage or nil
+                  if usage then
+                    local total = codex_number(usage.totalTokens)
+                    local input_tokens = codex_number(usage.input)
+                    local output_tokens = codex_number(usage.output)
+                    local cache_read = codex_number(usage.cacheRead)
+                    local cache_write = codex_number(usage.cacheWrite)
+                    if total ~= 0 and input_tokens == 0 and output_tokens == 0 and cache_read == 0 and cache_write == 0 then
+                      input_tokens = total
+                    end
+                    if input_tokens ~= 0 or output_tokens ~= 0 or cache_read ~= 0 or cache_write ~= 0 then
+                      local day = local_day(entry.timestamp or message.timestamp)
+                      agg.add_usage(day, tostring(path), model_name(message.model), input_tokens, output_tokens, cache_read, cache_write)
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
 
-def read_fresh_json(path, max_age_seconds):
-  if max_age_seconds <= 0 or not path.exists():
-    return None
-  try:
-    # A negative age means the mtime is in the future: the clock moved
-    # backwards since the write, so the cache's freshness cannot be trusted.
-    age = time.time() - path.stat().st_mtime
-    if 0 <= age <= max_age_seconds:
-      return json.loads(path.read_text(encoding="utf-8"))
-  except Exception:
-    return None
-  return None
+local OPENCODE_SQL = "SELECT session_id, data FROM message"
+  .. " WHERE data LIKE '%\"role\"%:%\"assistant\"%'"
+  .. " AND data LIKE '%\"providerID\"%:%\"openai\"%'"
+  .. " AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END = 'assistant'"
+  .. " AND CASE WHEN json_valid(data) THEN json_extract(data, '$.providerID') END = 'openai'"
 
+local function scan_opencode_sessions(agg)
+  local db = join(join(xdg_dir("XDG_DATA_HOME", ".local/share"), "opencode"), "opencode.db")
+  if not isfile(db) then return true end
+  local rows = sqlite_json_query(db, OPENCODE_SQL)
+  if rows == nil then return false end
+  for _, row in ipairs(rows) do
+    local entry = type(row.data) == "string" and json_decode(row.data) or nil
+    if type(entry) == "table" and is_obj(entry) and entry.role == "assistant"
+      and tostring(entry.providerID or "") == "openai" then
+      local tokens = (type(entry.tokens) == "table" and not is_null(entry.tokens)) and entry.tokens or obj({})
+      local cache = (type(tokens.cache) == "table" and not is_null(tokens.cache)) and tokens.cache or obj({})
+      local input_tokens = codex_number(tokens.input)
+      local output_tokens = codex_number(tokens.output) + codex_number(tokens.reasoning)
+      local cache_read = codex_number(cache.read)
+      local cache_write = codex_number(cache.write)
+      if input_tokens ~= 0 or output_tokens ~= 0 or cache_read ~= 0 or cache_write ~= 0 then
+        local created = nil
+        if type(entry.time) == "table" and not is_null(entry.time) then created = entry.time.created end
+        local day = local_day(created)
+        local model_raw = tostring(entry.modelID or ""):gsub("/+$", ""):match("[^/]*$") or ""
+        agg.add_usage(day, "opencode:" .. tostring(row.session_id), model_name(model_raw),
+          input_tokens, output_tokens, cache_read, cache_write)
+      end
+    end
+  end
+  return true
+end
 
-def write_json(path, payload):
-  # A temp name unique to this writer, not derived from the target: several
-  # collectors can run at once (the update command backgrounds one per agent,
-  # the panel refreshes on its own), and a shared temp path means the second
-  # replace finds the first one's file already moved away.
-  handle_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-  tmp = Path(tmp_name)
-  try:
-    with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-      handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    # mkstemp opens at 0600; nothing in the cache is sensitive, so open it
-    # up to the usual 0644.
-    tmp.chmod(0o644)
-    tmp.replace(path)
-  except BaseException:
-    tmp.unlink(missing_ok=True)
-    raise
+local function codex_home()
+  return os.getenv("CODEX_HOME") or join(home_dir(), ".codex")
+end
+function M.scan_native_codex_sessions(agg)
+  agg = agg or new_aggregates()
+  local home = codex_home()
+  local cutoff = os.time() - 30 * 86400
+  local files = {}
+  for _, root in ipairs({ join(home, "sessions"), join(home, "archived_sessions") }) do
+    if isdir(root) then
+      for _, path in ipairs(find_files(root, "*.jsonl")) do
+        local mt = stat_mtime_size(path)
+        if mt and mt >= cutoff then files[#files + 1] = { path = path, mtime = mt } end
+      end
+    end
+  end
+  for _, item in ipairs(files) do
+    local current_model = "codex"
+    for _, raw in ipairs(read_file_lines(item.path)) do
+      local entry = json_decode(raw)
+      if type(entry) == "table" and is_obj(entry) then
+        if entry.type == "turn_context" then
+          local payload = (type(entry.payload) == "table" and not is_null(entry.payload)) and entry.payload or obj({})
+          current_model = model_name(payload.model or payload.model_slug or current_model)
+        else
+          local payload = entry.payload
+          if payload == nil or is_null(payload) then payload = entry end
+          if entry.type == "response_item" and type(payload) == "table" and not is_null(payload) then
+            if type(payload.payload) == "table" and not is_null(payload.payload) then payload = payload.payload end
+          end
+          if type(payload) == "table" and not is_null(payload) and payload.type == "token_count" then
+            local info = (type(payload.info) == "table" and not is_null(payload.info)) and payload.info or obj({})
+            local usage = (type(info.last_token_usage) == "table" and not is_null(info.last_token_usage)) and info.last_token_usage or obj({})
+            local cache_read = codex_number(usage.cached_input_tokens)
+            local cache_write = codex_number(usage.cache_write_input_tokens)
+            local input_tokens = math.max(0, codex_number(usage.input_tokens) - cache_read - cache_write)
+            local output_tokens = codex_number(usage.output_tokens)
+            if input_tokens ~= 0 or output_tokens ~= 0 or cache_read ~= 0 or cache_write ~= 0 then
+              local day = local_day(entry.timestamp or item.mtime)
+              agg.add_usage(day, item.path, current_model, input_tokens, output_tokens, cache_read, cache_write)
+            end
+          end
+        end
+      end
+    end
+  end
+  return agg
+end
 
+function M.scan_cache_paths()
+  local home = codex_home()
+  local db = join(join(xdg_dir("XDG_DATA_HOME", ".local/share"), "opencode"), "opencode.db")
+  local digest = sha1_hex(home_dir() .. "\n" .. home .. "\n" .. db):sub(1, 16)
+  local root = cache_root()
+  return join(root, "codex-scan-" .. digest .. ".json"), join(root, "codex-scan-" .. digest .. ".lock")
+end
 
-# The cache payload is a versioned envelope around the local-stats dict, so a
-# corrupted or foreign-shaped file is a cache miss (rescan + rewrite) instead
-# of a crash or a garbage record.
-def read_cached_stats(cache_file, max_age_seconds):
-  cached = read_fresh_json(cache_file, max_age_seconds)
-  if not isinstance(cached, dict) or cached.get("schemaVersion") != 1:
-    return None
-  # today* fields only mean "today" on the day they were scanned. A cache
-  # from another local date (midnight passed, or the clock moved) is a miss,
-  # not merely old, whatever its mtime says.
-  if cached.get("scanDate") != today:
-    return None
-  stats = cached.get("stats")
-  if not isinstance(stats, dict):
-    return None
-  if not all(key in stats for key in ("todayPrompts", "todayTotalTokens", "recentDays", "activeDates", "modelUsage")):
-    return None
+local function read_cached_stats(cache_file, max_age)
+  local cached = read_fresh_json(cache_file, max_age, false)
+  if type(cached) ~= "table" or is_null(cached) or cached.schemaVersion ~= 1 then return nil end
+  if cached.scanDate ~= today_str() then return nil end
+  local stats = cached.stats
+  if type(stats) ~= "table" or is_null(stats) then return nil end
+  for _, k in ipairs({ "todayPrompts", "todayTotalTokens", "recentDays", "activeDates", "modelUsage" }) do
+    if stats[k] == nil then return nil end
+  end
   return stats
+end
 
+function M.run_local_scans()
+  local agg = new_aggregates()
+  scan_pi_sessions(agg)
+  M.scan_native_codex_sessions(agg)
+  local complete = scan_opencode_sessions(agg)
+  return agg.stats(), complete
+end
+M._scan_pi_sessions, M._scan_opencode_sessions = scan_pi_sessions, scan_opencode_sessions
 
-def write_cached_stats(cache_file, stats):
-  try:
-    write_json(cache_file, {"schemaVersion": 1, "scanDate": today, "stats": stats})
-  except Exception as exc:
-    print(f"tam-agent-usage-codex: could not write usage cache ({exc})", file=sys.stderr)
-
-
-def local_stats():
-  """Snapshot the aggregated local usage into the record's stats dict."""
-  return {
-    "todayPrompts": today_prompts,
-    "todaySessions": len(today_sessions),
-    "todayTotalTokens": today_total_tokens,
-    "todayTokensByModel": today_tokens_by_model,
-    "recentDays": [recent[day] for day in recent_dates],
-    "totalPrompts": total_prompts,
-    "totalSessions": len(total_sessions),
-    # Days with any recorded usage, for the all-time "N days" summary. The
-    # dates travel too: merging snapshots from several machines needs their
-    # union, which a count alone cannot give.
-    "activeDays": len(active_days),
-    "activeDates": sorted(active_days),
-    "modelUsage": model_usage,
-  }
-
-
-def run_local_scans():
-  scan_pi_sessions()
-  scan_native_codex_sessions()
-  complete = scan_opencode_sessions()
-  return local_stats(), complete
-
-
-def cached_local_stats(max_age):
-  """Local stats, with the cache as a pure optimization.
-
-  The cache must never take the collector down: any cache-layer failure
-  (unwritable cache root, lock errors, disk full) degrades to a direct scan
-  and a warning on stderr. The JSON record is the contract; the cache is not.
-  """
-  try:
-    return _cached_local_stats(max_age)
-  except Exception as exc:
-    print(f"tam-agent-usage-codex: cache unavailable ({exc}); scanning directly", file=sys.stderr)
-    stats, _ = run_local_scans()
-    return stats
-
-
-def _cached_local_stats(max_age):
-  cache_file, lock_file = scan_cache_paths()
-
-  cached = read_cached_stats(cache_file, max_age)
-  if cached is not None:
-    return cached
-
-  with lock_file.open("w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
+function M.cached_local_stats(max_age)
+  local ok, res = pcall(function()
+    local cache_file, lock_file = M.scan_cache_paths()
+    local cached = read_cached_stats(cache_file, max_age)
+    if cached then return cached end
+    local fd = acquire_file_lock(lock_file)
+    if not fd then error("cannot lock cache") end
     cached = read_cached_stats(cache_file, max_age)
-    if cached is not None:
-      return cached
-    stats, complete = run_local_scans()
-    # An interrupted scan still serves this run, but caching it would
-    # suppress the missing usage for every reader until the cache expires.
-    if complete:
-      write_cached_stats(cache_file, stats)
+    if cached then release_file_lock(fd); return cached end
+    local stats, complete = M.run_local_scans()
+    if complete then
+      local wok, werr = pcall(write_json_file, cache_file,
+        obj({ schemaVersion = 1, scanDate = today_str(), stats = stats }))
+      if not wok then
+        io.stderr:write(string.format("tam-agent-usage-codex: could not write usage cache (%s)\n", tostring(werr)))
+      end
+    end
+    release_file_lock(fd)
     return stats
+  end)
+  if ok then return res end
+  io.stderr:write(string.format("tam-agent-usage-codex: cache unavailable (%s); scanning directly\n", tostring(res)))
+  local stats = M.run_local_scans()
+  return stats
+end
+-- ------------------------------------------------------------------- RPC
+pcall(ffi.cdef, [[
+int pipe(int*);
+int fork(void);
+int dup2(int, int);
+int close(int);
+char* execvp(const char*, char* const*);
+int setenv(const char*, const char*, int);
+int kill(int, int);
+int waitpid(int, int*, int);
+int poll(struct pollfd*, unsigned long, int);
+void (*signal(int, void (*)(int)))(int);
+void _exit(int);
+struct pollfd { int fd; short events; short revents; };
+]])
+C.signal(13, ffi.cast("void (*)(int)", 1)) -- SIGPIPE ignore
+M._ffi_cdef_ok = true
 
+local function spawn_rpc(argv)
+  local pipe_in = ffi.new("int[2]")
+  local pipe_out = ffi.new("int[2]")
+  if C.pipe(pipe_in) ~= 0 or C.pipe(pipe_out) ~= 0 then error("pipe failed") end
+  local pid = tonumber(C.fork())
+  if pid == 0 then
+    -- Child must never return into parent code: on any failure _exit(127).
+    pcall(function()
+      C.dup2(pipe_in[0], 0)
+      C.dup2(pipe_out[1], 1)
+      C.close(pipe_in[0]); C.close(pipe_in[1])
+      C.close(pipe_out[0]); C.close(pipe_out[1])
+      C.setenv("PATH", runtime_path(), 1)
+      local cargv = ffi.new("char*[?]", #argv + 1)
+      for i, a in ipairs(argv) do cargv[i - 1] = ffi.cast("char*", a) end
+      cargv[#argv] = nil
+      C.execvp(ffi.cast("char*", argv[1]), cargv)
+    end)
+    C._exit(127)
+  end
+  if pid < 0 then error("fork failed") end
+  C.close(pipe_in[0]); C.close(pipe_out[1])
+  return { pid = pid, wfd = tonumber(pipe_in[1]), rfd = tonumber(pipe_out[0]) }
+end
+M._spawn_rpc = spawn_rpc
+local function terminate_rpc(proc)
+  if not proc or not proc.pid then return end
+  C.kill(proc.pid, 15)
+  local status = ffi.new("int[1]")
+  local deadline = monotonic() + 1
+  while monotonic() < deadline do
+    local r = tonumber(C.waitpid(proc.pid, status, 1))
+    if r == proc.pid or r == -1 then break end
+    sleep(0.02)
+  end
+  C.kill(proc.pid, 9)
+  C.waitpid(proc.pid, status, 0)
+  if proc.wfd then C.close(proc.wfd); proc.wfd = nil end
+  if proc.rfd then C.close(proc.rfd); proc.rfd = nil end
+end
+M._terminate_rpc = terminate_rpc
 
-class RpcReader:
-  """Read complete replies before polling the pipe for more bytes.
+local RpcReader = {}
+RpcReader.__index = RpcReader
+function RpcReader.new(proc)
+  return setmetatable({ proc = proc, buffer = "" }, RpcReader)
+end
+function RpcReader:request(request_id, method, params, timeout)
+  timeout = timeout or 8
+  local payload = obj({ id = request_id, method = method, params = params or obj({}) })
+  if not fd_write_all(self.proc.wfd, json_encode(payload) .. "\n") then
+    error(string.format("%s failed (RPC error unknown)", method), 0)
+  end
+  local deadline = monotonic() + timeout
+  while monotonic() < deadline do
+    local nl = self.buffer:find("\n", 1, true)
+    if nl then
+      local line = self.buffer:sub(1, nl - 1)
+      self.buffer = self.buffer:sub(nl + 1)
+      local message = json_decode(line)
+      if type(message) == "table" and is_obj(message) and message.id == request_id then
+        if message.error ~= nil and not is_null(message.error) then
+          local code = "unknown"
+          if type(message.error) == "table" and not is_null(message.error) and message.error.code ~= nil then
+            code = tostring(message.error.code)
+          end
+          error(string.format("%s failed (RPC error %s)", method, code), 0)
+        end
+        if type(message.result) ~= "table" or is_null(message.result) or not is_obj(message.result) then
+          error(string.format("%s returned an invalid response", method), 0)
+        end
+        return message.result
+      end
+    else
+      local remaining = deadline - monotonic()
+      if remaining <= 0 then break end
+      local pfd = ffi.new("struct pollfd[1]")
+      pfd[0].fd = self.proc.rfd
+      pfd[0].events = 1 -- POLLIN
+      local pr = tonumber(C.poll(pfd, 1, math.floor(remaining * 1000)))
+      if pr > 0 then
+        local buf = ffi.new("char[65536]")
+        local n = tonumber(C.read(self.proc.rfd, buf, 65536))
+        if n == 0 then
+          error(string.format("Codex closed the connection while waiting for %s", method), 0)
+        elseif n > 0 then
+          self.buffer = self.buffer .. ffi.string(buf, n)
+          if #self.buffer > 1024 * 1024 then error("Codex response exceeded the 1 MiB limit", 0) end
+        end
+      end
+    end
+  end
+  error(string.format("Timed out after %ss waiting for %s", tostring(timeout), method), 0)
+end
+M.RpcReader = RpcReader
 
-  TextIOWrapper.readline can prefetch the next reply. select then sees an
-  empty pipe even though Python holds that reply, causing a false timeout.
-  Own the byte buffer instead, including partial lines across requests.
-  """
-  def __init__(self, proc):
-    self.proc = proc
-    self.buffer = b""
+local function limit_window(window)
+  if type(window) ~= "table" or is_null(window) then return nil end
+  local used = window.usedPercent
+  if used == nil or is_null(used) then return nil end
+  local mins = codex_number(window.windowDurationMins)
+  local label
+  if mins == 10080 then label = "Weekly (7-day)"
+  elseif mins ~= 0 and mins % 60 == 0 then label = string.format("%dh window", math.floor(mins / 60))
+  elseif mins ~= 0 then label = string.format("%dm window", mins)
+  else label = "Limit" end
+  local reset = window.resetsAt
+  local used_n = float_value(used)
+  if used_n == nil then error("could not convert usedPercent to float") end
+  return obj({ label = label, percent = used_n / 100.0,
+    resetsAt = reset and not is_null(reset) and reset ~= "" and iso_utc_from_ts(codex_number(reset)) or "" })
+end
+M._limit_window = limit_window
 
-  def request(self, request_id, method, params=None, timeout=8):
-    payload = {"id": request_id, "method": method, "params": params or {}}
-    self.proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-    self.proc.stdin.flush()
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-      if b"\n" in self.buffer:
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        try:
-          message = json.loads(line)
-        except (ValueError, UnicodeError):
-          continue
-        if not isinstance(message, dict) or message.get("id") != request_id:
-          continue
-        if "error" in message:
-          error = message["error"]
-          code = error.get("code", "unknown") if isinstance(error, dict) else "unknown"
-          raise RuntimeError(f"{method} failed (RPC error {code})")
-        if not isinstance(message.get("result"), dict):
-          raise RuntimeError(f"{method} returned an invalid response")
-        return message["result"]
-      remaining = deadline - time.monotonic()
-      if remaining <= 0:
-        break
-      ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
-      if not ready:
-        continue
-      chunk = os.read(self.proc.stdout.fileno(), 65536)
-      if not chunk:
-        raise ConnectionError(f"Codex closed the connection while waiting for {method}")
-      self.buffer += chunk
-      if len(self.buffer) > 1024 * 1024:
-        raise RuntimeError("Codex response exceeded the 1 MiB limit")
-    raise TimeoutError(f"Timed out after {timeout}s waiting for {method}")
+local function has_tz_suffix(s)
+  return s:match("[Zz]$") ~= nil or s:match("[+%-]%d%d:?%d%d$") ~= nil
+end
+function M.previous_codex_limits(source)
+  local path = join(join(join(xdg_dir("XDG_STATE_HOME", ".local/state"), "tamlinux"), "agents"), "usage/codex.json")
+  local mt, sz = stat_mtime_size(path)
+  if not sz or sz > 2 * 1024 * 1024 then return obj({}) end
+  local f = io.open(path, "rb"); if not f then return obj({}) end
+  local data = f:read("*a") or ""; f:close()
+  local record = json_decode(data)
+  if type(record) ~= "table" or is_null(record) or not is_obj(record) then return obj({}) end
+  if record.limitsSource ~= source then return obj({}) end
+  local stamp_raw = record.limitsUpdatedAt
+  if type(stamp_raw) ~= "string" then return obj({}) end
+  local stamp_ts = parse_iso_ts(stamp_raw)
+  local now = os.time()
+  if stamp_ts == nil or not has_tz_suffix(stamp_raw) or stamp_ts > now then return obj({}) end
+  local limits = {}
+  if type(record.limits) == "table" and not is_obj(record.limits) then
+    for _, entry in ipairs(record.limits) do
+      if type(entry) == "table" and is_obj(entry) then
+        local rraw = entry.resetsAt
+        local rts = type(rraw) == "string" and parse_iso_ts(rraw) or nil
+        local pct = float_value(entry.percent)
+        if rts ~= nil and has_tz_suffix(rraw) and rts > now and pct ~= nil and pct >= 0 and pct <= 1 then
+          limits[#limits + 1] = entry
+        end
+      end
+    end
+  end
+  return obj({ limits = limits, tierLabel = tostring(record.tierLabel or ""),
+    limitsUpdatedAt = iso_utc_from_ts(stamp_ts), limitsAccountKey = record.limitsAccountKey or "" })
+end
 
-
-def limit_window(window):
-  if not isinstance(window, dict):
-    return None
-  used = window.get("usedPercent")
-  if used is None:
-    return None
-  mins = number(window.get("windowDurationMins"))
-  if mins == 10080:
-    label = "Weekly (7-day)"
-  elif mins and mins % 60 == 0:
-    label = f"{mins // 60}h window"
-  elif mins:
-    label = f"{mins}m window"
-  else:
-    label = "Limit"
-  reset = window.get("resetsAt")
-  return {
-    "label": label,
-    "percent": float(used) / 100.0,
-    "resetsAt": datetime.fromtimestamp(number(reset), timezone.utc).isoformat() if reset else "",
-  }
-
-
-def previous_codex_limits(source):
-  path = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "tamlinux" / "agents" / "usage" / "codex.json"
-  try:
-    if path.stat().st_size > 2 * 1024 * 1024:
-      return {}
-    record = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(record, dict) or record.get("limitsSource") != source:
-      return {}
-    stamp = datetime.fromisoformat(record["limitsUpdatedAt"])
-    now = datetime.now(timezone.utc)
-    if stamp.tzinfo is None or stamp > now:
-      return {}
-    limits = []
-    for entry in record.get("limits", []):
-      if not isinstance(entry, dict):
-        continue
-      try:
-        reset = datetime.fromisoformat(entry["resetsAt"])
-        percent = float(entry["percent"])
-        if reset.tzinfo is not None and reset > now and 0 <= percent <= 1:
-          limits.append(entry)
-      except (KeyError, ValueError, TypeError):
-        continue
-    return {"limits": limits, "tierLabel": str(record.get("tierLabel") or ""),
-            "limitsUpdatedAt": stamp.isoformat(), "limitsAccountKey": record.get("limitsAccountKey", "")}
-  except (OSError, ValueError, KeyError, TypeError):
-    return {}
-
-
-def fetch_codex_rpc():
-  codex_home = str(Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).resolve())
-  source = hashlib.sha256(codex_home.encode("utf-8")).hexdigest()
-  previous = previous_codex_limits(source)
-  result = {"limits": [], "tierLabel": "", "usageStatusText": "", "authHelpText": "",
-            "limitsUpdatedAt": "", "limitsStale": False, "limitsSource": source,
-            "limitsAccountKey": "", "retryAdvised": False}
-
-  def unavailable(detail, retry=True):
-    result["limits"] = []
-    result["retryAdvised"] = retry
-    result["usageStatusText"] = "Codex limits unavailable"
-    result["authHelpText"] = detail
-    if previous.get("limits"):
-      result.update(previous)
-      result["limitsStale"] = True
-      result["usageStatusText"] = "Last known Codex limits"
-      stamp = datetime.fromisoformat(previous["limitsUpdatedAt"]).astimezone().strftime("%Y-%m-%d %H:%M %Z")
-      result["authHelpText"] += f". Showing the last successful reading from {stamp}."
+function M.fetch_codex_rpc()
+  local home = codex_home()
+  if home:sub(1, 1) ~= "/" then home = join(io.popen("pwd"):read("*l") or ".", home) end
+  local source = sha256_hex(home)
+  local previous = M.previous_codex_limits(source)
+  local result = obj({ limits = {}, tierLabel = "", usageStatusText = "", authHelpText = "",
+    limitsUpdatedAt = "", limitsStale = false, limitsSource = source,
+    limitsAccountKey = "", retryAdvised = false })
+  local function unavailable(detail, retry)
+    if retry == nil then retry = true end
+    result.limits = {}; result.retryAdvised = retry
+    result.usageStatusText = "Codex limits unavailable"; result.authHelpText = detail
+    if previous.limits and #previous.limits > 0 then
+      for k, v in pairs(previous) do result[k] = v end
+      result.limitsStale = true
+      result.usageStatusText = "Last known Codex limits"
+      local stamp = format_local_stamp(previous.limitsUpdatedAt)
+      result.authHelpText = result.authHelpText .. string.format(". Showing the last successful reading from %s.", stamp)
+    end
     return result
-
-  codex = find_command("codex")
-  if not codex:
-    return unavailable("codex not found in PATH", retry=False)
-
-  try:
-    proc = subprocess.Popen(
-      [codex, "-s", "read-only", "-a", "on-request", "app-server"],
-      stdin=subprocess.PIPE,
-      stdout=subprocess.PIPE,
-      stderr=subprocess.DEVNULL,
-      bufsize=0,
-      env=ENV,
-    )
-  except Exception as exc:
-    return unavailable(f"Could not start Codex: {exc}")
-
-  try:
-    rpc = RpcReader(proc)
-    rpc.request(1, "initialize", {"clientInfo": {"name": "tam-agent-usage", "version": "1"}}, timeout=8)
-    proc.stdin.write(b'{"method":"initialized","params":{}}\n')
-    proc.stdin.flush()
-    account_msg = rpc.request(2, "account/read", {"refreshToken": False}, timeout=4)
-    account = account_msg.get("account") or {}
-    if account.get("type") not in ("chatgpt", "chatgptAuthTokens"):
-      previous = {}
-      return unavailable("Sign in to Codex with ChatGPT to see subscription limits. " + AUTH_HELP, retry=False)
-    identity = {key: account.get(key) for key in ("type", "email")}
-    account_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
-    if previous.get("limitsAccountKey") != account_key:
-      previous = {}
-    result["limitsAccountKey"] = account_key
-    result["tierLabel"] = str(account.get("planType") or "")
-    limits_msg = rpc.request(3, "account/rateLimits/read", timeout=4)
-
-    limits = limits_msg.get("rateLimits") or {}
-    plan = limits.get("planType") or account.get("planType") or account.get("type") or ""
-    result["tierLabel"] = str(plan) if plan else ""
-
-    for window in (limits.get("primary"), limits.get("secondary")):
-      entry = limit_window(window)
-      if entry:
-        result["limits"].append(entry)
-    if not result["limits"]:
-      return unavailable("Codex returned no subscription limit windows")
-    result["limitsUpdatedAt"] = datetime.now(timezone.utc).isoformat()
-  except Exception as exc:
-    return unavailable(str(exc))
-  finally:
-    try:
-      proc.terminate()
-      proc.wait(timeout=1)
-    except Exception:
-      try:
-        proc.kill()
-        proc.wait(timeout=1)
-      except Exception:
-        pass
-    proc.stdin.close()
-    proc.stdout.close()
+  end
+  local codex = find_command("codex")
+  if not codex then return unavailable("codex not found in PATH", false) end
+  local proc
+  local okspawn, serr = pcall(function()
+    proc = spawn_rpc({ codex, "-s", "read-only", "-a", "on-request", "app-server" })
+  end)
+  if not okspawn then return unavailable("Could not start Codex: " .. tostring(serr)) end
+  local okcall, err = pcall(function()
+    local rpc = RpcReader.new(proc)
+    M._active_rpc = rpc
+    rpc:request(1, "initialize", obj({ clientInfo = obj({ name = "tam-agent-usage", version = "1" }) }), 8)
+    fd_write_all(proc.wfd, '{"method":"initialized","params":{}}\n')
+    local account_msg = rpc:request(2, "account/read", obj({ refreshToken = false }), 4)
+    local account = (type(account_msg.account) == "table" and not is_null(account_msg.account)) and account_msg.account or obj({})
+    if account.type ~= "chatgpt" and account.type ~= "chatgptAuthTokens" then
+      previous = obj({})
+      -- unavailable() reads the upvalue `previous`; emulate by raising a marker
+      error({ _signout = "Sign in to Codex with ChatGPT to see subscription limits. " .. AUTH_HELP }, 0)
+    end
+    local identity = obj({ type = account.type or JSON_NULL, email = account.email or JSON_NULL })
+    local account_key = sha256_hex(json_encode(identity))
+    if previous.limitsAccountKey ~= nil and previous.limitsAccountKey ~= "" and previous.limitsAccountKey ~= account_key then
+      previous = obj({})
+    elseif previous.limitsAccountKey == nil or previous.limitsAccountKey == "" then
+      -- Python: previous.limitsAccountKey defaults "" via .get in previous_codex_limits
+      if previous.limits and #previous.limits > 0 then previous = obj({}) end
+    end
+    result.limitsAccountKey = account_key
+    result.tierLabel = tostring(account.planType or "")
+    local limits_msg = rpc:request(3, "account/rateLimits/read", nil, 4)
+    local limits_t = (type(limits_msg.rateLimits) == "table" and not is_null(limits_msg.rateLimits)) and limits_msg.rateLimits or obj({})
+    local plan = limits_t.planType or account.planType or account.type or ""
+    result.tierLabel = plan ~= "" and tostring(plan) or ""
+    for _, window in ipairs({ limits_t.primary, limits_t.secondary }) do
+      local entry = limit_window(window)
+      if entry then result.limits[#result.limits + 1] = entry end
+    end
+    if #result.limits == 0 then error("Codex returned no subscription limit windows", 0) end
+    result.limitsUpdatedAt = iso_now_utc()
+  end)
+  terminate_rpc(proc)
+  if not okcall then
+    if type(err) == "table" and err._signout then return unavailable(err._signout, false) end
+    return unavailable(tostring(err))
+  end
   return result
+end
+
+function M.main(argv)
+  local force, limits_only = false, false
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "--force" then force = true
+    elseif a == "--limits-only" then limits_only = true
+    elseif a == "-h" or a == "--help" then
+      print("usage: tam-agent-usage-codex [-h] [--force] [--limits-only]"); return 0
+    else
+      io.stderr:write("usage: tam-agent-usage-codex [-h] [--force] [--limits-only]\n")
+      io.stderr:write("tam-agent-usage-codex: error: unrecognized arguments: " .. tostring(a) .. "\n")
+      os.exit(2)
+    end
+    i = i + 1
+  end
+  local max_age = force and 0 or (limits_only and LIMITS_ONLY_REUSE_SECONDS or SCAN_REUSE_SECONDS)
+  local stats = M.cached_local_stats(max_age)
+  local rpc = M.fetch_codex_rpc()
+  local record = obj({ schemaVersion = 1, id = M.AGENT_ID, name = M.AGENT_NAME,
+    updatedAt = iso_now_utc(), ready = true, hasLocalStats = true })
+  for k, v in pairs(stats) do record[k] = v end
+  for k, v in pairs(rpc) do record[k] = v end
+  print(json_encode(record))
+  return 0
+end
+
+local function is_main()
+  return arg ~= nil and arg[0] ~= nil and basename(arg[0]) == "tam-agent-usage-codex"
+end
+if is_main() then os.exit(M.main(arg) or 0) end
+return M
 
 
-def main():
-  parser = argparse.ArgumentParser()
-  # --force rescans everything and rewrites the cache. --limits-only is kept
-  # for CLI compatibility with the panel's refreshLimits() call: only the
-  # limits probe must be fresh, so it may reuse a scan for far longer than a
-  # normal run, whose short window exists purely to dedup concurrent
-  # collector runs.
-  parser.add_argument("--force", action="store_true")
-  parser.add_argument("--limits-only", action="store_true")
-  args = parser.parse_args()
 
-  max_age = 0 if args.force else (LIMITS_ONLY_REUSE_SECONDS if args.limits_only else SCAN_REUSE_SECONDS)
-  stats = cached_local_stats(max_age)
-  rpc = fetch_codex_rpc()
-
-  record = {
-    "schemaVersion": 1,
-    "id": AGENT_ID,
-    "name": AGENT_NAME,
-    "updatedAt": datetime.now(timezone.utc).isoformat(),
-    "ready": True,
-    "hasLocalStats": True,
-  }
-  record.update(stats)
-  record.update(rpc)
-  print(json.dumps(record, separators=(",", ":")))
-
-
-if __name__ == "__main__":
-  main()

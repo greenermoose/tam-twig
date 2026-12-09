@@ -34,6 +34,7 @@ end
 local function make_env(extra)
   local env = H.full_env()
   env.HYPRLAND_INSTANCE_SIGNATURE = nil
+  env.TAMLINUX_BIN = nil
   env.TAM_PANE_SOCKET = S.tmp .. "/fake.sock"
   env.PATH = S.bin .. ":" .. (env.PATH or "")
   env.XDG_RUNTIME_DIR = S.tmp
