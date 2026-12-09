@@ -68,6 +68,13 @@ function M.remove_tree(path)
     assert(status == 0 or status == true, "cannot remove " .. path)
 end
 
+-- A spawn's scratch directory holds only stdin, stdout and stderr: remove
+-- them directly instead of starting a shell and rm for every process.
+local function remove_scratch(dir)
+    for _, name in ipairs({ "stdin", "stdout", "stderr" }) do os.remove(dir .. "/" .. name) end
+    if not os.remove(dir) then M.remove_tree(dir) end
+end
+
 function M.spawn(argv, opts)
     opts = opts or {}
     assert(#argv > 0, "empty subprocess argv")
@@ -95,7 +102,7 @@ function M.spawn(argv, opts)
         M.write(output, "")
         M.write(stderr, "")
     end)
-    if not prepared then M.remove_tree(dir); error(err, 0) end
+    if not prepared then remove_scratch(dir); error(err, 0) end
     local pid = C.fork()
     if pid == 0 then
         if C.setpgid(0, 0) ~= 0 then C._exit(127) end
@@ -119,7 +126,7 @@ function M.spawn(argv, opts)
         C.execvp(command[1], cargv)
         C._exit(127)
     end
-    if pid < 0 then M.remove_tree(dir); error("fork failed", 2) end
+    if pid < 0 then remove_scratch(dir); error("fork failed", 2) end
     C.setpgid(pid, pid)
     local handle = { pid = pid, out_path = output, err_path = stderr }
     function handle:poll()
@@ -134,7 +141,7 @@ function M.spawn(argv, opts)
         self:signal(9)
         if self.code == nil then self.code = wait(pid, 0) end
         local ok, out, errout = pcall(function() return M.read(output), M.read(stderr) end)
-        M.remove_tree(dir)
+        remove_scratch(dir)
         if not ok then error(out, 0) end
         self.result = { code = self.code, stdout = out, stderr = opts.merge_stderr and "" or errout }
         return self.result

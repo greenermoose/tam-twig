@@ -9,8 +9,10 @@
 # Ported from omarchy 4.0.4 (omarchy-capture-screenrecording) for plan 18
 # R4.11. It picks with tam-capture-region, lists cameras with
 # tam-capture-webcam-list, sizes the overlay with tam-capture-webcam-resize,
-# and reads TAMLINUX_SCREENRECORD_DIR, TAMLINUX_SCREENRECORD_USE_PORTAL, and
-# TAMLINUX_SCREENRECORD_DEBUG. Running it while a recording is going stops it.
+# and reads TAMLINUX_SCREENRECORD_DIR, TAMLINUX_SCREENRECORD_USE_PORTAL,
+# TAMLINUX_SCREENRECORD_DEBUG and TAMLINUX_RECORDER_START_TIMEOUT (tenths of a
+# second to wait for the recorder's first output, default 50). Running it
+# while a recording is going stops it.
 #
 # Starting or stopping a recording refreshes the recording indicator on every
 # screen's bar (tamlinux-shell refreshIndicators); the indicator's click stops
@@ -323,8 +325,11 @@ start_screenrecording() {
   printf '%s\n' "$filename" >"$RECORDING_FILE"
 
   # Empty reservation alone does not prove the backend started. Bound waiting
-  # for output to five seconds, then clean up our child and partial output.
-  while owned_process "$RECORDER_PID_FILE" >/dev/null && [[ ! -s $filename ]] && ((count < 50)); do
+  # for output (five seconds by default), then clean up our child and partial
+  # output.
+  local start_limit=${TAMLINUX_RECORDER_START_TIMEOUT:-50}
+  [[ $start_limit =~ ^[1-9][0-9]{0,3}$ ]] || start_limit=50
+  while owned_process "$RECORDER_PID_FILE" >/dev/null && [[ ! -s $filename ]] && ((count < start_limit)); do
     sleep 0.1
     count=$((count + 1))
   done

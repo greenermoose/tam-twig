@@ -1,0 +1,56 @@
+W65 TEST SPEED
+
+Date: 2026-12-09
+AI harness: Claude Code 2.1.340
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "tam-twig make test-session gate runs incredibly slowly. Why?
+  Speed it up!" The gate took 210 s; the tests themselves took little.
+  Measured per suite: tam-shell check 82 s, milestones 11-14 56 s,
+  tam-capture-region check 32 s, tam-pane controls 23 s, protocol
+  shadow 8 s.
+
+  Why: tests/lua/harness.lua ran every file check (isfile, exists,
+  symlink, mkdir, chmod) as a shell script with three mktemp calls,
+  six to seven processes each. Every milestone and controls setup
+  scanned about 220 command directories that way, about 4000 processes
+  per test. tam-shell's fixture looked up 27 programs per test, and
+  every tam_test spawn removed its scratch directory with rm -rf. The
+  capture commands waited out their 5 s poll whenever grim failed.
+
+DONE
+
+  - Version 0.4.16.
+  - harness.lua runs commands through tam_test.process (fork and exec,
+    no shell) and answers file checks with LuaJIT FFI calls (statx,
+    symlink, readlink, mkdir, chmod, access). H.now and H.sleep use the
+    monotonic clock. The ambient environment is read once. New
+    H.executable.
+  - commands.each() scans the checkouts once per run.
+  - tam-shell's fixture resolves its programs once and links them with
+    one ln. The capture fixture uses one chmod, and one find and one ln
+    per checkout.
+  - The protocol-shadow bridge inserts each batch in one transaction,
+    as collect does. The 14-day trial rows are built once.
+  - Product: tam-capture-screenshot, -text and -qr leave a .fail marker
+    when grim fails, so a failed capture returns at once instead of
+    after 5 s. tam-capture-screenrecording reads
+    TAMLINUX_RECORDER_START_TIMEOUT (tenths of a second, default 50);
+    the stalled-start test uses 5.
+  - libtam 1ee86c8: a tam_test spawn removes its three scratch files
+    directly. Vendored here with tools/sync-tam-test.lua; --check
+    verified. libtam's version is unchanged because tam_test is test
+    infrastructure and is not installed.
+  - make test-session: 34 s, 241 passing, no skips, the same as before.
+    The fred.* plugin suites that use the harness also pass, with the
+    same skips as before.
+
+HANDOFF
+
+  - tam-stem keeps its own copy of the old harness and likely has the
+    same cost.
+  - Remaining time is mostly real work: the tam-shell scripts under test
+    (24 s), protocol-shadow parsing and summarize (5 s).
+  - Not installed; nothing pinned or deployed.

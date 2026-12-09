@@ -40,17 +40,19 @@ stage_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
 tmp_img=$(mktemp "$stage_dir/tp-ocr-XXXXXX") || exit 1
 rm -f -- "$tmp_img"
 tmp_ok="${tmp_img}.ok"
-rm -f -- "$tmp_ok"
-cmd=$(printf 'grim -g %q %q && mv -f %q %q' "$SELECTION" "$tmp_img" "$tmp_img" "$tmp_ok")
-tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_img" "$tmp_ok"; exit 1; }
+tmp_fail="${tmp_img}.fail"
+rm -f -- "$tmp_ok" "$tmp_fail"
+# A failed grim leaves the fail marker, so the wait below ends at once.
+cmd=$(printf 'grim -g %q %q && mv -f %q %q || : >%q' "$SELECTION" "$tmp_img" "$tmp_img" "$tmp_ok" "$tmp_fail")
+tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_img" "$tmp_ok" "$tmp_fail"; exit 1; }
 waited=0
-while (( waited < 100 )) && [[ ! -s $tmp_ok ]]; do
+while (( waited < 100 )) && [[ ! -s $tmp_ok && ! -e $tmp_fail ]]; do
   sleep 0.05
   (( waited++ ))
 done
-[[ -s $tmp_ok ]] || { rm -f -- "$tmp_img" "$tmp_ok"; exit 1; }
-TEXT=$(tesseract "$tmp_ok" stdout --oem 1 --psm 6 -l "${TAMLINUX_OCR_LANGS:-eng}" --dpi 300 -c preserve_interword_spaces=1 2>/dev/null) || { rm -f -- "$tmp_ok"; exit 1; }
-rm -f -- "$tmp_ok"
+[[ -s $tmp_ok ]] || { rm -f -- "$tmp_img" "$tmp_ok" "$tmp_fail"; exit 1; }
+TEXT=$(tesseract "$tmp_ok" stdout --oem 1 --psm 6 -l "${TAMLINUX_OCR_LANGS:-eng}" --dpi 300 -c preserve_interword_spaces=1 2>/dev/null) || { rm -f -- "$tmp_ok" "$tmp_fail"; exit 1; }
+rm -f -- "$tmp_ok" "$tmp_fail"
 
 [[ -z $TEXT ]] && exit 1
 

@@ -70,11 +70,13 @@ run_grim() {
   tmp_part=$(mktemp "$stage_dir/tp-g-XXXXXX") || return 1
   rm -f -- "$tmp_part"
   tmp_ok="${tmp_part}.ok"
-  rm -f -- "$tmp_ok"
-  cmd=$(printf 'grim -g %q %q && mv -f %q %q' "$geom" "$tmp_part" "$tmp_part" "$tmp_ok")
-  tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_part" "$tmp_ok"; return 1; }
+  tmp_fail="${tmp_part}.fail"
+  rm -f -- "$tmp_ok" "$tmp_fail"
+  # A failed grim leaves the fail marker, so the wait below ends at once.
+  cmd=$(printf 'grim -g %q %q && mv -f %q %q || : >%q' "$geom" "$tmp_part" "$tmp_part" "$tmp_ok" "$tmp_fail")
+  tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_part" "$tmp_ok" "$tmp_fail"; return 1; }
   local waited=0
-  while (( waited < 100 )) && [[ ! -s $tmp_ok ]]; do
+  while (( waited < 100 )) && [[ ! -s $tmp_ok && ! -e $tmp_fail ]]; do
     sleep 0.05
     (( waited++ ))
   done
@@ -82,7 +84,7 @@ run_grim() {
     mv -f -- "$tmp_ok" "$dest"
     return $?
   fi
-  rm -f -- "$tmp_part" "$tmp_ok"
+  rm -f -- "$tmp_part" "$tmp_ok" "$tmp_fail"
   return 1
 }
 

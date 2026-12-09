@@ -12,7 +12,7 @@ local function find_tam_pane_bin()
     ROOT .. "/../tam-pane/build/tam-pane", H.which("tam-pane") or "" }
   for _, path in ipairs(candidates) do
     if path ~= "" and H.isfile(path) then
-      if H.run({ "test", "-x", path }).code == 0 then return path end
+      if H.executable(path) then return path end
     end
   end
   return nil
@@ -35,7 +35,7 @@ local function setup()
   end
   H.symlink(TAM_PANE_BIN, S.bin .. "/tam-pane")
   for _, command in ipairs(C.each()) do
-    if H.run({ "test", "-x", command.exe }).code == 0 then
+    if H.executable(command.exe) then
       H.symlink(command.exe, S.bin .. "/" .. command.name)
     end
   end

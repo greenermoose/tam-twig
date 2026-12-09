@@ -66,12 +66,16 @@ local function insert(...)
   insert_list({ ... })
 end
 
+-- Fourteen days of minute heartbeats; the rows never change, so build once.
+local trial_rows
 local function complete_trial()
-  local rows = {}
-  for i = 0, 14 * 24 * 60 do
-    rows[#rows + 1] = entry_json(i, 1000 + i * 60)
+  if not trial_rows then
+    trial_rows = {}
+    for i = 0, 14 * 24 * 60 do
+      trial_rows[#trial_rows + 1] = entry_json(i, 1000 + i * 60)
+    end
   end
-  insert_list(rows)
+  insert_list(trial_rows)
   local events = {}
   for _, kind in ipairs(C().kinds) do
     for i = 0, 2 do

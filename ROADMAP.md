@@ -2,7 +2,7 @@
 
 tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
-- **Current version:** 0.4.15 on dev. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
+- **Current version:** 0.4.16 on dev. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
 - **Next** — Complete Fred's desktop trials for the remaining PH02 widgets/panels and proceed to PH03 grouped app switching. (D303 moved the graphical session and capture portal here from `tam-stem`.)
 - **Versioning** — Bump the patch version with each code change in a development series. Each minor series starts at patch 0. Planned patch numbers show the intended order and may move as work lands. The phase plans describe the scope and acceptance checks for each series. Tamlinux releases have their own version sequence.
 

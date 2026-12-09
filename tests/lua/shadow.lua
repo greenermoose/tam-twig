@@ -29,6 +29,14 @@ function S.database(path)
   return { ok = true }
 end
 
+-- One transaction per batch, as collect does: autocommit would sync the
+-- database once per row.
+local function insert_batch(db, statement, rows)
+  db:exec("BEGIN")
+  db:insert(statement, rows)
+  db:exec("COMMIT")
+end
+
 function S.insert_records(dbpath, rows)
   local db = shadow.database(dbpath)
   local parsed = {}
@@ -37,14 +45,14 @@ function S.insert_records(dbpath, rows)
     if rec == nil then db:close(); return err_fields("non-record row") end
     parsed[#parsed + 1] = rec
   end
-  db:insert("INSERT INTO records VALUES (?, ?, ?, ?, ?)", parsed)
+  insert_batch(db, "INSERT INTO records VALUES (?, ?, ?, ?, ?)", parsed)
   db:close()
   return { ok = true }
 end
 
 function S.insert_events(dbpath, events)
   local db = shadow.database(dbpath)
-  db:insert("INSERT INTO events VALUES (?, ?, ?, ?, ?)", events)
+  insert_batch(db, "INSERT INTO events VALUES (?, ?, ?, ?, ?)", events)
   db:close()
   return { ok = true }
 end

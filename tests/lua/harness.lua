@@ -11,68 +11,65 @@ function H.q(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local function tmpfile()
-  local p = io.popen("mktemp " .. H.q((os.getenv("TAMLINUX_TEST_SCRATCH") or os.getenv("TMPDIR") or "/tmp") .. "/tamtest.XXXXXX"))
-  local path = p:read("*l")
-  p:close()
-  return path
+-- Native primitives: fork/exec through the vendored tam_test.process and
+-- LuaJIT FFI file calls, so a file check costs a syscall, not a shell.
+local P = require("tam_test.process")
+local ffi = require("ffi")
+local bit = require("bit")
+ffi.cdef[[
+int tam_h_statx(int dirfd, const char *path, int flags, unsigned int mask, void *buf) __asm__("statx");
+int tam_h_mkstemp(char *template) __asm__("mkstemp");
+int tam_h_close(int fd) __asm__("close");
+int tam_h_symlink(const char *target, const char *link) __asm__("symlink");
+long tam_h_readlink(const char *path, char *buf, unsigned long size) __asm__("readlink");
+int tam_h_mkdir(const char *path, unsigned int mode) __asm__("mkdir");
+int tam_h_chmod(const char *path, unsigned int mode) __asm__("chmod");
+int tam_h_access(const char *path, int mode) __asm__("access");
+char *tam_h_strerror(int errnum) __asm__("strerror");
+]]
+local FC = ffi.C
+local AT_FDCWD, AT_SYMLINK_NOFOLLOW, STATX_TYPE_MODE = -100, 0x100, 3
+local statx_buf = ffi.new("uint8_t[256]")
+
+local function scratch_root()
+  return os.getenv("TAMLINUX_TEST_SCRATCH") or os.getenv("TMPDIR") or "/tmp"
 end
 
-local function decode_status(st)
-  if st == nil then return 127 end
-  if type(st) ~= "number" then return 127 end
-  if st == 0 then return 0 end
-  if st >= 256 then return math.floor(st / 256) end
-  return st -- signaled (raw signum); callers treat nonzero as failure
+local function errstr()
+  return ffi.string(FC.tam_h_strerror(ffi.errno()))
+end
+
+-- File type bits (S_IFMT) of path, or nil when it does not exist.
+local function file_type(path, nofollow)
+  if FC.tam_h_statx(AT_FDCWD, path, nofollow and AT_SYMLINK_NOFOLLOW or 0,
+      STATX_TYPE_MODE, statx_buf) ~= 0 then
+    return nil
+  end
+  -- stx_mode is the uint16 at offset 28 of struct statx.
+  return bit.band(ffi.cast("uint16_t *", statx_buf + 28)[0], 0xF000)
+end
+
+local function tmpfile()
+  local pattern = scratch_root() .. "/tamtest.XXXXXX"
+  local buffer = ffi.new("char[?]", #pattern + 1, pattern)
+  local fd = FC.tam_h_mkstemp(buffer)
+  assert(fd >= 0, "cannot create temporary file: " .. pattern)
+  FC.tam_h_close(fd)
+  return ffi.string(buffer)
 end
 
 -- H.run(argv, opts) -> {code=, out=, err=}
 -- opts: env (table; nil inherits ambient), cwd, input (string), timeout (secs)
+-- A timeout or signal gives a nonzero code; no timeout means no limit.
 function H.run(argv, opts)
   opts = opts or {}
-  local outf, errf = tmpfile(), tmpfile()
-  local inf = nil
-  if opts.input ~= nil then
-    inf = tmpfile()
-    local f = io.open(inf, "wb")
-    f:write(opts.input)
-    f:close()
-  end
-  local parts = {}
-  if opts.timeout then
-    parts[#parts + 1] = "timeout -s KILL " .. tonumber(opts.timeout)
-  end
-  local qa = {}
-  for _, a in ipairs(argv) do qa[#qa + 1] = H.q(a) end
-  local prefix = {}
-  if opts.cwd then prefix[#prefix + 1] = "cd " .. H.q(opts.cwd) .. " || exit 99;" end
-  if opts.env then
-    -- quote each k=v as one word; values with newlines survive single quotes
-    local qset = { "env", "-i" }
-    for k, v in pairs(opts.env) do qset[#qset + 1] = H.q(k .. "=" .. v) end
-    prefix[#prefix + 1] = table.concat(qset, " ")
-  end
-  prefix[#prefix + 1] = table.concat(qa, " ")
-  local script = table.concat(prefix, " ") .. "\n"
-  local scriptf = tmpfile()
-  local sf = io.open(scriptf, "w")
-  sf:write(script)
-  sf:close()
-  local cmd = table.concat(parts, " ") .. ( #parts > 0 and " " or "")
-    .. "sh " .. H.q(scriptf)
-    .. " <" .. (inf and H.q(inf) or "/dev/null")
-    .. " >" .. H.q(outf) .. " 2>" .. H.q(errf)
-  local st = os.execute(cmd)
-  local function slurp(p)
-    local f = io.open(p, "rb")
-    local d = f and f:read("*a") or ""
-    if f then f:close() end
-    return d
-  end
-  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
-  os.remove(scriptf); os.remove(outf); os.remove(errf)
-  if inf then os.remove(inf) end
-  return res
+  local r = P.run(argv, {
+    env = opts.env, clear_env = opts.env ~= nil, cwd = opts.cwd,
+    stdin = opts.input, timeout = opts.timeout or 1e9,
+  })
+  local code = r.code
+  if code == nil then code = 127 elseif code < 0 then code = 128 - code end
+  return { code = code, out = r.stdout, err = r.stderr }
 end
 
 -- Background process for long-lived subjects (compositors, launchers, apps).
@@ -132,14 +129,9 @@ function H.spawn(argv, opts)
   return h
 end
 
-function H.sleep(s) os.execute("sleep " .. tonumber(s)) end
+function H.sleep(s) P.sleep(tonumber(s)) end
 
-function H.now()
-  local p = io.popen("date +%s.%N")
-  local t = tonumber(p:read("*l"))
-  p:close()
-  return t
-end
+function H.now() return P.now() end
 
 -- Wait until cond() is truthy; returns true or raises with msg.
 function H.wait_for(cond, deadline, msg)
@@ -152,15 +144,20 @@ function H.wait_for(cond, deadline, msg)
   error(msg or "timed out waiting for condition", 2)
 end
 
+local ambient_cache
 function H.ambient_env()
-  local p = io.popen("env -0")
-  local data = p:read("*a")
-  p:close()
-  local env = {}
-  for entry in data:gmatch("[^%z]+") do
-    local k, v = entry:match("^([^=]*)=(.*)$")
-    if k then env[k] = v end
+  if not ambient_cache then
+    local p = io.popen("env -0")
+    local data = p:read("*a")
+    p:close()
+    ambient_cache = {}
+    for entry in data:gmatch("[^%z]+") do
+      local k, v = entry:match("^([^=]*)=(.*)$")
+      if k then ambient_cache[k] = v end
+    end
   end
+  local env = {}
+  for k, v in pairs(ambient_cache) do env[k] = v end
   return env
 end
 
@@ -181,10 +178,7 @@ end
 
 -- ---------------------------------------------------------------- files
 function H.tmpdir(prefix)
-  local base = os.getenv("TAMLINUX_TEST_SCRATCH") or os.getenv("TMPDIR") or "/tmp"
-  local p = io.popen("mktemp -d " .. H.q(base .. "/" .. (prefix or "tamtest") .. ".XXXXXX"))
-  local dir = p:read("*l")
-  p:close()
+  local dir = P.tmpdir(prefix or "tamtest")
   H._tmpdirs = H._tmpdirs or {}
   H._tmpdirs[#H._tmpdirs + 1] = dir
   return dir
@@ -211,42 +205,52 @@ function H.read(path)
 end
 
 function H.exists(path)
-  local r = H.run({ "test", "-e", path })
-  return r.code == 0
+  return file_type(path) ~= nil
 end
 
 function H.isfile(path)
-  local r = H.run({ "test", "-f", path })
-  return r.code == 0
+  return file_type(path) == 0x8000
 end
 
 function H.isdir(path)
-  local r = H.run({ "test", "-d", path })
-  return r.code == 0
+  return file_type(path) == 0x4000
 end
 
 function H.islink(path)
-  local r = H.run({ "test", "-L", path })
-  return r.code == 0
+  return file_type(path, true) == 0xA000
+end
+
+function H.executable(path)
+  return file_type(path) == 0x8000 and FC.tam_h_access(path, 1) == 0
 end
 
 function H.readlink(path)
-  local r = H.run({ "readlink", "--", path })
-  if r.code ~= 0 then return nil end
-  return (r.out:gsub("\n$", ""))
+  local buffer = ffi.new("char[4096]")
+  local n = tonumber(FC.tam_h_readlink(path, buffer, 4096))
+  if n < 0 then return nil end
+  return ffi.string(buffer, n)
 end
 
 function H.symlink(target, link)
-  local r = H.run({ "ln", "-s", "--", target, link })
-  assert(r.code == 0, "ln -s failed: " .. r.err)
+  assert(FC.tam_h_symlink(target, link) == 0, "ln -s failed: " .. link .. ": " .. errstr())
 end
 
 function H.mkdirp(path)
-  local r = H.run({ "mkdir", "-p", "--", path })
-  assert(r.code == 0, "mkdir -p failed: " .. r.err)
+  local sofar = path:sub(1, 1) == "/" and "" or "."
+  for part in path:gmatch("[^/]+") do
+    sofar = sofar .. "/" .. part
+    if FC.tam_h_mkdir(sofar, tonumber("777", 8)) ~= 0 and not H.isdir(sofar) then
+      error("mkdir -p failed: " .. path .. ": " .. errstr())
+    end
+  end
 end
 
 function H.chmod(mode, path)
+  local bits = tostring(mode):match("^[0-7]+$") and tonumber(mode, 8)
+  if bits then
+    assert(FC.tam_h_chmod(path, bits) == 0, "chmod failed: " .. path .. ": " .. errstr())
+    return
+  end
   local r = H.run({ "chmod", mode, "--", path })
   assert(r.code == 0, "chmod failed: " .. r.err)
 end

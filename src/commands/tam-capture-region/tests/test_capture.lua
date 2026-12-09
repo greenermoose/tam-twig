@@ -207,24 +207,22 @@ local function setup(root_dir)
     "tam-copy", "gpu-screen-recorder", "ffmpeg", "ffprobe", "mpv",
     "v4l2-ctl", "pkill", "pgrep", "tam-notification-send", "tam-shell",
     "tam-menu-select", "tensaku" }
+  local chmod = { "chmod", "755" }
   for _, name in ipairs(names) do
     P.write(bin .. "/" .. name, STUB)
-    P.run({ "chmod", "755", bin .. "/" .. name })
+    chmod[#chmod + 1] = bin .. "/" .. name
   end
+  P.run(chmod)
+  -- Link every tam-capture-*/tam-capture-* script with one find and one ln
+  -- per checkout; tam-stem links are made second and win, as before.
   local function link_helpers(commands)
-    local r = P.run({ "ls", commands })
-    for d in (r.stdout or ""):gmatch("[^\n]+") do
-      if d:sub(1, 12) == "tam-capture-" then
-        local inner = P.run({ "ls", commands .. "/" .. d })
-        for f in (inner.stdout or ""):gmatch("[^\n]+") do
-          if f:sub(1, 12) == "tam-capture-" then
-            local src = commands .. "/" .. d .. "/" .. f
-            if P.run({ "test", "-f", src }).code == 0 then
-              P.run({ "ln", "-sf", src, bin .. "/" .. f })
-            end
-          end
-        end
-      end
+    local r = P.run({ "find", commands, "-mindepth", "2", "-maxdepth", "2", "-type", "f",
+      "-path", commands .. "/tam-capture-*/tam-capture-*" })
+    local ln = { "ln", "-sf", "--" }
+    for src in (r.stdout or ""):gmatch("[^\n]+") do ln[#ln + 1] = src end
+    if #ln > 3 then
+      ln[#ln + 1] = bin .. "/"
+      P.run(ln)
     end
   end
   link_helpers(commands_dir)
@@ -468,7 +466,9 @@ end)
 
 S.test("record stalled start is bounded", function()
   with_capture(function(c)
-    T.neq(run_helper(c, "screenrecording", { "--fullscreen" }, { RECORDER_STALL = "1" }, false).code, 0)
+    -- A half-second bound keeps the test short; the default is five seconds.
+    T.neq(run_helper(c, "screenrecording", { "--fullscreen" },
+      { RECORDER_STALL = "1", TAMLINUX_RECORDER_START_TIMEOUT = "5" }, false).code, 0)
     assert_dead(c, "recorder-pid")
     local r = P.run({ "ls", "-A", c.root .. "/Videos" })
     T.eq(trim_str(r.stdout), "")

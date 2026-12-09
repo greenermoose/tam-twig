@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-08, with W64
+Updated: 2026-12-09, with W65
 
 STATE
+
+  W65 (0.4.16) cuts make test-session from 210 s to 34 s: the test
+  harness uses fork/exec and FFI file calls instead of shells, fixtures
+  resolve programs once, and a failed grim ends a capture at once.
 
   W64 (0.4.15) routes widget functions through tam-shell (tam-shell
   fred.weather refresh) and reports on stderr, even with -q, every call

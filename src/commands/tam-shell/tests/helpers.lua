@@ -491,10 +491,11 @@ function M.install_prefix(names)
   end
   -- tam-menu installed from product desktop/menu (desktop suite setupClass)
   local menu_src = root .. "/src/desktop/menu/tam-menu"
-  if P.run({ "test", "-f", menu_src }).code == 0 then
+  if not installed_names["tam-menu"] and P.run({ "test", "-f", menu_src }).code == 0 then
     P.run({ "mkdir", "-p", prefix .. "/bin" })
     P.run({ "cp", menu_src, prefix .. "/bin/tam-menu" })
     P.run({ "chmod", "755", prefix .. "/bin/tam-menu" })
+    installed_names["tam-menu"] = true
   end
   return prefix
 end
@@ -502,33 +503,51 @@ local COREUTILS = { "readlink", "ls", "grep", "head", "timeout", "mktemp",
   "rm", "cat", "sleep", "perl", "basename", "jq", "date", "cp",
   "touch", "cmp", "install", "sed", "rmdir", "id",
   "find", "sha1sum", "cut", "dirname", "mkdir", "mv", "awk" }
+-- Program paths do not change during a run: resolve each name once.
+local resolved = {}
+local function resolve(progs)
+  local missing = {}
+  for _, prog in ipairs(progs) do
+    if not resolved[prog] then missing[#missing + 1] = prog end
+  end
+  if #missing > 0 then
+    local argv = { "sh", "-c", 'for p; do command -v "$p" || echo "!$p"; done', "sh" }
+    for _, prog in ipairs(missing) do argv[#argv + 1] = prog end
+    local lines = P.run(argv).stdout
+    local i = 0
+    for line in lines:gmatch("[^\n]+") do
+      i = i + 1
+      assert(line:sub(1, 1) ~= "!", "Helper tests require " .. missing[i])
+      resolved[missing[i]] = line
+    end
+    assert(i == #missing, "Helper tests could not resolve " .. table.concat(missing, " "))
+  end
+end
+-- One ln call links every program into bin; command -v returns a path
+-- whose basename is the program name, so each link keeps its name.
+local function link_programs(progs, bin)
+  resolve(progs)
+  local argv = { "ln", "-sf", "--" }
+  for _, prog in ipairs(progs) do argv[#argv + 1] = resolved[prog] end
+  argv[#argv + 1] = bin .. "/"
+  local r = P.run(argv)
+  assert(r.code == 0, "linking helper programs failed: " .. r.stderr)
+end
 function M.make_ctx(root_dir, opts)
   opts = opts or {}
   local prefix = M.install_prefix(opts.install_names or M.DESKTOP_NAMES)
   local bin = root_dir .. "/bin"
   local home = root_dir .. "/home"
   local config = root_dir .. "/config"
-  P.run({ "mkdir", "-p", bin })
-  P.run({ "mkdir", "-p", home })
-  P.run({ "mkdir", "-p", root_dir .. "/runtime" })
   -- immutable shell fixture (managed_shell symlink under share)
   local real_shell = root_dir .. "/immutable-shell"
-  P.run({ "mkdir", "-p", real_shell })
+  P.run({ "mkdir", "-p", bin, home, root_dir .. "/runtime", real_shell, root_dir .. "/share/tamlinux" })
   P.write(real_shell .. "/shell.qml", "")
-  P.run({ "mkdir", "-p", root_dir .. "/share/tamlinux" })
   P.run({ "ln", "-sfn", real_shell, root_dir .. "/share/tamlinux/shell" })
-  for _, prog in ipairs(COREUTILS) do
-    local target = P.run({ "sh", "-c", "command -v " .. prog }).stdout:match("^([^\n]+)")
-    assert(target, "Helper tests require " .. prog)
-    P.run({ "ln", "-sf", target, bin .. "/" .. prog })
-  end
-  if opts.extra_coreutils then
-    for _, prog in ipairs(opts.extra_coreutils) do
-      local target = P.run({ "sh", "-c", "command -v " .. prog }).stdout:match("^([^\n]+)")
-      assert(target, "Helper tests require " .. prog)
-      P.run({ "ln", "-sf", target, bin .. "/" .. prog })
-    end
-  end
+  local progs = {}
+  for _, prog in ipairs(COREUTILS) do progs[#progs + 1] = prog end
+  for _, prog in ipairs(opts.extra_coreutils or {}) do progs[#progs + 1] = prog end
+  link_programs(progs, bin)
   local env = {
     HOME = home, XDG_CONFIG_HOME = config,
     XDG_DATA_HOME = root_dir .. "/share",
@@ -541,7 +560,7 @@ function M.make_ctx(root_dir, opts)
   if opts.env then for k, v in pairs(opts.env) do env[k] = v end end
   local ctx = { root = root_dir, temp = root_dir, bin = bin, home = home, config = config, prefix = prefix, env = env }
   function ctx.write_stub(name, source)
-    P.run({ "rm", "-f", bin .. "/" .. name })
+    os.remove(bin .. "/" .. name)
     P.write(bin .. "/" .. name, source)
     P.run({ "chmod", "755", bin .. "/" .. name })
   end

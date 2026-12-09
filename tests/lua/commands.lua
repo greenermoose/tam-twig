@@ -27,7 +27,16 @@ function M.path(name)
 end
 
 -- Every command directory name with a script of the same name, twig first.
+-- The checkouts do not change during a run, so the scan happens once.
+local each_cache
 function M.each()
+  if not each_cache then each_cache = M.scan() end
+  local out = {}
+  for i, command in ipairs(each_cache) do out[i] = { name = command.name, exe = command.exe } end
+  return out
+end
+
+function M.scan()
   local seen, out = {}, {}
   for _, dir in ipairs(M.dirs()) do
     if H.isdir(dir) then
