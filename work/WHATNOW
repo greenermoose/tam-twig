@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-09, with W65
+Updated: 2026-12-12, with W66
 
 STATE
+
+  W66 lets the desktop-mode headless test follow the compositor's
+  socket name (tam-pane 0.8.30 uses wayland-1). Test only.
 
   W65 (0.4.16) cuts make test-session from 210 s to 34 s: the test
   harness uses fork/exec and FFI file calls instead of shells, fixtures

@@ -1,0 +1,22 @@
+W66 HEADLESS TEST SOCKET NAME
+
+Date: 2026-12-12
+AI harness: Claude Code 2.1.346
+AI model: claude-sonnet-5-5
+Commits: This commit.
+
+GUIDANCE
+
+  Fred: "Then package up and test Tamlinux 0.7.26." (excerpt)
+
+DONE
+
+  - test_desktop_mode_headless assumed the compositor's socket is
+    wayland-0. tam-pane 0.8.30's native server starts at wayland-1, so
+    three tests timed out. The test now reads the name the compositor
+    created in its private runtime directory. Test only; the version
+    stays 0.4.17. make test passes.
+
+FAILED
+
+  Nothing.

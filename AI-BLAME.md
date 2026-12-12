@@ -63,3 +63,6 @@ describes:
 
 Codex 0.173.0 with gpt-6.2-sol assisted with the
 [LuaJIT test migration](work/W47-luajit-tests).
+
+Claude Code 2.1.346 with claude-sonnet-5-5 fixed the
+[headless test's socket name](work/W66-headless-socket-name).

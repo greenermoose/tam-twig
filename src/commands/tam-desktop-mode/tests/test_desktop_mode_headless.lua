@@ -116,9 +116,6 @@ function Session.new(tmp, config_lua, outputs)
   end
   self.cfg_path = tmp .. "/tam-pane.lua"
   P.write(self.cfg_path, config_lua)
-  self.wayland = "wayland-0"
-  self.wayland_sock = self.runtime .. "/" .. self.wayland
-  self.sock = self.runtime .. "/tam-pane/" .. self.wayland .. ".sock"
   local pane_env = {
     PATH = self.prefix .. "/bin:/usr/bin:/bin",
     HOME = self.home,
@@ -132,12 +129,21 @@ function Session.new(tmp, config_lua, outputs)
   }
   self.env = {}
   for k, v in pairs(pane_env) do self.env[k] = v end
-  self.env.TAM_PANE_SOCKET = self.sock
-  self.env.WAYLAND_DISPLAY = self.wayland
   self.procs = {}
   self.pane_proc = P.spawn({ self.pane_bin, "-c", self.cfg_path }, { env = pane_env, clear_env = true, cwd = self.work_cwd })
   self.procs[#self.procs + 1] = self.pane_proc
   local ready = wait_until(function()
+    -- The compositor picks the name: libwayland starts at wayland-0, the
+    -- native tam-pane server at wayland-1. The runtime directory is private.
+    if not self.wayland then
+      local name = (P.run({ "ls", self.runtime }).stdout or ""):match("(wayland%-%d+)")
+      if not name then return nil end
+      self.wayland = name
+      self.wayland_sock = self.runtime .. "/" .. name
+      self.sock = self.runtime .. "/tam-pane/" .. name .. ".sock"
+      self.env.TAM_PANE_SOCKET = self.sock
+      self.env.WAYLAND_DISPLAY = name
+    end
     if P.run({ "test", "-e", self.wayland_sock }).code ~= 0 then return nil end
     if P.run({ "test", "-e", self.sock }).code ~= 0 then return nil end
     local res = self:pane_msg("monitors")
