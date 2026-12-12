@@ -66,3 +66,6 @@ Codex 0.173.0 with gpt-6.2-sol assisted with the
 
 Claude Code 2.1.346 with claude-sonnet-5-5 fixed the
 [headless test's socket name](work/W66-headless-socket-name).
+
+Codex 0.177.3 with gpt-6.2-sol fixed the desktop test's terminal close
+argument. [W67](work/W67-test-battery-close).

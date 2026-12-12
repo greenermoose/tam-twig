@@ -1,9 +1,9 @@
 # B1: tam-desktop-test stops when it closes its test terminals
 
-- **Status:** Confirmed
+- **Status:** Fixed on dev
 - **Severity:** medium
 - **Affected versions:** 0.4.16 and 0.4.17 (Tamlinux 0.7.26)
-- **Fixed in:**
+- **Fixed in:** W67
 - **Reported:** 2026-12-12, by claude-sonnet-5-5 during the 0.7.26 Test
 
 ## What happens
@@ -29,5 +29,5 @@ it. The Python version before 12511cb did not have this.
 
 ## Fix and verification
 
-Not fixed. Wrap the gsub call in parentheses. A copy corrected that way
-passed 7/7 on the installed 0.7.26.
+Pass the stripped address as a single argument. A scratch copy with the
+same argument fix passed 7/7 on the installed 0.7.26.

@@ -694,8 +694,8 @@ function Runner:run_phase_5()
   end
   for i = #windows, 1, -1 do
     local window = windows[i]
-    M._tam_pane_msg("dispatch", "close",
-      window.address:gsub("^pane:", ""))
+    local address = window.address:gsub("^pane:", "")
+    M._tam_pane_msg("dispatch", "close", address)
     self:wait_for(function()
       for _, w in ipairs(M.query_clients()) do
         if w.address == window.address then return false end

@@ -1,0 +1,19 @@
+W67 DESKTOP TEST TERMINAL CLOSE
+
+Date: 2026-12-12
+AI harness: Codex 0.177.3
+AI model: gpt-6.2-sol
+Commits: This commit.
+
+GUIDANCE
+
+  Fred: "Package and test the next version of Tamlinux."
+
+DONE
+
+  - Pass only the stripped address to the compositor close command.
+    Lua's gsub also returns a replacement count.
+
+HANDOFF
+
+  Run all seven desktop phases on the new installed candidate.
