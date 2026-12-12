@@ -9,6 +9,15 @@ fi
 if [ -z "${TAM_PANE_SOCKET:-}" ]; then
   exec "$@"
 fi
+# Name the scope here. Left to itself, systemd-run names it after this
+# process (run-p<PID>-i<ID>.scope). A caller that is already a scope's
+# process and execs us keeps the same PID and owns that name: tam-dock runs
+# a menu action as `systemd-run --scope -- bash -lc 'tam-app -- cursor'`,
+# and bash execs a lone command. The start then fails with "already loaded"
+# and the app never runs.
+app=$(basename -- "$1" | tr -c 'A-Za-z0-9_.\n' _)
+id=$(tr -d '-' </proc/sys/kernel/random/uuid)
 exec /usr/bin/systemd-run --user --scope --quiet --collect --slice=app.slice \
+  --unit="app-tam-$app-$id.scope" \
   --property=PartOf=tam-pane-session.target --property=Requisite=tam-pane-session.target \
   --property=After=tam-pane-session.target -- "$@"
