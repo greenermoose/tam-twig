@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-12, with W67
+Updated: 2026-12-13, with Bear Swamp 0.8.0 prep
 
 STATE
+
+  Northern Torch is closing at Tamlinux 0.7.27 and Bear Swamp (0.8.0)
+  preparation has started. Upcoming Bear Swamp Mac trials will exercise
+  tam-twig on compact 1366×768 (MacBookAir6,1) and HiDPI 2880×1800
+  (MacBookPro11,3) displays.
 
   W67 fixes the desktop test passing an extra argument when it closes
   its test terminals. Choose an empty slot on the focused output.
