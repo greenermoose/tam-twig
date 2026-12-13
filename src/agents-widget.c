@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 #include <tam.h>
 
-#define AGENTS_VERSION "2.0.9"
+#define AGENTS_VERSION "2.0.10"
 
 enum {
 	JSON_LIMIT = 262144,
