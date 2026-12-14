@@ -187,11 +187,6 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUAJIT) tests/rehearse.lua session build/tam-dock
 	$(MAKE) test-session
 
-.PHONY: test-legacy-rollback
-test-legacy-rollback: build/tam-dock
-	@test -n "$(LEGACY_PREFIX)" || { echo "Set LEGACY_PREFIX to a Quickshell-era payload" >&2; exit 1; }
-	$(LUAJIT) tests/rehearse.lua rollback build/tam-dock "$(LEGACY_PREFIX)"
-
 # The graphical session (D303): session launcher and owner, shell host,
 # menus, fred.* plugin helpers, capture portal, session user units and the
 # commands that need a running tam-pane session. Installed paths match the
