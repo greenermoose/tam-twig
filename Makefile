@@ -29,8 +29,7 @@ endif
 all: build/tam-dock clipboard
 
 WAYLAND_SCANNER ?= wayland-scanner
-WAYLAND_PROTOCOLS = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
-CLIP_XML = $(WAYLAND_PROTOCOLS)/staging/ext-data-control/ext-data-control-v1.xml
+CLIP_XML = protocols/ext-data-control-v1.xml
 CLIP_HEADER = build/clipboard/ext-data-control-v1-client.h
 CLIP_PROTOCOL = build/clipboard/ext-data-control-v1.c
 CLIP_PROGRAMS = tam-copy tam-paste wl-copy wl-paste
