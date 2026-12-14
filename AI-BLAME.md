@@ -69,3 +69,7 @@ Claude Code 2.1.346 with claude-sonnet-5-5 fixed the
 
 Codex 0.177.3 with gpt-6.2-sol fixed the desktop test's terminal close
 argument. [W67](work/W67-test-battery-close).
+
+Muse Code 1.4.28 with muse-ember-1.1 fixed the fred.agents collectors'
+JSON null decoding (fred.agents 2.0.11).
+[W68](work/W68-agents-null-decode).

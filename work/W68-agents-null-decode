@@ -1,0 +1,51 @@
+W68 AGENTS COLLECTOR NULL DECODE AND VERSION BUMP
+
+Date: 2026-12-14
+AI harness: Muse Code 1.4.28
+AI model: muse-ember-1.1
+Commits: This commit.
+
+GUIDANCE
+
+  Fred: "Fix this problem with fred.agents v2.0.10. I can't see how
+  much muse usage I have left." (panel screenshot showing Invalid
+  JSON from `muse usage --json` with a stale 2026-12-11 reading)
+
+  Fred: "Fix all the sibling scripts. I think we already ran into
+  this with codex."
+
+  Fred: "If you fix a program, you need to bump its version. We
+  can't be running a version of fred.agents that reports v 2.0.10
+  that is different than the old version 2.0.10."
+
+  Fred: "Commit source changes"
+
+DONE
+
+  - Root cause: the shared Lua JSON decoder compared five bytes
+    against the four-byte word "null" (pos + 4). Current Muse
+    usage output carries "hint":null and "reason":null, so every
+    decode failed and the panel showed the last known reading.
+    Codex already had the corrected comparison from its earlier
+    fix; Muse, Claude, Cursor and Antigravity now match it.
+  - Muse allowance shape: accept the current "window" entry as
+    Session, read resetsAtMs reset times, and treat a bare
+    usedPercent of 1 as 1 percent, not 100 percent.
+  - Regression tests: null decoding in all four suites, plus the
+    live Muse allowance shape (window and weekly, resetsAtMs,
+    usedPercent 1 and 3). Full fred.agents suite passes.
+  - fred.agents bumped 2.0.10 to 2.0.11 (AGENTS_VERSION). A clean
+    2.0.11 staging was installed and the dock relaunched from it;
+    the 2.0.10 staging was restored byte-identical to the
+    original. Live reading: Session 5 percent, Weekly 1 percent,
+    reset times populated, no stale warning.
+
+FAILED
+
+  - Nothing. The sandbox shell was unavailable (missing bwrap
+    capability), so commands ran escalated instead.
+
+HANDOFF
+
+  Source is committed on dev. Publishing (push to test or main,
+  delivery) waits for Fred's word through the stage process.

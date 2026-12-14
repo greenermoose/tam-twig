@@ -76,4 +76,26 @@ T("parse allowance windows", function()
   H.almost_eq(limits[2].percent, 0.18, 7)
 end)
 
+T("json_decode handles null fields", function()
+  local v, e = M.json_decode('{"hint":null,"reason":null,"allowance":{"tier":"pro"}}')
+  H.ok(e == nil, tostring(e))
+  H.eq(v.hint, M.JSON_NULL)
+  H.eq(v.allowance.tier, "pro")
+end)
+
+T("parse allowance live muse shape", function()
+  local limits, tier = M.parse_allowance(M.json_decode(
+    '{"tier":"Muse Code Everyday Usage",'
+    .. '"window":{"usedPercent":3,"resetsAtMs":1797302539000},'
+    .. '"weekly":{"usedPercent":1,"resetsAtMs":1797811200000}}'))
+  H.eq(tier, "Muse Code Everyday Usage")
+  H.eq(#limits, 2)
+  H.eq(limits[1].label, "Session")
+  H.almost_eq(limits[1].percent, 0.03, 7)
+  H.ok(limits[1].resetsAt ~= "", "session resetsAt populated")
+  H.eq(limits[2].label, "Weekly")
+  H.almost_eq(limits[2].percent, 0.01, 7)
+  H.ok(limits[2].resetsAt ~= "", "weekly resetsAt populated")
+end)
+
 return T

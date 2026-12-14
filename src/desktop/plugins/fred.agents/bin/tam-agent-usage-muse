@@ -193,7 +193,7 @@ local function json_decode(s)
       return parse_string()
     elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
     elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
-    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return JSON_NULL
     else
       local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
       if not num then return nil, "invalid value" end
@@ -848,8 +848,9 @@ function M.parse_window_entry(entry, default_label)
   default_label = default_label or "Allowance"
   if type(entry) ~= "table" or is_null(entry) then return nil end
   local raw_pct = nil
+  local pct_is_points = false
   for _, key in ipairs({ "usedPercent", "used_percent", "percentUsed", "percent_used", "percent" }) do
-    if entry[key] ~= nil and not is_null(entry[key]) then raw_pct = entry[key]; break end
+    if entry[key] ~= nil and not is_null(entry[key]) then raw_pct = entry[key]; pct_is_points = true; break end
   end
   if raw_pct == nil then
     for _, key in ipairs({ "remainingPercent", "remaining_percent" }) do
@@ -864,7 +865,9 @@ function M.parse_window_entry(entry, default_label)
     local u, l = float_value(entry.used), float_value(entry.limit)
     if u and l and l ~= 0 then raw_pct = u / l end
   end
+  -- Muse sends integer percents (0-100); a bare 1 is 1%, not 100%.
   local pct = normalize_percent(raw_pct)
+  if pct_is_points and float_value(raw_pct) == 1.0 then pct = 0.01 end
   if pct < 0 then return nil end
   local label = trim(tostring(entry.label or entry.title or entry.name or ""))
   if label == "" then
@@ -876,6 +879,7 @@ function M.parse_window_entry(entry, default_label)
   end
   local reset = entry.resetsAt or entry.resets_at or entry.resetAt or entry.reset_at
     or entry.windowResetsAt or entry.window_resets_at
+    or entry.resetsAtMs or entry.resets_at_ms or entry.resetAtMs or entry.windowResetsAtMs
   return obj({ label = label, percent = pct, resetsAt = normalize_reset_at(reset) })
 end
 
@@ -891,7 +895,7 @@ function M.parse_allowance(allowance)
     end
   end
   if #limits == 0 then
-    for _, pair in ipairs({ { "primary", "Session" }, { "secondary", "Weekly" }, { "session", "Session" }, { "weekly", "Weekly" }, { "monthly", "Monthly" } }) do
+    for _, pair in ipairs({ { "primary", "Session" }, { "secondary", "Weekly" }, { "session", "Session" }, { "window", "Session" }, { "weekly", "Weekly" }, { "monthly", "Monthly" } }) do
       local sub = allowance[pair[1]]
       if type(sub) == "table" and not is_null(sub) then
         local w = M.parse_window_entry(sub, pair[2])

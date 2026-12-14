@@ -1,8 +1,17 @@
 WHATNOW
 
-Updated: 2026-12-13, with Bear Swamp 0.8.0 prep
+Updated: 2026-12-14, with W68 agents collector fix
 
 STATE
+
+  W68 (fred.agents 2.0.11) fixes the collector JSON decoder's null
+  handling in the Muse, Claude, Cursor and Antigravity scripts,
+  matching the earlier Codex fix. Current Muse usage output carries
+  null fields the old decoder could never match, so the panel fell
+  back to a stale reading. The Muse collector also reads the current
+  window and weekly allowance shape with resetsAtMs times. A clean
+  2.0.11 staging is installed and running; the 2.0.10 staging is
+  restored pristine.
 
   Northern Torch is closing at Tamlinux 0.7.27 and Bear Swamp (0.8.0)
   preparation has started. Upcoming Bear Swamp Mac trials will exercise

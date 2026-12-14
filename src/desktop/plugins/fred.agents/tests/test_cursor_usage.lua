@@ -114,4 +114,13 @@ T("401 triggers refresh and retries probe", function()
   H.eq(res.limits[1].percent, 1.0)
 end)
 
+T("json_decode handles null fields", function()
+  local v, e = M.json_decode('{"a":null,"b":[null,true,false]}')
+  H.ok(e == nil, tostring(e))
+  H.eq(v.a, M.JSON_NULL)
+  H.eq(v.b[1], M.JSON_NULL)
+  H.eq(v.b[2], true)
+  H.eq(v.b[3], false)
+end)
+
 return T

@@ -194,7 +194,7 @@ local function json_decode(s)
       return parse_string()
     elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
     elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
-    elseif s:sub(pos, pos + 4) == "null" then pos = pos + 4; return JSON_NULL
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return JSON_NULL
     else
       local num = s:match("^%-?%d+%.?%d*[eE][%+%-]?%d+", pos) or s:match("^%-?%d+%.?%d*", pos)
       if not num then return nil, "invalid value" end
