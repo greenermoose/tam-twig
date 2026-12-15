@@ -1,5 +1,7 @@
 # tam-dock 0.3.10 parity-trial rehearsal
 
+**Status:** Done. Rehearsed for 0.3.10; Fred's trial passed with Tamlinux 0.7.27.
+
 ## Goal
 
 Run the next tam-dock slice: the agent-executable half of 0.3.10 — a

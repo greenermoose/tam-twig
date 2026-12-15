@@ -1,6 +1,6 @@
 # P04 Go search and actions
 
-**Status:** Planned after PH03. Current development version is 0.1.0.
+**Status:** Planned after PH03. Not started at 0.4.21.
 
 ## Goal
 

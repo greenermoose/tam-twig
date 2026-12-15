@@ -1,3 +1,5 @@
+**Status:** Done. Landed as 0.3.8 ([W31](../work/W31-native-tray)).
+
 ## Goal
 
 Port the `tamlinux.tray` widget to tam-dock in 0.3.8, following the 0.3.1–0.3.7 slice pattern: one milestone, `VERSION` reads 0.3.8, no progressive-icon or power/tray-menu-scope changes bundled in.

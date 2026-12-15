@@ -1,5 +1,7 @@
 # tam-dock indicator icons (plan)
 
+**Status:** Done. The indicators show icons (`0fffbc8`).
+
 ## Goal
 
 Make `tam-dock` (built from `tam-twig`) render the `tamlinux.indicators` group as icons, matching the Quickshell dock, instead of the current text buttons (`Record`, `Reminder`, `Night Light`, `DND`, `Stay Awake`).

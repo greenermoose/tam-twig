@@ -1,6 +1,6 @@
 # P06 Edge reveal and polish
 
-**Status:** Planned after PH05. Current development version is 0.1.0.
+**Status:** Planned after PH05. Not started at 0.4.21.
 
 ## Goal
 

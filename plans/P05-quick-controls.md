@@ -1,6 +1,6 @@
 # P05 Quick controls
 
-**Status:** Planned after PH04. Current development version is 0.1.0.
+**Status:** Planned after PH04. Not started at 0.4.21.
 
 ## Goal
 

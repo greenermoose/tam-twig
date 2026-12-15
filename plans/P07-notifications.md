@@ -2,7 +2,7 @@
 
 **Status:** Not started. tam-twig 0.4.15 routes the calls it can and
 reports the rest (W64). Phase PH07; version numbers are set when Fred
-places the phase.
+places the phase. PH02, which it was to follow, is done.
 
 ## Goal
 

@@ -1,6 +1,9 @@
 # P02 Desktop parity
 
-**Status:** In progress on dev at 0.4.3 (development rehearsed, Fred's desktop parity trial pending).
+**Status:** Done. Fred accepted the dock and its widgets in daily use with
+Tamlinux 0.7.27 on 2026-12-13. Quickshell is retired, so the rollback to it
+that 0.4.3 rehearsed no longer applies. Mirror mode and live theme switching
+failed in that trial and are Tamlinux 0.9 work.
 
 ## Goal
 

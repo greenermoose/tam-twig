@@ -1,6 +1,6 @@
 # P03 Grouped app switching
 
-**Status:** Planned after PH02. Current development version is 0.1.0.
+**Status:** Planned; PH02 is done. Not started at 0.4.21.
 
 ## Goal
 

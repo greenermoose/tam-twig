@@ -1,3 +1,5 @@
+**Status:** Done. Landed as 0.3.7 ([W30](../work/W30-native-display)).
+
 ## Goal
 
 Do the next `tam-dock` work slice: port the display widget in 0.3.7, following the 0.3.1–0.3.6 pattern, while leaving seat-safe progressive bar icons and the pending desktop trials untouched.

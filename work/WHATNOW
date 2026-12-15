@@ -17,10 +17,8 @@ STATE
   2.0.11 staging is installed and running; the 2.0.10 staging is
   restored pristine.
 
-  Northern Torch is closing at Tamlinux 0.7.27 and Bear Swamp (0.8.0)
-  preparation has started. Upcoming Bear Swamp Mac trials will exercise
-  tam-twig on compact 1366×768 (MacBookAir6,1) and HiDPI 2880×1800
-  (MacBookPro11,3) displays.
+  Tamlinux 0.7.27 released the dock and closed PH02. 0.4.21 is in the
+  Tamlinux 0.8.4 Test and ran on 1366x768 and 2880x1800 Mac displays.
 
   W67 fixes the desktop test passing an extra argument when it closes
   its test terminals. Choose an empty slot on the focused output.

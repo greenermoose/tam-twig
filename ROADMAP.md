@@ -3,7 +3,7 @@
 tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
 - **Current version:** 0.4.21 on dev. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
-- **Next** — Complete Fred's desktop trials for the remaining PH02 widgets/panels and proceed to PH03 grouped app switching. (D303 moved the graphical session and capture portal here from `tam-stem`.)
+- **Next** — PH03 grouped app switching, unless Fred places PH07 (notifications and on-screen display) first. (D303 moved the graphical session and capture portal here from `tam-stem`.)
 - **Versioning** — Bump the patch version with each code change in a development series. Each minor series starts at patch 0. Planned patch numbers show the intended order and may move as work lands. The phase plans describe the scope and acceptance checks for each series. Tamlinux releases have their own version sequence.
 
 ## Phase summary
@@ -11,7 +11,7 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 | Phase | Versions | Goal | Plan | Status |
 | --- | --- | --- | --- | --- |
 | PH01 | 0.1.x–0.2.0 | Native layout and menu parity | [P01](plans/P01-native-dock.md) | Complete |
-| PH02 | 0.2.1–0.4.x | Widget and panel parity and session integration | [P02](plans/P02-desktop-parity.md) | In progress |
+| PH02 | 0.2.1–0.4.x | Widget and panel parity and session integration | [P02](plans/P02-desktop-parity.md) | Done (accepted in Tamlinux 0.7.27, 2026-12-13) |
 | PH03 | 0.5.x | Optional grouped app switching | [P03](plans/P03-grouped-app-switching.md) | Planned |
 | PH04 | 0.6.x | Go search, actions, and window switching | [P04](plans/P04-go-search.md) | Planned |
 | PH05 | 0.7.x | Quick controls for network, audio, and display | [P05](plans/P05-quick-controls.md) | Planned |
@@ -42,6 +42,11 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 Exercise both edges, asymmetric groups, narrow and mixed-scale outputs, and output removal and return. Change the edge or hide the bar with a popup open and verify it closes before its anchor disappears. Verify the configured work area and that widget clicks still invoke their own actions.
 
 ### Phase PH02 — Desktop parity — [P02](plans/P02-desktop-parity.md)
+
+Fred checked the dock widgets on three computers and accepted the dock with
+Tamlinux 0.7.27 on 2026-12-13. That closes the "desktop trial pending" rows
+below, which keep the state they had when each version landed. Mirror mode and
+live theme switching failed in the same trial and move to Tamlinux 0.9.
 
 #### 0.2.x — Menu parity and first native widgets
 
