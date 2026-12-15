@@ -192,7 +192,7 @@ function M.run(argv, deps)
   local runtime = d.getenv("XDG_RUNTIME_DIR")
   if not runtime then key_error("XDG_RUNTIME_DIR") end
   local path = runtime .. "/tam-pane-session.lock"
-  local fd = C.open(path, O_CREAT + O_RDWR + O_NOFOLLOW + O_CLOEXEC, 384)
+  local fd = C.open(path, O_CREAT + O_RDWR + O_NOFOLLOW + O_CLOEXEC, ffi.cast("unsigned int", 384))
   if fd < 0 then
     local e = ffi.errno()
     error(("[Errno %d] %s: '%s'"):format(e, ffi.string(C.strerror(e)), path), 0)

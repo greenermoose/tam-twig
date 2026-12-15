@@ -78,6 +78,25 @@ T("run sends the compositor's messages to the journal", function()
   end
   H.eq(tail, { "/usr/bin/systemd-cat", "--identifier=tam-pane", "--level-prefix=true", "--",
     "/usr/bin/tam-pane", "-c", "/cfg/tam-pane.lua" })
+  local lock = tmp .. "/tam-pane-session.lock"
+  local mode = H.run({ "stat", "-c", "%a", lock }).out:gsub("%s+$", "")
+  H.eq(mode, "600", "session lock must be created with mode 0600, not 0000")
+  -- A second launch in the same runtime dir must succeed after the first exits.
+  local code2 = owner.run({ "/usr/bin/tam-pane", "-c", "/cfg/tam-pane.lua" }, {
+    getenv = function(k)
+      if k == "XDG_RUNTIME_DIR" then return tmp end
+      return nil
+    end,
+    run = function(argv, opts) return 0 end,
+    popen = function(argv) return handle end,
+    initialize = function() end,
+    clear_environment = function() end,
+    install_signals = function() return nil end,
+    stopping = function() return false end,
+    now = function() return 0 end,
+    sleep = function() end,
+  })
+  H.eq(code2, 0)
 end)
 
 T("ready refuses missing socket without changing user manager", function()
