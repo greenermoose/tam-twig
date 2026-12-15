@@ -113,6 +113,14 @@ T("ready refuses missing socket without changing user manager", function()
   H.eq(calls, {})
 end)
 
+T("command timeout stops a silent child", function()
+  local start = os.time()
+  H.raises_like(function()
+    gate._run_cmd({ "/bin/sh", "-c", "exec sleep 5" }, { stdout = "capture", timeout = 0.2 })
+  end, "timed out")
+  H.eq(os.time() - start < 4, true)
+end)
+
 T("slow stopping session waits and timeout refuses start", function()
   local now = 0
   local function sleep(seconds) now = now + seconds end

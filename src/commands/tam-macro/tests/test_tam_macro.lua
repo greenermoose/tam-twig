@@ -58,7 +58,7 @@ S.test("version", function()
   T.with_tempdir(function(dir)
     local r = run_cmd(base_env(dir), "--version")
     T.eq(r.code, 0)
-    T.contains(r.stdout, "tam-macro 0.5.0")
+    T.contains(r.stdout, "tam-macro 0.5.1")
   end)
 end)
 

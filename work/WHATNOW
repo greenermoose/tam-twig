@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-14, with W68 agents collector fix
+Updated: 2026-12-15, with W69 (0.4.21)
 
 STATE
+
+  0.4.21 (W69): created files get the mode they ask for, and the test
+  fixtures follow the move to libtam's shared Lua modules. make test
+  and make test-session pass against tam-pane 0.8.40.
 
   W68 (fred.agents 2.0.11) fixes the collector JSON decoder's null
   handling in the Muse, Claude, Cursor and Antigravity scripts,

@@ -56,6 +56,8 @@ static void test_dpms_argv_and_identify_formatting(void)
 	g_autofree char *pane = g_build_filename(tmp, "tam-pane", NULL);
 	assert(g_file_set_contents(pane, "#!/bin/sh\nexit 0\n", -1, NULL));
 	assert(g_chmod(pane, 0755) == 0);
+	/* A live session exports its own compositor, which would win. */
+	g_unsetenv("TAM_PANE_BIN");
 	g_setenv("TAMLINUX_BIN", tmp, true);
 
 	GPtrArray *argv = build_dpms_argv("DP-2", false);

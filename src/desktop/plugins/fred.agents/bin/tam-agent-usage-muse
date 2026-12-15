@@ -317,9 +317,9 @@ M._run_cmd = run_cmd
 -- ------------------------------------------------------------- fd helpers
 local function fd_open(path, flags, mode)
   local fd
-  if mode ~= nil then fd = tonumber(C.open(path, flags, mode)) else fd = tonumber(C.open(path, flags)) end
+  if mode ~= nil then fd = tonumber(C.open(path, flags, ffi.cast("unsigned int", mode))) else fd = tonumber(C.open(path, flags)) end
   if fd == nil or fd < 0 then return nil end
-  -- Variadic mode arguments do not survive LuaJIT FFI reliably; set explicitly.
+  -- The umask may have cleared bits; set the exact mode.
   if mode ~= nil then C.fchmod(fd, mode) end
   return fd
 end

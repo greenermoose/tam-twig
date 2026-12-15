@@ -755,7 +755,7 @@ function Runner:run(phases)
       end
       local lock_path
       lock_path, stop_path = M.runtime_state_paths()
-      lock_fd = ffi.C.open(lock_path, 0x441, 420) -- O_WRONLY|O_CREAT|O_APPEND, 0644
+      lock_fd = ffi.C.open(lock_path, 0x441, ffi.cast("unsigned int", 420)) -- O_WRONLY|O_CREAT|O_APPEND, 0644
       if lock_fd < 0 then fail("OSError", "cannot open test lock") end
       if ffi.C.flock(lock_fd, 6) ~= 0 then -- LOCK_EX|LOCK_NB
         ffi.C.close(lock_fd); lock_fd = nil

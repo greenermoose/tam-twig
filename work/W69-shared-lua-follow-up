@@ -1,0 +1,33 @@
+W69 FOLLOW-UP TO THE SHARED LUA MODULES
+
+Date: 2026-12-15
+AI harness: Claude Code 2.1.347
+AI model: claude-opus-5-5
+Commits: this commit.
+Continues: W68
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "continue checking muse's work and make sure tam-stem,
+  tam-twig, and tam-pane have no bugs."
+
+DONE (0.4.21)
+
+  - LuaJIT passes a bare number to a variadic C function as a double,
+    so open() took its file mode from an unrelated register. Files
+    meant to be 0600 came out with other modes. The desktop mode
+    helper, tam-macro, the agent usage collectors (fred.agents 2.0.12)
+    and the monitor helpers (fred.monitor 2.0.7) now pass an integer.
+  - wait-stopped.lua passes integers and pointers that hold when
+    another module has declared the same C functions first.
+  - Test fixtures stage libtam's lua/tam in place of the removed
+    tam_stem modules. The DNS fixture now fails when text it should
+    replace is missing; it had skipped that silently.
+  - Tests ignore TAM_PANE_BIN from the running session.
+
+VERIFIED
+
+  make test and make test-session pass, with the dock proof on both
+  edges against tam-pane 0.8.40. Two desktop mode tests skip because
+  Foot is not installed.

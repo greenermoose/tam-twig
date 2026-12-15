@@ -8,7 +8,7 @@
 
 #define MONITOR_ID "fred.monitor"
 #define MONITOR_GLYPH "\xf3\xb0\x8d\xb9" /* 󰍹 */
-#define MONITOR_VERSION "2.0.6"
+#define MONITOR_VERSION "2.0.7"
 
 void monitor_start(void (*changed)(void));
 void monitor_stop(void);

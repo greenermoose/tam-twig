@@ -169,7 +169,7 @@ local function run_cmd(argv, opts)
   local function watch(pipe, target)
     if not pipe then return end
     local flags = C.fcntl(pipe[0], F_GETFL, 0)
-    C.fcntl(pipe[0], F_SETFL, flags + O_NONBLOCK)
+    C.fcntl(pipe[0], F_SETFL, ffi.cast("int", flags + O_NONBLOCK))
     readers[#readers + 1] = { fd = pipe[0], buf = {}, done = false, target = target }
   end
   watch(out_pipe, "out")
@@ -211,7 +211,7 @@ local function run_cmd(argv, opts)
           fds[i - 1].fd = r.fd
           fds[i - 1].events = POLLIN
         end
-        C.poll(fds, #readers, 10)
+        C.poll(ffi.cast("void *", fds), #readers, 10)
       else
         sleep(0.01)
       end

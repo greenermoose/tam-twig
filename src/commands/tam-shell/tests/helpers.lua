@@ -480,6 +480,11 @@ local installed_names = {}
 function M.install_prefix(names)
   if not installed_prefix then
     installed_prefix = P.tmpdir("tam-shell-install")
+    -- tam-stem commands load libtam's shared Lua modules, which Grow stages.
+    local lua_dir = installed_prefix .. "/usr/share/tamlinux/lua"
+    assert(P.run({ "mkdir", "-p", lua_dir }).code == 0)
+    local copied = P.run({ "cp", "-r", realpath(M.twig_commands .. "/../../../libtam/lua/tam"), lua_dir })
+    assert(copied.code == 0, "stage libtam lua failed: " .. (copied.stderr or ""))
   end
   local prefix = installed_prefix .. "/usr"
   for _, name in ipairs(names or {}) do

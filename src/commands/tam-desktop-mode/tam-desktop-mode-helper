@@ -50,7 +50,7 @@ int xkb_keysym_get_name(unsigned int keysym, char *buffer, size_t size);
 ]]
 local C = ffi.C
 local M = {}
-M.VERSION = "0.5.0"
+M.VERSION = "0.5.1"
 local MAX_MACRO_TEXT = 10000
 M.MAX_MACRO_TEXT = MAX_MACRO_TEXT
 
@@ -626,7 +626,7 @@ local function atomic_write_state(filename, content)
   local temp_path = dir .. "/" .. temp_name
   local dest_path = dir .. "/" .. filename
   local existed = path_exists(temp_path)
-  local fd = C.open(temp_path, 131265, tonumber("600", 8))
+  local fd = C.open(temp_path, 131265, ffi.cast("unsigned int", tonumber("600", 8)))
   if fd < 0 then raise(temp_path .. ": " .. errno_msg()) end
   if not existed then C.fchmod(fd, tonumber("600", 8)) end
   local data = content:sub(1, 8192)
@@ -646,7 +646,7 @@ M._atomic_write_state = atomic_write_state
 local function open_lock_file(dir, name, create_mode)
   local path = dir .. "/" .. name
   local existed = path_exists(path)
-  local fd = C.open(path, 655426, create_mode or tonumber("600", 8))
+  local fd = C.open(path, 655426, ffi.cast("unsigned int", create_mode or tonumber("600", 8)))
   if fd < 0 then return nil end
   if not existed then C.fchmod(fd, create_mode or tonumber("600", 8)) end
   return fd

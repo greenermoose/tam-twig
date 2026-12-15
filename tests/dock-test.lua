@@ -20,7 +20,7 @@ function M.env()
         local key, value = entry:match("^([^=]+)=(.*)$")
         env[key] = value
     end
-    for _, key in ipairs({ "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "TAM_PANE_SOCKET",
+    for _, key in ipairs({ "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "TAM_PANE_SOCKET", "TAM_PANE_BIN",
         "TAMLINUX_MENU_DEFAULT", "TAMLINUX_MENU_EXTENSION", "TAMLINUX_OUTPUT",
         "TAMLINUX_BAR_EXCLUSIVE", "TAMLINUX_BAR_LAYOUT", "TAMLINUX_TRAY_FIXTURE" }) do
         env[key] = nil

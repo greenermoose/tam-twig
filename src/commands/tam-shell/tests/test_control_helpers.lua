@@ -30,6 +30,7 @@ local function prepl(s, from, to)
     if not a then out[#out + 1] = s:sub(pos); break end
     out[#out + 1] = s:sub(pos, a - 1); out[#out + 1] = to; pos = b + 1
   end
+  assert(#out > 1, "fixture text not found: " .. from)
   return table.concat(out)
 end
 local function which(name)
@@ -396,7 +397,7 @@ local function dns_fixture(c)
   source = prepl(source, "export PATH=/usr/bin:/bin", "export PATH=" .. c.env.PATH)
   source = prepl(source, 'require_root "$provider"', ": # recorded root authorization boundary")
   local helper = read(c.prefix .. "/share/tamlinux/native/dns_recovery.lua")
-  helper = prepl(helper, 'dir .. "/../lua/?.lua;"', string.format("%q", c.prefix .. "/share/tamlinux/lua/?.lua;"))
+  helper = prepl(helper, 'dir .. "/../lua/?.lua;', string.format("%q", c.prefix .. "/share/tamlinux/lua/?.lua;") .. ' .. "')
   helper = prepl(helper, 'M.BASE = "/var/lib/tamlinux/network-recovery"', "M.BASE = " .. string.format("%q", dns_dir .. "/recovery"))
   helper = prepl(helper, 'M.FILES = { "/etc/NetworkManager/conf.d/20-tamlinux-dns.conf", "/etc/systemd/resolved.conf" }',
     "M.FILES = { " .. string.format("%q", dns_nm) .. ", " .. string.format("%q", dns_resolved) .. " }")
