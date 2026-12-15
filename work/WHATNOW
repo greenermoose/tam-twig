@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-15, with W69 (0.4.21)
+Updated: 2026-12-15, with W70 (0.4.22)
 
 STATE
+
+  0.4.22 (W70): tam-menu-keybindings hands every option to tam-keys, so
+  --print works without the retired shell service.
 
   0.4.21 (W69): created files get the mode they ask for, and the test
   fixtures follow the move to libtam's shared Lua modules. make test

@@ -1,0 +1,25 @@
+W70 KEYBINDING COMMAND ROUTES TO TAM-KEYS
+
+Date: 2026-12-15
+AI harness: Claude Code 2.1.347
+AI model: claude-opus-5-5
+Commits: this commit.
+Continues: W63
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Fix all the problems you've found"
+
+DONE (0.4.22)
+
+  tam-menu-keybindings --print asked the retired shell service for its
+  rows and failed. The command now hands every option to tam-keys. The
+  Hyprland bind scan, --scan and the shell fallback are gone; nothing
+  called them.
+
+VERIFIED
+
+  tests/test_menu_keybindings.lua covers options, a development build
+  in ~/.local/bin, and that tam-shell is never called.
+  tam-menu-keybindings --print lists the live bindings.

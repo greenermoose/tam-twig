@@ -1,8 +1,8 @@
 # P07 Notifications and on-screen display
 
 **Status:** Not started. tam-twig 0.4.15 routes the calls it can and
-reports the rest (W64). Phase PH07; version numbers are set when Fred
-places the phase. PH02, which it was to follow, is done.
+reports the rest (W64). Phase PH07, placed in Tamlinux 0.9.x by Fred
+on 2026-12-15; tam-twig version numbers are set when it starts. PH02, which it was to follow, is done.
 
 ## Goal
 
