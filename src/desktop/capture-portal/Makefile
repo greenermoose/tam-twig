@@ -1,5 +1,5 @@
 LUAJIT ?= luajit
-PROTO := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+PROTO := ../../../protocols
 SCANNER := $(shell pkg-config --variable=wayland_scanner wayland-scanner)
 BUILD ?= build
 NAMES := ext-image-copy-capture-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1 xdg-output-unstable-v1
@@ -10,17 +10,17 @@ GENERATED := $(NAMES:%=$(BUILD)/%-protocol.c)
 all: $(BUILD)/probe
 
 define protocol
-$(BUILD)/$(1)-client.h: $(PROTO)/$(2)/$(1).xml
+$(BUILD)/$(1)-client.h: $(PROTO)/$(1).xml
 	mkdir -p $(BUILD)
 	$(SCANNER) client-header $$< $$@
 
-$(BUILD)/$(1)-protocol.c: $(PROTO)/$(2)/$(1).xml
+$(BUILD)/$(1)-protocol.c: $(PROTO)/$(1).xml
 	mkdir -p $(BUILD)
 	$(SCANNER) private-code $$< $$@
 endef
-$(eval $(call protocol,ext-image-copy-capture-v1,staging/ext-image-copy-capture))
-$(eval $(call protocol,ext-image-capture-source-v1,staging/ext-image-capture-source))
-$(eval $(call protocol,ext-foreign-toplevel-list-v1,staging/ext-foreign-toplevel-list))
+$(eval $(call protocol,ext-image-copy-capture-v1))
+$(eval $(call protocol,ext-image-capture-source-v1))
+$(eval $(call protocol,ext-foreign-toplevel-list-v1))
 
 $(BUILD)/probe: capture.c sources.c probe.c capture.h sources.h $(HEADERS) $(GENERATED)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror -I$(BUILD) \
@@ -46,7 +46,7 @@ $(BUILD)/picker: picker.c
 		-I$(ATOM_PREFIX)/include -I$(LIBTAM_PREFIX)/include picker.c $(LDFLAGS) \
 		$(ATOM_PREFIX)/lib/libatom.a $(LIBTAM_PREFIX)/lib/libtam.a -lm -o $@
 
-$(eval $(call protocol,xdg-output-unstable-v1,unstable/xdg-output))
+$(eval $(call protocol,xdg-output-unstable-v1))
 
 PORTAL_LIBS := wayland-client libsystemd libpipewire-0.3 libpng
 PORTAL_SRC := portal.c stream.c capture.c sources.c image.c
