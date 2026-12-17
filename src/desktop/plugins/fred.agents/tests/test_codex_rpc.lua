@@ -29,7 +29,7 @@ end
 local function start_rpc(body)
   local tmp = H.tmpdir("codex-child")
   local script = write_child(tmp, body)
-  local proc = M._spawn_rpc({ "/usr/bin/luajit", script })
+  local proc = M._spawn_rpc({ "/usr/bin/lua", script })
   return M.RpcReader.new(proc), proc
 end
 
@@ -125,7 +125,7 @@ end)
 
 -- ------------------------------------------------------------ fake codex server
 local FAKE_CODEX = [==[
-#!/usr/bin/luajit
+#!/usr/bin/lua
 local scenario_path = os.getenv("FAKE_CODEX_SCENARIO")
 local sc = assert(loadfile(scenario_path))()
 local function enc(v)

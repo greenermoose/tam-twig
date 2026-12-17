@@ -29,7 +29,7 @@ local function with_ctx(fn)
   T.with_tempdir(function(dir)
     local c = H.make_ctx(dir, { stub = H.DISPLAY_STUB, stub_names = STUB_NAMES,
       install_names = H.DISPLAY_NAMES,
-      extra_coreutils = { "luajit", "flock", "free", "swapon", "zramctl" } })
+      extra_coreutils = { "lua", "flock", "free", "swapon", "zramctl" } })
     c.env.XDG_STATE_HOME = dir .. "/state"
     c.env.HYPRLAND_INSTANCE_SIGNATURE = "fixture"
     c.env.TEST_MONITORS = H.json.encode(MONITORS)
@@ -249,7 +249,7 @@ S.test("apple denial and failed retry in disposable instrumented body", function
     P.run({ "rm", "-f", c.bin .. "/asdcontrol" })
     write(c.bin .. "/asdcontrol", "#!/bin/bash\nexit 1\n"); P.run({ "chmod", "755", c.bin .. "/asdcontrol" })
     P.run({ "rm", "-f", c.bin .. "/pkexec" })
-    write(c.bin .. "/pkexec", "#!/usr/bin/luajit\n"
+    write(c.bin .. "/pkexec", "#!/usr/bin/lua\n"
       .. "if os.getenv('TEST_DENIED') then os.exit(126) end\n"
       .. "for _, a in ipairs(arg) do if a == '--detect' then print("
       .. string.format("%q", device) .. " .. ': Apple'); os.exit(0) end end\n"

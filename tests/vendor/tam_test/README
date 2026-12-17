@@ -1,6 +1,6 @@
-Tamlinux LuaJIT tests
+Tamlinux Lua 5.5 tests
 
-From the repository root, run a test file with LuaJIT and the framework
+From the repository root, run a test file with Lua 5.5 and the framework
 runner. Use tests/tam_test/run.lua in libtam and
 tests/vendor/tam_test/run.lua in other checkouts.
 

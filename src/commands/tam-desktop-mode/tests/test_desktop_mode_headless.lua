@@ -88,7 +88,7 @@ local function trim_dm(result)
 end
 local function mask_to_tag(mask)
   for bitpos = 1, 9 do
-    if bit.band(mask or 0, bit.lshift(1, bitpos - 1)) ~= 0 then return bitpos end
+    if ((mask or 0) & (1 << (bitpos - 1))) ~= 0 then return bitpos end
   end
   return 0
 end
@@ -108,6 +108,11 @@ function Session.new(tmp, config_lua, outputs)
     assert(r.code == 0)
   end
   P.run({ "chmod", "700", self.runtime })
+  local real_home = os.getenv("HOME")
+  if real_home and real_home ~= "" and P.run({ "test", "-d", real_home .. "/.local/lib/lua/5.5" }).code == 0 then
+    P.run({ "mkdir", "-p", self.home .. "/.local/lib/lua" })
+    P.run({ "ln", "-s", real_home .. "/.local/lib/lua/5.5", self.home .. "/.local/lib/lua/5.5" })
+  end
   local staged = P.run({ "make", "-C", cmd_dir, "install", "PREFIX=" .. self.prefix }, { timeout = 30 })
   assert(staged.code == 0, staged.stderr)
   self.pane_bin = pane_root .. "/build/tam-pane"

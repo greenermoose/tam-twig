@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local D = dofile(here .. "/dock-test.lua")
 local root = assert(arg[1], "expected fixture directory")

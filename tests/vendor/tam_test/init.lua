@@ -193,7 +193,7 @@ function M.main(argv, load_suites, after_file)
         else files[#files + 1] = a end
     end
     if #files == 0 then
-        io.stderr:write("usage: luajit run.lua [-q|-v] TEST.lua [...]\n")
+        io.stderr:write("usage: lua run.lua [-q|-v] TEST.lua [...]\n")
         return 2
     end
     local passed, failed, skipped = 0, 0, 0

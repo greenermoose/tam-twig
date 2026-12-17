@@ -7,7 +7,7 @@ ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/luajit -E @PREFIX@/share/tamlinux/shell/host/dock_start.lua
+ExecStart=/usr/bin/lua -E @PREFIX@/share/tamlinux/shell/host/dock_start.lua
 Environment="PATH=@PREFIX@/bin:/usr/local/bin:/usr/bin"
 Environment="TAMLINUX_BIN=@PREFIX@/bin"
 Environment="TAMLINUX_DOCK=@PREFIX@/bin/tam-dock"

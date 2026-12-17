@@ -76,7 +76,7 @@ else
 end
 ]==]
 
-local FAKE_PANE_OUTPUT = [==[#!/usr/bin/luajit
+local FAKE_PANE_OUTPUT = [==[#!/usr/bin/lua
 local runtime = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
 local state_path = runtime .. "/fake-state.lua"
 local f = loadfile(state_path)
@@ -159,6 +159,11 @@ return {
   s.state_helper = s.plugin .. "/fred-monitor-state"
   s.layout_helper = s.plugin .. "/fred-monitor-layout"
   s.reset_helper = s.plugin .. "/fred-monitor-reset"
+  local real_home = os.getenv("HOME")
+  if real_home and real_home ~= "" and H.exists(real_home .. "/.local/lib/lua/5.5") then
+    H.mkdirp(s.home .. "/.local/lib/lua")
+    H.run({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", s.home .. "/.local/lib/lua/5.5" })
+  end
   return s
 end
 
@@ -198,11 +203,11 @@ T("dpms off wake and unknown output on fake backend", function()
   local s = stage()
   local env = installed_env(s, true)
   local function backend_dpms(name, action)
-    return H.run({ "/usr/bin/luajit", "-E", s.host .. "/compositor_backend.lua", "dpms", name, action },
+    return H.run({ "/usr/bin/lua", "-E", s.host .. "/compositor_backend.lua", "dpms", name, action },
       { env = env, cwd = s.cwd, timeout = 5 })
   end
   local function monitors()
-    local r = H.run({ "/usr/bin/luajit", "-E", s.host .. "/compositor_backend.lua", "monitors-all" },
+    local r = H.run({ "/usr/bin/lua", "-E", s.host .. "/compositor_backend.lua", "monitors-all" },
       { env = env, cwd = s.cwd, timeout = 5 })
     H.eq(r.code, 0, r.out .. r.err)
     local by = {}

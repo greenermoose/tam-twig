@@ -1,5 +1,6 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- tam-macro -- Tamlinux text-expansion macro CLI and injection engine.
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 local bit = require("bit")
 
@@ -152,7 +153,7 @@ local function enc_val(v, opts, depth)
     return string.format("%.17g", v)
   end
   if tv == "string" then return enc_str(v) end
-  if tv == "cdata" then return tostring(v) end
+  if tv == "cdata" or tv == "userdata" then return tostring(v) end
   if tv ~= "table" then raise("json: unsupported type " .. tv) end
   local indent = opts.indent
   local item_sep = opts.item_sep or (indent and "," or ", ")

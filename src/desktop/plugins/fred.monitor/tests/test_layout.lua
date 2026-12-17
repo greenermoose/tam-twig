@@ -197,7 +197,7 @@ T("find tam pane output enforces installed paths", function()
   end)
   local staged_script = tmp .. "/share/tamlinux/plugins/fred.monitor/fred-monitor-layout"
   H.mkdirp(tmp .. "/share/tamlinux/plugins/fred.monitor")
-  H.write(staged_script, "#!/usr/bin/luajit\n")
+  H.write(staged_script, "#!/usr/bin/lua\n")
   local staged_bin = tmp .. "/bin"; H.mkdirp(staged_bin)
   local staged_helper = staged_bin .. "/tam-pane-output"
   H.write(staged_helper, "#!/bin/sh\nexit 0\n"); H.chmod("755", staged_helper)

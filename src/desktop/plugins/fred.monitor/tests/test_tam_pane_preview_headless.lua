@@ -54,7 +54,7 @@ else
 end
 ]==]
 
-local FAKE_PANE_OUTPUT = [==[#!/usr/bin/luajit
+local FAKE_PANE_OUTPUT = [==[#!/usr/bin/lua
 local runtime = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
 local state_path = runtime .. "/fake-state.lua"
 local mode_path = runtime .. "/fake-mode"
@@ -138,6 +138,11 @@ local function setup()
     H.mkdirp(d)
   end
   H.chmod("700", s.run)
+  local real_home = os.getenv("HOME")
+  if real_home and real_home ~= "" and H.exists(real_home .. "/.local/lib/lua/5.5") then
+    H.mkdirp(s.home .. "/.local/lib/lua")
+    H.run({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", s.home .. "/.local/lib/lua/5.5" })
+  end
   H.write(s.plugin .. "/fred-monitor-layout", H.read(PLUGIN .. "/fred-monitor-layout"))
   H.chmod("755", s.plugin .. "/fred-monitor-layout")
   H.write(s.host .. "/compositor_commands.lua", "return {}\n")
@@ -180,7 +185,7 @@ end
 local function run_layout(s, args, payload)
   local opts = { env = env_for(s), cwd = s.cwd, timeout = 20 }
   if payload ~= nil then opts.input = H.json_encode(payload) end
-  return H.run({ s.layout_helper, unpack(args) }, opts)
+  return H.run({ s.layout_helper, table.unpack(args) }, opts)
 end
 
 local function fake_monitors()

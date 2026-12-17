@@ -103,7 +103,7 @@ child_env=(
   TAMLINUX_COMPOSITOR_LIVE_ACTIONS="1"
 )
 
-"${child_env[@]}" luajit -E "$desktop/shell/host/dock_start.lua" >"$runtime/shell.log" 2>&1 &
+"${child_env[@]}" "${LUA:-lua}" -E "$desktop/shell/host/dock_start.lua" >"$runtime/shell.log" 2>&1 &
 shell_pid=$!
 
 if [[ -n $tam_last ]]; then

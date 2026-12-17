@@ -1,2 +1,2 @@
 #!/bin/sh
-exec "${LUAJIT:-luajit}" "$(dirname "$0")/clipboard.lua" "$@"
+exec "${LUA:-lua}" "$(dirname "$0")/clipboard.lua" "$@"

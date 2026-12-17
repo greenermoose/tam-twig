@@ -104,7 +104,8 @@ function H.spawn(argv, opts)
   local h = { pid = pid, out_path = outf, err_path = errf }
   function h:alive()
     if not self.pid then return false end
-    return os.execute("kill -0 " .. self.pid .. " 2>/dev/null") == 0
+    local st = os.execute("kill -0 " .. self.pid .. " 2>/dev/null")
+    return st == true or st == 0
   end
   function h:terminate() if self.pid then os.execute("kill " .. self.pid .. " 2>/dev/null") end end
   function h:kill() if self.pid then os.execute("kill -KILL " .. self.pid .. " 2>/dev/null") end end
@@ -712,8 +713,8 @@ function H.toml_value(v)
   if inner then
     local t = {}
     for item in (inner .. ","):gmatch("(.-),") do
-      item = item:match("^%s*(.-)%s*$")
-      if item ~= "" then t[#t + 1] = H.toml_value(item) end
+      local trimmed = item:match("^%s*(.-)%s*$")
+      if trimmed ~= "" then t[#t + 1] = H.toml_value(trimmed) end
     end
     return t
   end

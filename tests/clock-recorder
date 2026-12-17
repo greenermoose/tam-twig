@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- Record helper arguments in the preview's home directory.
 local file = assert(io.open(assert(os.getenv("HOME")) .. "/clock-actions.log", "a"))
 assert(file:write(arg[0]:match("[^/]+$")))

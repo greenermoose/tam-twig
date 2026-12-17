@@ -214,8 +214,8 @@ end
 function M.parse_chord(chord)
   local parts = {}
   for part in tostring(chord):gmatch("[^+]+") do
-    part = part:gsub("^%s+", ""):gsub("%s+$", "")
-    if part ~= "" then parts[#parts + 1] = part end
+    local trimmed = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed ~= "" then parts[#parts + 1] = trimmed end
   end
   if #parts == 0 then vfail("empty chord") end
   local mods, key = {}, ""
@@ -354,9 +354,17 @@ local function run_capture(argv, timeout)
   for _, a in ipairs(argv) do parts[#parts + 1] = shell_q(a) end
   local cmd = table.concat(parts, " ") .. " >" .. shell_q(outf)
     .. " 2>" .. shell_q(errf)
-  local st = os.execute(cmd)
-  local code = type(st) == "number"
-    and (st >= 256 and math.floor(st / 256) or st) or 1
+  local st, why, n = os.execute(cmd)
+  local code = 0
+  if type(st) == "number" then
+    code = st >= 256 and math.floor(st / 256) or st
+  elseif st == true then
+    code = 0
+  elseif why == "signal" then
+    code = 128 + (n or 0)
+  else
+    code = n or 1
+  end
   local f = io.open(outf, "rb")
   local out = f and f:read("*a") or ""
   if f then f:close() end

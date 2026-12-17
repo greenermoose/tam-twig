@@ -22,7 +22,7 @@ end
 local function seed_tides(runtime, state_home, cache_home)
     local seed = runtime .. "/tides-seed"
     D.checked({ "mkdir", "-p", seed })
-    D.checked({ "luajit", D.command({ "realpath", here .. "/tides-fixture" }), seed })
+    D.checked({ os.getenv("LUA") or "lua", D.command({ "realpath", here .. "/tides-fixture" }), seed })
     D.checked({ "mkdir", "-p", state_home .. "/tamlinux/settings", cache_home .. "/fred.tides" })
     D.checked({ "chmod", "0700", state_home .. "/tamlinux/settings", cache_home .. "/fred.tides" })
     D.checked({ "cp", seed .. "/tamlinux/settings/tides.json", state_home .. "/tamlinux/settings/tides.json" })

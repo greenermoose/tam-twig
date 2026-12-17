@@ -1,6 +1,7 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 -- Run one graphical session under the calling login's seat and VT.
 
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 
 local function script_dir()
@@ -63,7 +64,7 @@ local function with_defaults(deps)
     now = gate._now,
     sleep = gate._sleep,
     getenv = function(k) return os.getenv(k) end,
-    luajit = "/usr/bin/luajit",
+    lua = "/usr/bin/lua",
     wait_stopped_path = DIR .. "/wait-stopped.lua",
     install_signals = M._install_signals,
     stopping = M._stopping,
@@ -209,7 +210,7 @@ function M.run(argv, deps)
     return state ~= nil and state.stopped == true
   end
   local function body()
-    d.run({ d.luajit, d.wait_stopped_path }, { timeout = 35, check = true })
+    d.run({ d.lua or d.luajit, d.wait_stopped_path }, { timeout = 35, check = true })
     ;(d.initialize or M.initialize)(d)
     if d.install_signals then state = d.install_signals() end
     local full = {

@@ -5,14 +5,14 @@ local plugin_dir = tests_dir:match("^(.*)/[^/]*$") or "."
 local fixtures = tests_dir .. "/fixtures"
 local FETCH = plugin_dir .. "/fetch-events.lua"
 local MANAGE = plugin_dir .. "/manage-event.lua"
-local LUAJIT = H.which("luajit") or "/usr/bin/luajit"
+local LUA = H.which("lua") or "/usr/bin/lua"
 local T = H.suite("fred_clock_limits")
 
 local fetch = dofile(FETCH)
 local utc = fetch.zone_by_name("UTC")
 
 local function run_fetch(cfg, out, extra, env_over)
-  local argv = { LUAJIT, FETCH, "--config", cfg, "--output", out, "--no-rlimits" }
+  local argv = { LUA, FETCH, "--config", cfg, "--output", out, "--no-rlimits" }
   if extra then
     for _, a in ipairs(extra) do argv[#argv + 1] = a end
   end
@@ -205,7 +205,7 @@ T("manage validation and no trigger fetch", function()
     { "delete", "--uid", "bad/slash" },
   }
   for _, args in ipairs(bad) do
-    local argv = { LUAJIT, MANAGE }
+    local argv = { LUA, MANAGE }
     for _, a in ipairs(args) do argv[#argv + 1] = a end
     local r = H.run(argv, { env = H.full_env({}), timeout = 30 })
     H.eq(r.code, 2, H.fmt(args) .. " stderr=" .. r.err)
@@ -311,7 +311,7 @@ local function with_server(fn)
   local server_lua = tmp .. "/server.lua"
   local portfile = tmp .. "/port"
   H.write(server_lua, SERVER_LUA)
-  local handle = H.spawn({ LUAJIT, server_lua, cert, key, portfile })
+  local handle = H.spawn({ LUA, server_lua, cert, key, portfile })
   local ok, err = pcall(function()
     H.wait_for(function()
       return H.isfile(portfile) and H.read(portfile) ~= ""

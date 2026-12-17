@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local S = dofile(here .. "/check-support.lua")
 local C, P, T = S.C, S.P, S.T
@@ -7,7 +7,7 @@ S.run("private D-Bus backend", function(dir, env, start)
   local bin = dir .. "/xdg-desktop-portal-tamlinux"
   C.checked({ "cp", backend, bin })
   local picker = dir .. "/tam-capture-portal-picker"
-  P.write(picker, "#!/usr/bin/env luajit\nprint(0)\n")
+  P.write(picker, "#!/usr/bin/env lua\nprint(0)\n")
   C.checked({ "chmod", "+x", picker })
   local config = dir .. "/test.lua"
   P.write(config, ('tp.on("startup", function() tp.capture{%q} end)\n'):format(bin))

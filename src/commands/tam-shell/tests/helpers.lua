@@ -144,7 +144,7 @@ end
 M.json = json
 
 local STUB_HEAD = [=[
-#!/usr/bin/luajit
+#!/usr/bin/lua
 local ffi = require("ffi")
 ffi.cdef[[int execvp(const char *path, char *const argv[]); int fork(void); int waitpid(int pid, int *status, int options); void _exit(int status); char *getcwd(char *buf, size_t size);]]
 local name = (arg[0] or ""):match("[^/]*$")
@@ -547,6 +547,11 @@ function M.make_ctx(root_dir, opts)
   -- immutable shell fixture (managed_shell symlink under share)
   local real_shell = root_dir .. "/immutable-shell"
   P.run({ "mkdir", "-p", bin, home, root_dir .. "/runtime", real_shell, root_dir .. "/share/tamlinux" })
+  local real_home = os.getenv("HOME")
+  if real_home and real_home ~= "" and P.run({ "test", "-d", real_home .. "/.local/lib/lua/5.5" }).code == 0 then
+    P.run({ "mkdir", "-p", home .. "/.local/lib/lua" })
+    P.run({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", home .. "/.local/lib/lua/5.5" })
+  end
   P.write(real_shell .. "/shell.qml", "")
   P.run({ "ln", "-sfn", real_shell, root_dir .. "/share/tamlinux/shell" })
   local progs = {}
@@ -561,6 +566,7 @@ function M.make_ctx(root_dir, opts)
     TMPDIR = root_dir, WAYLAND_DISPLAY = "wayland-test",
     PATH = prefix .. "/bin:" .. bin,
     TEST_LOG = root_dir .. "/calls",
+    LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
   }
   if opts.env then for k, v in pairs(opts.env) do env[k] = v end end
   local ctx = { root = root_dir, temp = root_dir, bin = bin, home = home, config = config, prefix = prefix, env = env }

@@ -28,7 +28,7 @@ local function stage_prefix(runtime)
 end
 
 local function seed_weather_cache(cache_home)
-    D.checked({ "luajit", D.command({ "realpath", here .. "/weather-fixture" }), cache_home })
+    D.checked({ os.getenv("LUA") or "lua", D.command({ "realpath", here .. "/weather-fixture" }), cache_home })
 end
 
 S.test("staged prefix stock layout, settings reload, location helper, Overflow, and both edges", function()
@@ -107,6 +107,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                 XDG_STATE_HOME = env.XDG_STATE_HOME,
                 XDG_CONFIG_HOME = env.XDG_CONFIG_HOME,
                 PATH = bin_dir .. ":/usr/bin:/bin",
+                LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
             }
             local set_res = P.run({ bin_dir .. "/tam-weather-location", "--set", "Portland, ME", "43.6591,-70.2568" },
                 { env = helper_env, clear_env = true, cwd = cwd, timeout = 5 })

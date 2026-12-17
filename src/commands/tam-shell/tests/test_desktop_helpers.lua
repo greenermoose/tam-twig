@@ -637,7 +637,7 @@ S.test("usb default cleanup backs up both before selective edit", function()
     write(state .. "/default-nodes", nodes)
     write(state .. "/default-routes", routes)
     P.run({ "rm", "-f", c.bin .. "/cp" })
-    write(c.bin .. "/cp", "#!/usr/bin/luajit\nos.exit(1)\n")
+    write(c.bin .. "/cp", "#!/usr/bin/lua\nos.exit(1)\n")
     P.run({ "chmod", "755", c.bin .. "/cp" })
     r = P.run({ "/bin/bash", "-c", script }, { env = env, clear_env = true, cwd = c.home, timeout = 15 })
     T.neq(r.code, 0)
@@ -650,7 +650,7 @@ S.test("dock routing ignores legacy owner settings", function()
   with_ctx(function(c)
     local fake = c.bin .. "/tam-dock"
     write(fake, [=[
-#!/usr/bin/luajit
+#!/usr/bin/lua
 if os.getenv("TEST_DOCK_SLEEP") then os.execute("sleep 5") end
 local log = os.getenv("TEST_DOCK_LOG")
 if log then

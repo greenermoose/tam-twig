@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 --- LuaJIT test runner: luajit tests/run.lua tests/test_foo.lua [...]
 --- Prints "<name> ... ok|FAIL|skipped 'reason'" per test and a final
 --- "OK (skipped=N)" / "FAILED (...)" summary (parsed by tests/check-all).

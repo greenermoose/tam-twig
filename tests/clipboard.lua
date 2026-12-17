@@ -22,7 +22,7 @@ S.test("text, primary, binary, sensitive and clear", function()
             run({ "build/tam-copy", "--sensitive", "private clipboard" })
             T.eq(run({ "build/tam-paste", "-n" }), "private clipboard")
             local event = runtime .. "/event"
-            spawn({ "build/tam-paste", "--watch", arg[-1] or "luajit", here .. "/clipboard-event.lua", event })
+            spawn({ "build/tam-paste", "--watch", arg[-1] or "lua", here .. "/clipboard-event.lua", event })
             T.ok(D.wait_until(function() return P.run({ "test", "-f", event }).code == 0 end, 5),
                 "clipboard watcher did not write the event")
             T.eq(P.read(event), "sensitive:")

@@ -1,4 +1,4 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 --- Put the running Tamlinux shell through its paces on the live desktop.
 --- LuaJIT port of tests/check-live. Loaded as a module by the Lua tests it
 --- returns the module table without running main().
@@ -192,12 +192,16 @@ function M.sh(argv, timeout)
   for _, a in ipairs(argv) do parts[#parts + 1] = shell_q(a) end
   local cmd = table.concat(parts, " ") .. " >" .. shell_q(outf)
     .. " 2>" .. shell_q(errf)
-  local st = os.execute(cmd)
+  local st, why, n = os.execute(cmd)
   local code = 0
   if type(st) == "number" then
     code = st >= 256 and math.floor(st / 256) or st
+  elseif st == true then
+    code = 0
+  elseif why == "signal" then
+    code = 128 + (n or 0)
   elseif st == nil then
-    code = 127
+    code = n or 127
   end
   local function slurp(p)
     local f = io.open(p, "rb")
@@ -567,11 +571,11 @@ local function exists(path)
   local f = io.open(path, "rb")
   if f then f:close(); return true end
   local rc = os.execute("test -e " .. shell_q(path) .. " 2>/dev/null")
-  return rc == 0
+  return rc == true or rc == 0
 end
 local function is_file(path)
   local rc = os.execute("test -f " .. shell_q(path) .. " 2>/dev/null")
-  return rc == 0
+  return rc == true or rc == 0
 end
 
 local function days_from_civil(y, m, d)
@@ -1157,7 +1161,7 @@ local function stage_services(run, ctx)
     { "menu", "tamlinux-menu", "summon", { "" } },
   }) do
     local target, ns, opener, args = spec[1], spec[2], spec[3], spec[4]
-    local ok_open, ans_open = M.ipc(target, opener, unpack(args))
+    local ok_open, ans_open = M.ipc(target, opener, table.unpack(args))
     local shown2 = M.wait_for(function()
       local rows = layers_named(ns)
       if #rows > 0 then return rows end

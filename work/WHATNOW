@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-15, with W70 (0.4.22)
+Updated: 2026-12-17, with W71 (0.4.22)
 
 STATE
+
+  W71: ported Makefiles, C launchers (calendar-widget.c, clock-widget.c),
+  systemd user units, session/shell host, commands, plugins, tests, and
+  vendored tam_test from LuaJIT to Lua 5.5. Full make test, fred.agents,
+  and fred.monitor suites pass under both /usr/bin/lua 5.5.1 (with
+  ffi.so/bit.so) and tam-moon 0.7.0 (default: lua).
 
   0.4.22 (W70): tam-menu-keybindings hands every option to tam-keys, so
   --print works without the retired shell service.

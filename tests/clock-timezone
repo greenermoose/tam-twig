@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 local call = table.concat(arg, " ")
 if call == "list-timezones" then
     print("America/New_York\nEtc/UTC")

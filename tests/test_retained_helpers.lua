@@ -27,11 +27,11 @@ local function setup()
     H.symlink(exe, S.bin .. "/" .. name)
   end
   -- Fakes are LuaJIT scripts.
-  local luajit = H.which("luajit")
-  if not luajit then H.skip("luajit unavailable") end
+  local lua = H.which("lua")
+  if not lua then H.skip("lua unavailable") end
   for _, name in ipairs({ "tam-pane", "wpctl", "tam-osd", "tam-shell", "tam-brightness-keyboard-mute",
     "tam-notification-send", "tam-hw-touchpad" }) do
-    H.write(S.bin .. "/" .. name, "#!" .. luajit .. "\n" .. [==[
+    H.write(S.bin .. "/" .. name, "#!" .. lua .. "\n" .. [==[
 local function jesc(s)
   return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
     if c == '"' then return '\\"' elseif c == '\\' then return '\\\\'

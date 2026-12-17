@@ -11,7 +11,7 @@ local settings_store = require("settings_store")
 
 local T = H.suite("test_host")
 
-local LUAJIT = os.getenv("LUAJIT") or "luajit"
+local LUA = os.getenv("LUA") or "lua"
 
 local function manifest(root, plugin_id, entry)
   plugin_id = plugin_id or "fred.clock"
@@ -118,7 +118,7 @@ T("rejects parent escape and symlink", function()
   H.raises_like(function() registry.validate_directory(tmp) end, "contains a symlink")
 end)
 
-local REGISTRY_CLI = { LUAJIT, SHELL_HOST .. "/registry.lua" }
+local REGISTRY_CLI = { LUA, SHELL_HOST .. "/registry.lua" }
 
 local function run_registry(args)
   local argv = {}

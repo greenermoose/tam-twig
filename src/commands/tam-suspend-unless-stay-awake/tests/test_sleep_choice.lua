@@ -34,7 +34,7 @@ for _, case in ipairs(cases) do
             T.eq(P.run({ "mkdir", "-p", bin, state }).code, 0)
             for name, code in pairs(tools) do
                 local path = bin .. "/" .. name
-                P.write(path, "#!/usr/bin/env luajit\n" .. code)
+                P.write(path, "#!/usr/bin/env lua\n" .. code)
                 T.eq(P.run({ "chmod", "+x", path }).code, 0)
             end
             if case[3] then P.write(state .. "/stay-awake", "") end

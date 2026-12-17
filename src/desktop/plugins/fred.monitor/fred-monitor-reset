@@ -27,7 +27,7 @@ if [[ "$backend_dir" != /* \
 fi
 
 compositor() {
-  /usr/bin/luajit -E "${backend_dir}/compositor_backend.lua" "$@"
+  /usr/bin/lua -E "${backend_dir}/compositor_backend.lua" "$@"
 }
 
 if ! monitors_json=$(compositor monitors-all); then

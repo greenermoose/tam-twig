@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 local function exists(path)
     local file = io.open(path, "rb")
     if not file then return false end

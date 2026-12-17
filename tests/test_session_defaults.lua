@@ -4,7 +4,7 @@ local H = require("harness")
 local ROOT = H.ROOT
 local DESKTOP = ROOT .. "/src/desktop"
 local SESSION = DESKTOP .. "/session"
-local LUAJIT = os.getenv("LUAJIT") or "luajit"
+local LUA = os.getenv("LUA") or "lua"
 
 local T = H.suite("test_session_defaults")
 
@@ -59,6 +59,7 @@ T("editor default uses tam-launch-editor and preserves personal choices", functi
       HOME = tmp .. "/home",
       PATH = "/usr/bin:/bin",
       XDG_CONFIG_HOME = tmp .. "/config",
+      LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
     }
     if old ~= nil then env.EDITOR = old end
     local r = H.run({ start }, { env = env, timeout = 10 })
@@ -75,6 +76,7 @@ T("tam pane session sets desktop defaults, keeps user roots, and clears stale so
     PATH = "/usr/bin:/bin",
     XDG_CONFIG_HOME = tmp .. "/config",
     XDG_STATE_HOME = tmp .. "/state",
+    LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
     TAMLINUX_MENU_EXTENSION = "/personal-menu",
     WAYLAND_DISPLAY = "wayland-stale",
     WAYLAND_SOCKET = "99",
@@ -146,14 +148,14 @@ assert(Entry, err)
 assert(load(Entry, "@" .. arg[1], "t"))()
 if hooks.startup then hooks.startup() end
 ]==])
-  local r = H.run({ LUAJIT, harness, user_lua }, { timeout = 10 })
+  local r = H.run({ LUA, harness, user_lua }, { timeout = 10 })
   H.eq(r.code, 0, r.err)
   H.contains(r.out, "CONFIG\t/usr/bin/tamlinux/tam-launch-terminal --tam-last\tAdwaita")
   H.contains(r.out, "BIND\tMeta+Return=spawn:/usr/bin/tamlinux/tam-launch-terminal --tam-last")
-  H.contains(r.out, "SPAWN\t/usr/bin/luajit /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
+  H.contains(r.out, "SPAWN\t/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   H.contains(r.out, "CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux")
   local ci = r.out:find("CAPTURE\t/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux", 1, true)
-  local si = r.out:find("SPAWN\t/usr/bin/luajit /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready", 1, true)
+  local si = r.out:find("SPAWN\t/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready", 1, true)
   H.not_nil(ci)
   H.not_nil(si)
   H.less(ci, si)

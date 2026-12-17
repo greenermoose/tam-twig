@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- Preview stand-in for the installed location helper.
 local ffi = require("ffi")
 ffi.cdef[[
@@ -13,7 +13,7 @@ if arg[1] == "--clear" then
     local ok, message, errno = os.remove(path)
     if not ok and errno ~= 2 then error(message, 0) end
 elseif arg[1] == "--set" then
-    assert(os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "'") == 0)
+    assert(os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "'"))
     local name = assert(arg[2]):gsub('[%z\1-\31\\"]', function(char)
         if char == '"' or char == "\\" then return "\\" .. char end
         return ("\\u%04x"):format(char:byte())

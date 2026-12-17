@@ -1,4 +1,4 @@
-LUAJIT ?= luajit
+LUA ?= lua
 PREFIX ?= $(HOME)/.local
 LIBTAM_DIR ?= ../libtam
 ATOM_DIR ?= ../tam-atom
@@ -55,7 +55,7 @@ build/tam-paste build/wl-copy build/wl-paste: build/tam-copy
 	ln -sf tam-copy $@
 
 test-clipboard: clipboard
-	$(LUAJIT) tests/clipboard.lua
+	$(LUA) tests/clipboard.lua
 
 JSON_OBJECT = build/dock-json.o
 
@@ -169,21 +169,21 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON
 		$(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
 test: all test-clipboard check-native build/test-native-device-bus build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
-	TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUAJIT) tests/run-native.lua --bus
-	$(LUAJIT) tests/run-native.lua build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
-	$(LUAJIT) tests/clipboard-panel.lua
-	$(LUAJIT) tests/prog-rows.lua build/tam-dock
-	$(LUAJIT) tests/bar-widgets-headless.lua build/tam-dock
-	$(LUAJIT) tests/version-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/clock-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/weather-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/tides-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/keyboard-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/agents-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/sysinfo-widget-headless.lua build/tam-dock
-	$(LUAJIT) tests/smoke.lua build/tam-dock
-	$(LUAJIT) tests/control-routing.lua build/tam-dock
-	$(LUAJIT) tests/rehearse.lua session build/tam-dock
+	TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUA) tests/run-native.lua --bus
+	$(LUA) tests/run-native.lua build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
+	$(LUA) tests/clipboard-panel.lua
+	$(LUA) tests/prog-rows.lua build/tam-dock
+	$(LUA) tests/bar-widgets-headless.lua build/tam-dock
+	$(LUA) tests/version-widget-headless.lua build/tam-dock
+	$(LUA) tests/clock-widget-headless.lua build/tam-dock
+	$(LUA) tests/weather-widget-headless.lua build/tam-dock
+	$(LUA) tests/tides-widget-headless.lua build/tam-dock
+	$(LUA) tests/keyboard-widget-headless.lua build/tam-dock
+	$(LUA) tests/agents-widget-headless.lua build/tam-dock
+	$(LUA) tests/sysinfo-widget-headless.lua build/tam-dock
+	$(LUA) tests/smoke.lua build/tam-dock
+	$(LUA) tests/control-routing.lua build/tam-dock
+	$(LUA) tests/rehearse.lua session build/tam-dock
 	$(MAKE) test-session
 
 # The graphical session (D303): session launcher and owner, shell host,
@@ -253,7 +253,7 @@ check-session:
 	done
 
 test-session: check-session
-	$(LUAJIT) tests/run.lua $(wildcard tests/test_*.lua)
+	$(LUA) tests/run.lua $(wildcard tests/test_*.lua)
 
 clean:
 	rm -rf build

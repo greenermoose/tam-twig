@@ -4,16 +4,16 @@ local C = require("commands")
 
 local T = H.suite("test_menu_images")
 
-H.skip_unless(H.which("bash") and H.which("luajit"), "bash or luajit unavailable")
+H.skip_unless(H.which("bash") and H.which("lua"), "bash or lua unavailable")
 
 local function setup()
   local home = H.tmpdir("menu images ")
   local s = { home = home, bin = home .. "/bin", log = home .. "/calls.jsonl" }
   H.mkdirp(s.bin)
-  local luajit = H.which("luajit")
+  local lua = H.which("lua")
   -- The dock refuses the picture grid; tam-menu-select records its options and
   -- answers with CHOOSE (or fails, as a cancel does); vipsthumbnail copies.
-  local fake = "#!" .. luajit .. "\n" .. [==[
+  local fake = "#!" .. lua .. "\n" .. [==[
 local function jesc(x)
   return (tostring(x):gsub('[%z\1-\31\\"]', function(c)
     if c == '"' then return '\\"' elseif c == '\\' then return '\\\\'

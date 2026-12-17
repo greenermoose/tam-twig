@@ -144,7 +144,7 @@ static void calendar_helpers(const char *dir)
 	g_autofree char *plugin_dir = g_build_filename(plugins_root, "fred.clock", NULL);
 	g_autofree char *fetch_lua = g_build_filename(plugin_dir, "fetch-events.lua", NULL);
 	assert(g_mkdir_with_parents(plugin_dir, 0700) == 0);
-	assert(tam_fs_write_atomic(fetch_lua, "#!/usr/bin/luajit\n", 18, 0, 0700) == 0);
+	assert(tam_fs_write_atomic(fetch_lua, "#!/usr/bin/lua\n", 15, 0, 0700) == 0);
 	g_setenv("TAMLINUX_PLUGINS_DIR", plugins_root, true);
 	g_autofree char *found_plugin = clock_plugin_helper("fetch-events.lua");
 	assert(found_plugin && !strcmp(found_plugin, fetch_lua));

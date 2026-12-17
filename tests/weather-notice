@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- Record the weather headline or the tides title and body.
 local dir = os.getenv("XDG_STATE_HOME") or assert(os.getenv("XDG_RUNTIME_DIR"))
 local names = { "dock-weather-notice", "dock-tides-notice" }

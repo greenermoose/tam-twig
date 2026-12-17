@@ -1,7 +1,8 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 -- fred-monitor-state -- Emit enriched monitor facts, geometry, and DDC brightness as JSON.
 -- Part of fred.monitor (GPL-3.0-or-later). Emits { focusedMonitor, displays }.
 local M = {}
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 local bit = require("bit")
 pcall(ffi.cdef, [[
@@ -259,7 +260,9 @@ end
 local function json_encode(v) return encode_value(v) end
 M.json_encode = json_encode
 -- ------------------------------------------------------------- processes
-local function decode_status(st)
+local function decode_status(st, why, n)
+  if st == true then return 0 end
+  if type(n) == "number" then return why == "signal" and (128 + n) or n end
   if st == nil then return 127 end
   if type(st) == "boolean" then return st and 0 or 1 end
   if type(st) ~= "number" then return 127 end
@@ -304,9 +307,9 @@ local function run_cmd(argv, opts)
     .. "sh " .. q(scriptf)
     .. " <" .. (inf and q(inf) or "/dev/null")
     .. " >" .. q(outf) .. " 2>" .. q(errf)
-  local st = os.execute(full)
+  local st, why, n = os.execute(full)
   local function slurp(p) local f = io.open(p, "rb"); if not f then return "" end local d = f:read("*a") or ""; f:close(); return d end
-  local res = { code = decode_status(st), out = slurp(outf), err = slurp(errf) }
+  local res = { code = decode_status(st, why, n), out = slurp(outf), err = slurp(errf) }
   os.remove(scriptf); os.remove(outf); os.remove(errf)
   if inf then os.remove(inf) end
   return res
@@ -370,7 +373,7 @@ local function load_backend()
   end
   _backend = { path = backend_path }
   function _backend.run(op, payload)
-    local argv = { "/usr/bin/luajit", "-E", backend_path, op }
+    local argv = { "/usr/bin/lua", "-E", backend_path, op }
     if payload ~= nil then
       if type(payload) == "table" then
         for _, item in ipairs(payload) do argv[#argv + 1] = tostring(item) end

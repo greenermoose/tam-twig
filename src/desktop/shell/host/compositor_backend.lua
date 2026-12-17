@@ -1,10 +1,11 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Run one named compositor operation (Hyprland via hyprctl, or tam-pane via IPC).
 --
 -- Reads always run. Mutations record and return success unless
 -- TAMLINUX_COMPOSITOR_LIVE_ACTIONS=1. There is no generic argument list.
 
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 local bit = require("bit")
 

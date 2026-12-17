@@ -105,6 +105,11 @@ S.test("staged prefix stock layout, live fetch/local.ics reactivity, Overflow, a
         env.XDG_DATA_HOME = runtime .. "/data"
         local shell_cfg = env.XDG_CONFIG_HOME .. "/tamlinux/shell"
         D.checked({ "mkdir", "-p", env.HOME, shell_cfg, env.XDG_CACHE_HOME, env.XDG_STATE_HOME, env.XDG_DATA_HOME })
+        local real_home = os.getenv("HOME")
+        if real_home and real_home ~= "" and P.run({ "test", "-d", real_home .. "/.local/lib/lua/5.5" }).code == 0 then
+            D.checked({ "mkdir", "-p", env.HOME .. "/.local/lib/lua" })
+            D.checked({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", env.HOME .. "/.local/lib/lua/5.5" })
+        end
         local events_json = seed_feeds(env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME)
         local settings_path = shell_cfg .. "/settings.json"
         P.write(settings_path, '{"version":1,"entries":{"other.widget":{"kept":true}}}\n')
@@ -164,7 +169,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             -- Add a local event via staged manage-event.lua and verify tam-dock refreshes cache
             local today_iso = os.date("%Y-%m-%d")
             local manage_lua = plugin_dir .. "/manage-event.lua"
-            D.checked({ "/usr/bin/luajit", manage_lua, "add",
+            D.checked({ "/usr/bin/lua", manage_lua, "add",
                 "--date=" .. today_iso,
                 "--summary=Staged Review",
                 "--start-time=16:00",
@@ -180,7 +185,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             local uid = refreshed:match('"id":%s*"([^"]+)"[^}]*"summary":%s*"Staged Review"')
                 or refreshed:match('"summary":%s*"Staged Review"[^}]*"id":%s*"([^"]+)"')
             T.ok(uid, "could not find UID for Staged Review in events.json")
-            D.checked({ "/usr/bin/luajit", manage_lua, "delete", "--uid=" .. uid }, opts)
+            D.checked({ "/usr/bin/lua", manage_lua, "delete", "--uid=" .. uid }, opts)
             local removed = D.wait_until(function()
                 local text = read_opt(events_json)
                 if text and not text:find("Staged Review", 1, true) then return text end
@@ -234,6 +239,11 @@ S.test("existing custom user layout and both bar edges", function()
         env.XDG_DATA_HOME = runtime .. "/data"
         local shell_cfg = env.XDG_CONFIG_HOME .. "/tamlinux/shell"
         D.checked({ "mkdir", "-p", env.HOME, shell_cfg, env.XDG_CACHE_HOME, env.XDG_STATE_HOME, env.XDG_DATA_HOME })
+        local real_home = os.getenv("HOME")
+        if real_home and real_home ~= "" and P.run({ "test", "-d", real_home .. "/.local/lib/lua/5.5" }).code == 0 then
+            D.checked({ "mkdir", "-p", env.HOME .. "/.local/lib/lua" })
+            D.checked({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", env.HOME .. "/.local/lib/lua/5.5" })
+        end
         local events_json = seed_feeds(env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME)
 
         local layout_path = shell_cfg .. "/layout.json"

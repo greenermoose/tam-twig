@@ -1,0 +1,64 @@
+W71 PORT TAM-TWIG FROM LUAJIT TO LUA 5.5
+
+Date: 2026-12-17
+AI harness: Antigravity
+AI model: gemini-4-neon
+Commits: the commit that adds this record
+Continues: W70
+Transcript: Retained privately by the author.
+
+
+GUIDANCE
+
+  Port tam-twig (top-level Makefile, 8 command Makefiles, capture-portal
+  Makefile, C launchers in src/calendar-widget.c and src/clock-widget.c,
+  systemd user units, session/shell host, plugins, commands, tests, and
+  vendored tam_test) from LuaJIT 2.1 to Lua 5.5 so every script runs
+  unchanged under stock lua 5.5.1 (with ffi.so/bit.so) and tam-moon 0.7.0.
+
+
+DONE
+
+  - Replaced LUAJIT ?= luajit with LUA ?= lua across the top-level
+    Makefile, all 8 command Makefiles, and capture-portal/Makefile.
+  - Switched C launchers (src/calendar-widget.c, src/clock-widget.c,
+    tests/clock-widget.c) and systemd user units (tamlinux-dock.service,
+    tamlinux-protocol-shadow-collect.service) from /usr/bin/luajit to
+    /usr/bin/lua.
+  - Updated all session/shell host scripts, plugins, commands, shell
+    wrappers, and test fixtures from luajit to lua, and added the
+    ~/.local/lib/lua/5.5 + /usr/lib/lua/5.5 package.cpath bootstrap
+    before require("ffi") in standalone -E / stripped-env entry points.
+  - Fixed all 7 sure Lua 5.1 habits (2 compile-ll 64-bit integer
+    literals in tam-desktop-mode-helper, 3 compile-for-assign loop
+    variables in fetch-events.lua, virtual_input.lua, and
+    tests/lua/harness.lua, 2 unpack -> table.unpack in
+    test_tam_pane_preview_headless.lua and tests/check-live).
+  - Fixed Lua 5.5 runtime differences: type-cdata checks in
+    tam-desktop-mode-helper/tam-macro/tam-session-bench, Lua 5.5
+    three-value os.execute status decoding in tam-agent-usage-*,
+    fred-monitor-{layout,state}, fetch-events.lua, protocol-shadow,
+    virtual_input.lua, tests/check-live, tests/test-battery,
+    tests/lua/harness.lua, and tests/weather-location, integer
+    formatting in tests/test-battery (iso_now), and native bitwise ops
+    in test_desktop_mode_headless.lua.
+  - Synced tests/vendor/tam_test from libtam and propagated
+    LUA_CPATH_5_5 / ~/.local/lib/lua/5.5 into isolated test fixtures.
+  - Rollback revision: 89258f8.
+
+
+VERIFIED
+
+  - find-51-habits: 0 sure hits across all 112 Lua files; 0 active
+    luajit invocations outside work/ and AI-BLAME.md (comments/history
+    only).
+  - Full make test (clipboard, private D-Bus, 20 native C widget
+    suites, clipboard-panel, prog-rows, all 8 headless Wayland widget
+    suites, smoke, control-routing, rehearse session, all 8 command
+    suites, and all 98 tests/test_*.lua session tests) passed under
+    both /usr/bin/lua 5.5.1 (with LUA_CPATH_5_5) and tam-moon 0.7.0.
+  - Plugin test suites: fred.agents (44/44) and fred.monitor (51/51,
+    4 skipped) passed under both /usr/bin/lua 5.5.1 and tam-moon 0.7.0;
+    fred.clock matched baseline (22/23 pass; slow server deadline fails
+    identically under luajit).
+  - Default runner: lua.

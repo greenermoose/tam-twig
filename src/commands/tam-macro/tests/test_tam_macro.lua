@@ -280,7 +280,7 @@ S.test("generated lua executes and quotes data", function()
       checks[#checks + 1] = "assert(bindings[" .. M.lua_string("META + ALT + " .. key) .. "][2].description == " .. M.lua_string("Macro: " .. m.description) .. ")"
     end
     write(dir .. "/harness.lua", harness .. lua .. table.concat(checks, "\n"))
-    local r = P.run({ "luajit", dir .. "/harness.lua" }, { timeout = 10 })
+    local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
     T.eq(r.code, 0, r.stderr)
   end)
 end)
@@ -307,7 +307,7 @@ address='0x1'; held=true; callback(); for i=1,99 do timer() end
 assert(sent == 1 and notices == 2)
 ]]
     write(dir .. "/harness.lua", harness .. lua .. checks)
-    local r = P.run({ "luajit", dir .. "/harness.lua" }, { timeout = 10 })
+    local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
     T.eq(r.code, 0, r.stderr)
   end)
 end)

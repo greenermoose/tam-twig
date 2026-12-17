@@ -1,4 +1,4 @@
-LUAJIT ?= luajit
+LUA ?= lua
 PROTO := ../../../protocols
 SCANNER := $(shell pkg-config --variable=wayland_scanner wayland-scanner)
 BUILD ?= build
@@ -28,7 +28,7 @@ $(BUILD)/probe: capture.c sources.c probe.c capture.h sources.h $(HEADERS) $(GEN
 		$(LDFLAGS) $$(pkg-config --libs wayland-client) -o $@
 
 check: $(BUILD)/probe
-	$(LUAJIT) ./check-headless "$(TAM_PANE)" "$(abspath $(BUILD)/probe)"
+	$(LUA) ./check-headless "$(TAM_PANE)" "$(abspath $(BUILD)/probe)"
 
 $(BUILD)/stream-probe: stream.c stream-probe.c stream.h
 	mkdir -p $(BUILD)
@@ -38,7 +38,7 @@ $(BUILD)/stream-probe: stream.c stream-probe.c stream.h
 
 .PHONY: check-pipewire
 check-pipewire: $(BUILD)/stream-probe
-	$(LUAJIT) ./check-pipewire "$(abspath $(BUILD)/stream-probe)"
+	$(LUA) ./check-pipewire "$(abspath $(BUILD)/stream-probe)"
 
 $(BUILD)/picker: picker.c
 	mkdir -p $(BUILD)
@@ -73,5 +73,5 @@ $(BUILD)/backend-client: backend-client.c
 
 .PHONY: check-backend
 check-backend: $(BUILD)/xdg-desktop-portal-tamlinux $(BUILD)/backend-client
-	dbus-run-session -- $(LUAJIT) ./check-backend "$(TAM_PANE)" \
+	dbus-run-session -- $(LUA) ./check-backend "$(TAM_PANE)" \
 		"$(abspath $(BUILD)/xdg-desktop-portal-tamlinux)" "$(abspath $(BUILD)/backend-client)"

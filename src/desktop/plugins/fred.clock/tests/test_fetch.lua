@@ -4,7 +4,7 @@ local tests_dir = source:match("^(.*)/[^/]*$") or "."
 local plugin_dir = tests_dir:match("^(.*)/[^/]*$") or "."
 local fixtures = tests_dir .. "/fixtures"
 local FETCH = plugin_dir .. "/fetch-events.lua"
-local LUAJIT = H.which("luajit") or "/usr/bin/luajit"
+local LUA = H.which("lua") or "/usr/bin/lua"
 local T = H.suite("fred_clock_fetch")
 
 local function epoch_for(wall)
@@ -18,7 +18,7 @@ local function run_fetch(tmp, feeds, now_wall, extra)
   local cfg = tmp .. "/calendars.json"
   local out = tmp .. "/events.json"
   H.write(cfg, H.json_encode(feeds))
-  local argv = { LUAJIT, FETCH, "--config", cfg, "--output", out,
+  local argv = { LUA, FETCH, "--config", cfg, "--output", out,
     "--now", tostring(epoch_for(now_wall)) }
   if extra then
     for _, a in ipairs(extra) do argv[#argv + 1] = a end
@@ -89,7 +89,7 @@ T("next event countdown", function()
   H.eq(data.nextEvent.minutesUntil, 12)
   H.eq(data.nextEvent.badgeText, "Team Sync in 12m")
 
-  local r2 = H.run({ LUAJIT, FETCH, "--config", tmp .. "/calendars.json",
+  local r2 = H.run({ LUA, FETCH, "--config", tmp .. "/calendars.json",
     "--output", out, "--now", tostring(epoch_for("2026-09-15 10:10:00")) },
     { env = H.full_env({ TZ = "America/New_York" }), timeout = 30 })
   H.eq(r2.code, 0, r2.err)

@@ -359,7 +359,7 @@ static bool start_manage(struct agenda *agenda, GPtrArray *tail, const char *tit
 		return false;
 	}
 	GPtrArray *argv = g_ptr_array_new();
-	g_ptr_array_add(argv, "/usr/bin/luajit");
+	g_ptr_array_add(argv, "/usr/bin/lua");
 	g_ptr_array_add(argv, script);
 	for (size_t i = 0; i < tail->len && g_ptr_array_index(tail, i); i++)
 		g_ptr_array_add(argv, g_ptr_array_index(tail, i));

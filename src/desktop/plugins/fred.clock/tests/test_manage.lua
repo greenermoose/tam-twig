@@ -3,7 +3,7 @@ local source = debug.getinfo(1, "S").source:match("^@(.*)$") or "."
 local tests_dir = source:match("^(.*)/[^/]*$") or "."
 local plugin_dir = tests_dir:match("^(.*)/[^/]*$") or "."
 local MANAGE = plugin_dir .. "/manage-event.lua"
-local LUAJIT = H.which("luajit") or "/usr/bin/luajit"
+local LUA = H.which("lua") or "/usr/bin/lua"
 local T = H.suite("fred_clock_manage")
 
 local function setup()
@@ -15,7 +15,7 @@ local function setup()
 end
 
 local function run_manage(args)
-  local argv = { LUAJIT, MANAGE }
+  local argv = { LUA, MANAGE }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   return H.run(argv, { env = H.full_env({ TZ = "America/New_York" }), timeout = 30 })
 end

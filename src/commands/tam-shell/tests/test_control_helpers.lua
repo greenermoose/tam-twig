@@ -44,7 +44,7 @@ local function with_ctx(fn)
     for _, n in ipairs(NAMES) do install_names[#install_names + 1] = n end
     local c = H.make_ctx(dir, { stub = H.CONTROL_STUB, stub_names = STUB_NAMES,
       install_names = install_names,
-      extra_coreutils = { "luajit", "sort", "tr", "tac", "stat", "xargs", "tee", "flock" } })
+      extra_coreutils = { "lua", "sort", "tr", "tac", "stat", "xargs", "tee", "flock" } })
     c.env.XDG_STATE_HOME = dir .. "/state"
     c.env.TEST_REAL_CP = which("cp")
     c.env.TEST_QR_PAYLOAD = dir .. "/qr-payload"
@@ -398,6 +398,7 @@ local function dns_fixture(c)
   source = prepl(source, 'require_root "$provider"', ": # recorded root authorization boundary")
   local helper = read(c.prefix .. "/share/tamlinux/native/dns_recovery.lua")
   helper = prepl(helper, 'dir .. "/../lua/?.lua;', string.format("%q", c.prefix .. "/share/tamlinux/lua/?.lua;") .. ' .. "')
+  helper = prepl(helper, 'package.cpath = "/usr/lib/lua/5.5/?.so"', 'package.cpath = ' .. string.format("%q", (os.getenv("HOME") or "") .. "/.local/lib/lua/5.5/?.so;/usr/lib/lua/5.5/?.so"))
   helper = prepl(helper, 'M.BASE = "/var/lib/tamlinux/network-recovery"', "M.BASE = " .. string.format("%q", dns_dir .. "/recovery"))
   helper = prepl(helper, 'M.FILES = { "/etc/NetworkManager/conf.d/20-tamlinux-dns.conf", "/etc/systemd/resolved.conf" }',
     "M.FILES = { " .. string.format("%q", dns_nm) .. ", " .. string.format("%q", dns_resolved) .. " }")
@@ -407,7 +408,7 @@ local function dns_fixture(c)
   helper = prepl(helper, '{ env = { PATH = "/usr/bin:/bin", LC_ALL = "C" }, clear_env = true, timeout = 30 }', "{ timeout = 30 }")
   local native_fixture = c.root .. "/dns-native-fixture.lua"
   write(native_fixture, helper)
-  source = prepl(source, '/usr/bin/luajit -E "$prefix/share/tamlinux/native/dns_recovery.lua"', '/usr/bin/luajit -E "' .. native_fixture .. '"')
+  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/native/dns_recovery.lua"', '/usr/bin/lua -E "' .. native_fixture .. '"')
   c.env.TEST_BIN = c.bin
   mkdirp(dns_dir)
   local path = c.root .. "/dns-body"

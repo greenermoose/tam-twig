@@ -272,6 +272,11 @@ end)
 
 T("dock start ignores legacy owner and preserves existing settings", function()
   local tmp = H.tmpdir("dock-start")
+  local real_home = os.getenv("HOME")
+  if real_home and real_home ~= "" and H.exists(real_home .. "/.local/lib/lua/5.5") then
+    H.mkdirp(tmp .. "/.local/lib/lua")
+    H.run({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", tmp .. "/.local/lib/lua/5.5" })
+  end
   local base = { HOME = tmp, PATH = "/usr/local/bin:/usr/bin" }
   local owner_file = tmp .. "/.config/tamlinux/shell/owner"
   H.mkdirp(tmp .. "/.config/tamlinux/shell")
@@ -279,12 +284,12 @@ T("dock start ignores legacy owner and preserves existing settings", function()
   local dock_script = ROOT .. "/src/desktop/shell/host/dock_start.lua"
   local fixture_layout = tmp .. "/fixture-dock-layout.json"
   H.write(fixture_layout, '{"version":1,"left":[],"center":[],"right":[]}\n')
-  local luajit = os.getenv("LUAJIT") or "luajit"
+  local lua = os.getenv("LUA") or "lua"
   local function dockrun(extra)
     local env = { TAMLINUX_DEFAULT_BAR_LAYOUT = fixture_layout }
     for k, v in pairs(base) do env[k] = v end
     for k, v in pairs(extra or {}) do env[k] = v end
-    return H.run({ luajit, "-E", dock_script }, { env = env, timeout = 30 })
+    return H.run({ lua, "-E", dock_script }, { env = env, timeout = 30 })
   end
   local res_rel = dockrun({ TAMLINUX_SURFACE_OWNER = "tam-dock",
     TAMLINUX_DOCK = "relative/tam-dock" })

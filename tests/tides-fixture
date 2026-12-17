@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- Seed a fresh forecast with a 12 h 25 min tide cycle.
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local F = dofile(here .. "/fixture-data.lua")

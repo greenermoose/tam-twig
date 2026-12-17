@@ -144,6 +144,7 @@ print('[{"name":"DP-1","width":1920,"height":1080,"scale":1,"focused":true}]')
     env = {
       HOME = root, PATH = "/usr/bin", XDG_RUNTIME_DIR = root,
       TAMLINUX_COMPOSITOR_COMMANDS = host,
+      LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
     },
     timeout = 10,
   })

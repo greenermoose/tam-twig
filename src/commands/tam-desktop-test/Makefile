@@ -1,11 +1,12 @@
+LUA ?= lua
 PREFIX ?= /usr/local
 
 .PHONY: check install
 
 check:
 	@if [ -z "$(TAM_CHECK_ALL)" ]; then \
-		luajit ../../../tests/run.lua ../../../tests/test_virtual_input.lua && \
-		luajit ../../../tests/run.lua ../../../tests/test_desktop_battery.lua; \
+		$(LUA) ../../../tests/run.lua ../../../tests/test_virtual_input.lua && \
+		$(LUA) ../../../tests/run.lua ../../../tests/test_desktop_battery.lua; \
 	fi
 
 install:

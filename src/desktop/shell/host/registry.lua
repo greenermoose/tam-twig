@@ -1,4 +1,4 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 -- Validate plugin manifests before the shell loads them.
 --
 -- As a command:
@@ -9,6 +9,7 @@
 -- `entries` leaves a plugin that fails off the map and names it on stderr;
 -- it never fails the shell for one bad plugin.
 
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 
 ffi.cdef[[

@@ -1,8 +1,9 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 -- fetch-events.lua — Background event fetcher for fred.clock.
 -- Fetches iCalendar feeds, expands recurrence, normalizes timezones,
 -- and writes an atomic JSON cache (mode 0600).
 
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 -- cdef is guarded: tests load this module twice in one Lua state.
 pcall(ffi.cdef, [[
@@ -94,7 +95,7 @@ local function file_exists(path)
   if f then f:close(); return true end
   -- directories also "exist" for our purposes
   local st = os.execute("test -e " .. shell_q(path) .. " 2>/dev/null")
-  return st == 0
+  return st == true or st == 0
 end
 
 local function abspath(p)
@@ -818,9 +819,9 @@ function M.unfold_ics(text)
     return false
   end
   for raw in (text .. "\n"):gmatch("(.-)\n") do
-    raw = raw:gsub("\r$", "")
-    if raw:sub(1, 1) == " " or raw:sub(1, 1) == "\t" then
-      local addition = raw:sub(2)
+    local line = raw:gsub("\r$", "")
+    if line:sub(1, 1) == " " or line:sub(1, 1) == "\t" then
+      local addition = line:sub(2)
       if #(current .. addition) > M.MAX_LINE_BYTES then
         warn(string.format("fetch-events: warning: line exceeded MAX_LINE_BYTES (%d)", M.MAX_LINE_BYTES))
       else
@@ -831,7 +832,7 @@ function M.unfold_ics(text)
         warn(string.format("fetch-events: warning: feed reached MAX_LINES (%d)", M.MAX_LINES))
         return lines
       end
-      current = raw
+      current = line
       if #current > M.MAX_LINE_BYTES then
         warn(string.format("fetch-events: warning: line exceeded MAX_LINE_BYTES (%d)", M.MAX_LINE_BYTES))
         current = trunc_bytes_clean(current, M.MAX_LINE_BYTES)

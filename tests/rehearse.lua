@@ -33,6 +33,11 @@ S.test("start, switch controls and restore the session", function()
         env.TAMLINUX_SURFACE_OWNER = nil
         env.TAMLINUX_DOCK, env.TAMLINUX_MENU_DEFAULT = binary, default
         D.checked({ "mkdir", "-p", private_bin, config, env.HOME })
+        local real_home = os.getenv("HOME")
+        if real_home and real_home ~= "" and P.run({ "test", "-d", real_home .. "/.local/lib/lua/5.5" }).code == 0 then
+            D.checked({ "mkdir", "-p", env.HOME .. "/.local/lib/lua" })
+            D.checked({ "ln", "-sfn", real_home .. "/.local/lib/lua/5.5", env.HOME .. "/.local/lib/lua/5.5" })
+        end
         for name, path in pairs({ ["tam-dock"] = binary, ["tam-shell"] = shell_bin, ["tam-menu"] = menu_bin }) do
             D.checked({ "ln", "-s", path, private_bin .. "/" .. name })
         end
@@ -40,7 +45,7 @@ S.test("start, switch controls and restore the session", function()
         D.headless(dir, "", 1, function(_, spawn, pane)
             local opts = { env = env, clear_env = true, timeout = 5 }
             local layout, settings = config .. "/layout.json", config .. "/settings.json"
-            local start = { "/usr/bin/luajit", "-E", host .. "/dock_start.lua" }
+            local start = { "/usr/bin/lua", "-E", host .. "/dock_start.lua" }
             local function shell_call(namespace, ...)
                 return D.command({ "tam-shell", namespace, ... }, opts)
             end

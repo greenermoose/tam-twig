@@ -146,6 +146,7 @@ print('[{"id":0,"name":"DP-1","description":"Dell","width":2560,"height":1440,"r
   local env = {
     HOME = root .. "/home", PATH = "/usr/bin",
     XDG_RUNTIME_DIR = run_dir, TAMLINUX_COMPOSITOR_COMMANDS = stage_host,
+    LUA_CPATH_5_5 = os.getenv("LUA_CPATH_5_5"),
   }
   local res = H.run({ staged_state }, { env = env, cwd = cwd, timeout = 10 })
   H.eq(res.code, 0, res.out .. res.err)

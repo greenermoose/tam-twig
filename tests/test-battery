@@ -1,4 +1,4 @@
-#!/usr/bin/luajit
+#!/usr/bin/lua
 --- Run watchable acceptance checks in a native Tamlinux Wayland session.
 --- LuaJIT port of tests/test-battery (see the Python original during the
 --- transition). The file is both an executable and a loadable module:
@@ -41,7 +41,7 @@ end
 local function iso_now()
   local sec, nsec = now_wall_parts()
   return os.date("!%Y-%m-%dT%H:%M:%S", sec)
-    .. string.format(".%06d+00:00", nsec / 1000)
+    .. string.format(".%06d+00:00", math.floor(nsec / 1000))
 end
 
 local function sleep_s(seconds)
@@ -173,12 +173,16 @@ local function capture(argv, opts)
   end
   local cmd = table.concat(parts, " ") .. " <" .. shell_q(inf or "/dev/null")
     .. " >" .. shell_q(outf) .. " 2>" .. shell_q(errf)
-  local st = os.execute(cmd)
+  local st, why, n = os.execute(cmd)
   local code = 0
   if type(st) == "number" then
     code = st >= 256 and math.floor(st / 256) or st
+  elseif st == true then
+    code = 0
+  elseif why == "signal" then
+    code = 128 + (n or 0)
   elseif st == nil then
-    code = 1
+    code = n or 1
   end
   local function slurp(p)
     local f = io.open(p, "rb")

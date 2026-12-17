@@ -1,6 +1,7 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 -- tam-desktop-mode-helper -- Multi-monitor workspace engine for Tamlinux.
 -- Supports Tamlinux, Mac, and Windows desktop modes.
+local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
 local ffi = require("ffi")
 local bit = require("bit")
 
@@ -153,7 +154,7 @@ local function enc_val(v, opts, depth)
     return string.format("%.17g", v)
   end
   if tv == "string" then return enc_str(v) end
-  if tv == "cdata" then return tostring(v) end
+  if tv == "cdata" or tv == "userdata" then return tostring(v) end
   if tv ~= "table" then raise("json: unsupported type " .. tv) end
   local indent = opts.indent
   local item_sep = opts.item_sep or (indent and "," or ", ")
@@ -396,12 +397,12 @@ M._deps = {
   time_ns = function()
     local t = ffi.new("struct timespec[1]")
     C.clock_gettime(0, t)
-    return ffi.new("int64_t", tonumber(t[0].tv_sec)) * 1000000000LL + ffi.new("int64_t", tonumber(t[0].tv_nsec))
+    return tonumber(t[0].tv_sec) * 1000000000 + tonumber(t[0].tv_nsec)
   end,
   monotonic_ns = function()
     local t = ffi.new("struct timespec[1]")
     C.clock_gettime(1, t)
-    return ffi.new("int64_t", tonumber(t[0].tv_sec)) * 1000000000LL + ffi.new("int64_t", tonumber(t[0].tv_nsec))
+    return tonumber(t[0].tv_sec) * 1000000000 + tonumber(t[0].tv_nsec)
   end,
   monotonic_ns_num = function()
     local t = ffi.new("struct timespec[1]")
@@ -517,7 +518,7 @@ local function py_str(v)
   return tostring(v)
 end
 local function backend_run(path, operation, payload, timeout)
-  local argv = { "/usr/bin/luajit", "-E", path }
+  local argv = { "/usr/bin/lua", "-E", path }
   if timeout ~= nil then
     argv[#argv + 1] = "--timeout"
     argv[#argv + 1] = string.format("%.3f", math.max(0.05, tonumber(timeout)))

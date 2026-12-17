@@ -1,4 +1,4 @@
-#!/usr/bin/env luajit
+#!/usr/bin/env lua
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local S = dofile(here .. "/check-support.lua")
 local C, P, T = S.C, S.P, S.T
@@ -7,7 +7,7 @@ S.run("compositor authorization", function(dir, env, start)
   local helper = C.checked({ "realpath", here .. "/check-authorized.lua" }):gsub("\n+$", "")
   local absolute_probe = C.checked({ "realpath", probe }):gsub("\n+$", "")
   local config = dir .. "/test.lua"
-  P.write(config, ('tp.on("startup", function() tp.capture{"luajit", %q, %q, %q} end)\n')
+  P.write(config, ('tp.on("startup", function() tp.capture{"lua", %q, %q, %q} end)\n')
     :format(helper, absolute_probe, dir))
   local pane = start(compositor, "-c", config)
   local ok = S.ready(function() return S.H.isfile(dir .. "/passed") end, 5, pane)
