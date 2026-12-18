@@ -1,4 +1,11 @@
 LUA ?= lua
+TIMING ?= 1
+export TIMING
+
+MAKE_TIMER  := $(if $(wildcard $(CURDIR)/tools/make-timer.lua),$(LUA) $(CURDIR)/tools/make-timer.lua,)
+RUN_SESSION  = $(if $(MAKE_TIMER),$(MAKE_TIMER) session,sh -c 'shift; exec "$$@"' _)
+RUN_STAGE    = $(if $(MAKE_TIMER),$(MAKE_TIMER) run,sh -c 'shift; exec "$$@"' _)
+
 PREFIX ?= $(HOME)/.local
 LIBTAM_DIR ?= ../libtam
 ATOM_DIR ?= ../tam-atom
@@ -17,7 +24,7 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
 LDLIBS += $(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 
-.PHONY: all test check-native install uninstall clean
+.PHONY: all _all test _test _test-dock-headless check-native _check-native _check-native-run install _install uninstall _uninstall _uninstall-run clean _clean
 ifeq ($(LIBTAM_DBUS_LIB),$(LIBTAM_DIR)/build/libtam-dbus.a)
 $(LIBTAM_LIB):
 	$(MAKE) -C $(LIBTAM_DIR) core
@@ -26,7 +33,12 @@ $(LIBTAM_DBUS_LIB): $(LIBTAM_DIR)/src/tam_dbus.c $(LIBTAM_DIR)/include/tam_dbus.
 	$(MAKE) -C $(LIBTAM_DIR) dbus
 endif
 .DEFAULT_GOAL := all
-all: build/tam-dock clipboard
+all:
+	+@$(RUN_SESSION) "tam-twig: all" $(MAKE) --no-print-directory _all
+
+_all:
+	@$(RUN_STAGE) "Build tam-dock" $(MAKE) --no-print-directory build/tam-dock
+	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) --no-print-directory clipboard
 
 WAYLAND_SCANNER ?= wayland-scanner
 CLIP_XML = protocols/ext-data-control-v1.xml
@@ -34,7 +46,7 @@ CLIP_HEADER = build/clipboard/ext-data-control-v1-client.h
 CLIP_PROTOCOL = build/clipboard/ext-data-control-v1.c
 CLIP_PROGRAMS = tam-copy tam-paste wl-copy wl-paste
 
-.PHONY: clipboard test-clipboard
+.PHONY: clipboard test-clipboard _test-clipboard
 clipboard: $(addprefix build/,$(CLIP_PROGRAMS))
 
 $(CLIP_HEADER): $(CLIP_XML)
@@ -54,8 +66,12 @@ build/tam-copy: src/clipboard.c $(CLIP_HEADER) $(CLIP_PROTOCOL) VERSION
 build/tam-paste build/wl-copy build/wl-paste: build/tam-copy
 	ln -sf tam-copy $@
 
-test-clipboard: clipboard
-	$(LUA) tests/clipboard.lua
+test-clipboard:
+	+@$(RUN_SESSION) "tam-twig: test-clipboard" $(MAKE) --no-print-directory _test-clipboard
+
+_test-clipboard:
+	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) --no-print-directory clipboard
+	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
 JSON_OBJECT = build/dock-json.o
 
@@ -161,16 +177,33 @@ build/native/%.o: src/%.c $(wildcard src/*.h)
 	$(CC) $(CFLAGS) -I$(ATOM_INCLUDE) -I$(ATOM_DIR)/build/include -I$(LIBTAM_INCLUDE) \
 		$(shell $(PKG_CONFIG) --cflags dbus-1) -c -o $@ $<
 
-check-native: $(NATIVE_OBJECTS)
+check-native:
+	+@$(RUN_SESSION) "tam-twig: check-native" $(MAKE) --no-print-directory _check-native
+
+_check-native:
+	@$(RUN_STAGE) "Check native symbols" $(MAKE) --no-print-directory _check-native-run
+
+_check-native-run: $(NATIVE_OBJECTS)
 	@symbols=$$(nm -u $(NATIVE_OBJECTS)) && ! printf '%s\n' "$$symbols" | grep -E ' U g_(lib|io|dbus|[[:alnum:]_]+)$$'
 
 build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON_OBJECT) $(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) $(JSON_OBJECT) \
 		$(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-test: all test-clipboard check-native build/test-native-device-bus build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
-	TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUA) tests/run-native.lua --bus
-	$(LUA) tests/run-native.lua build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
+UNIT_TEST_BINS = build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
+
+test:
+	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test
+
+_test: _all _check-native
+	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
+	@$(RUN_STAGE) "Build native unit tests" $(MAKE) --no-print-directory build/test-native-device-bus $(UNIT_TEST_BINS)
+	@$(RUN_STAGE) "Native device bus tests" env TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUA) tests/run-native.lua --bus
+	@$(RUN_STAGE) "Native unit tests" $(LUA) tests/run-native.lua $(UNIT_TEST_BINS)
+	@$(RUN_STAGE) "Dock headless and rehearsal tests" $(MAKE) --no-print-directory _test-dock-headless
+	+@$(MAKE) --no-print-directory _test-session
+
+_test-dock-headless:
 	$(LUA) tests/clipboard-panel.lua
 	$(LUA) tests/prog-rows.lua build/tam-dock
 	$(LUA) tests/bar-widgets-headless.lua build/tam-dock
@@ -184,7 +217,6 @@ test: all test-clipboard check-native build/test-native-device-bus build/test-js
 	$(LUA) tests/smoke.lua build/tam-dock
 	$(LUA) tests/control-routing.lua build/tam-dock
 	$(LUA) tests/rehearse.lua session build/tam-dock
-	$(MAKE) test-session
 
 # The graphical session (D303): session launcher and owner, shell host,
 # menus, fred.* plugin helpers, capture portal, session user units and the
@@ -195,8 +227,14 @@ SESSION_TREES := session shell plugins
 SESSION_UNITS := $(wildcard src/desktop/systemd/user/*)
 TAR_COPY_EXCLUDES := --exclude=__pycache__ --exclude=*.pyc
 
-.PHONY: install-dock install-session check-session test-session
-install-dock: all
+.PHONY: install-dock _install-dock _install-dock-run install-session _install-session _install-session-run check-session test-session _test-session
+install-dock:
+	+@$(RUN_SESSION) "tam-twig: install-dock" $(MAKE) --no-print-directory _install-dock
+
+_install-dock: _all
+	@$(RUN_STAGE) "Install tam-dock" $(MAKE) --no-print-directory _install-dock-run
+
+_install-dock-run:
 	install -Dm644 data/dock-layout.json "$(DESTDIR)$(PREFIX)/share/tamlinux/shell/host/dock-layout.json"
 	install -Dm755 build/tam-dock "$(DESTDIR)$(PREFIX)/bin/tam-dock"
 	for name in $(CLIP_PROGRAMS); do \
@@ -204,6 +242,12 @@ install-dock: all
 	done
 
 install-session:
+	+@$(RUN_SESSION) "tam-twig: install-session" $(MAKE) --no-print-directory _install-session
+
+_install-session:
+	@$(RUN_STAGE) "Install graphical session" $(MAKE) --no-print-directory _install-session-run
+
+_install-session-run:
 	@set -e; for dir in $(SESSION_COMMANDS); do \
 	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)"; \
 	done
@@ -226,14 +270,23 @@ install-session:
 	$(MAKE) -C src/desktop/capture-portal install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
 	  LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
 
-install: install-dock install-session
+install:
+	+@$(RUN_SESSION) "tam-twig: install" $(MAKE) --no-print-directory _install
+
+_install: _install-dock _install-session
 
 # Removes exactly the files install-session would place, then the dock's.
 # The listing comes from a staged install in a fresh directory under build/,
 # which make clean removes.
 uninstall:
+	+@$(RUN_SESSION) "tam-twig: uninstall" $(MAKE) --no-print-directory _uninstall
+
+_uninstall:
+	@$(RUN_STAGE) "Uninstall tam-twig" $(MAKE) --no-print-directory _uninstall-run
+
+_uninstall-run:
 	@set -e; mkdir -p build; stage=$$(mktemp -d "$(CURDIR)/build/uninstall.XXXXXX"); \
-	$(MAKE) -s install-session PREFIX="$(PREFIX)" DESTDIR="$$stage" >/dev/null; \
+	$(MAKE) -s _install-session-run PREFIX="$(PREFIX)" DESTDIR="$$stage" >/dev/null; \
 	(cd "$$stage$(PREFIX)" && find . -type f) | while IFS= read -r file; do \
 	  rm -f "$(DESTDIR)$(PREFIX)/$${file#./}"; \
 	done; \
@@ -252,8 +305,15 @@ check-session:
 	  fi; \
 	done
 
-test-session: check-session
-	$(LUA) tests/run.lua $(wildcard tests/test_*.lua)
+test-session:
+	+@$(RUN_SESSION) "tam-twig: test-session" $(MAKE) --no-print-directory _test-session
+
+_test-session:
+	@$(RUN_STAGE) "Session command checks" $(MAKE) --no-print-directory check-session
+	@$(RUN_STAGE) "Session Lua suites" $(LUA) tests/run.lua $(wildcard tests/test_*.lua)
 
 clean:
-	rm -rf build
+	+@$(RUN_SESSION) "tam-twig: clean" $(MAKE) --no-print-directory _clean
+
+_clean:
+	@$(RUN_STAGE) "Remove build output" rm -rf build

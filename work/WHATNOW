@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-17, with W71 (0.4.22)
+Updated: 2026-12-18, with W72 (0.4.22)
 
 STATE
+
+  W72: brought tam-twig up to the tam-idol 1.8.1 standard (ROADMAP.md
+  colon headings, P08–P12 plan filenames, tools/make-timer.lua, Makefile
+  TIMING wiring, README declaration).
 
   W71: ported Makefiles, C launchers (calendar-widget.c, clock-widget.c),
   systemd user units, session/shell host, commands, plugins, tests, and

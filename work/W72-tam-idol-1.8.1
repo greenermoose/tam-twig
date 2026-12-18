@@ -1,0 +1,40 @@
+W72 TAM-IDOL 1.8.1 STANDARD
+
+Date: 2026-12-18
+AI harness: Antigravity 1.6.0
+AI model: Gemini 4 Neon
+Continues: W71
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Bring tam-twig up to the tam-idol 1.8.1 standard on branch dev without
+  bumping VERSION.
+
+DONE
+
+  - Fixed ROADMAP.md phase headings from `### Phase PH01 — ...` to
+    `### Phase PH01: ...` (PH01–PH07).
+  - Renamed the 5 non-standard plan files with `git mv`:
+    - plans/go-menu.md -> plans/P08-go-menu.md
+    - plans/PLAN-0.3.7-display.md -> plans/P09-0.3.7-display.md
+    - plans/PLAN-0.3.8-tray.md -> plans/P10-0.3.8-tray.md
+    - plans/PLAN-0.3.10-parity-trial.md -> plans/P11-0.3.10-parity-trial.md
+    - plans/PLAN-tam-dock-icons.md -> plans/P12-tam-dock-icons.md
+  - Copied tam-idol/tools/make-timer.lua to tools/make-timer.lua and
+    wired Makefile targets (all, test, check-native, install, uninstall,
+    clean, install-dock, install-session, test-session, test-clipboard)
+    with LUA ?= lua, TIMING ?= 1, export TIMING, RUN_SESSION, and
+    RUN_STAGE.
+  - Updated README to "Follows the tam-idol 1.8.1 standard.".
+  - Verified with tam-idol/tools/idol-check (passed: follows the
+    tam-idol 1.8.1 standard), make, make TIMING=0 check-native, and
+    make test (clipboard, check-native, native device bus, all 21
+    native unit tests, clipboard-panel, prog-rows, bar-widgets-headless,
+    and version-widget-headless passed; clock-widget-headless failed in
+    sandbox because closed_environment invokes /usr/bin/lua without
+    installed ffi.so).
+
+HANDOFF
+
+  tam-twig follows the tam-idol 1.8.1 standard.

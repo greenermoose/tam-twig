@@ -25,7 +25,7 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
 ## Phases and milestones
 
-### Phase PH01 — Native dock and menu — [P01](plans/P01-native-dock.md)
+### Phase PH01: Native dock and menu — [P01](plans/P01-native-dock.md)
 
 #### 0.1.x — Native bar foundation
 
@@ -41,7 +41,7 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
 Exercise both edges, asymmetric groups, narrow and mixed-scale outputs, and output removal and return. Change the edge or hide the bar with a popup open and verify it closes before its anchor disappears. Verify the configured work area and that widget clicks still invoke their own actions.
 
-### Phase PH02 — Desktop parity — [P02](plans/P02-desktop-parity.md)
+### Phase PH02: Desktop parity — [P02](plans/P02-desktop-parity.md)
 
 Fred checked the dock widgets on three computers and accepted the dock with
 Tamlinux 0.7.27 on 2026-12-13. That closes the "desktop trial pending" rows
@@ -91,7 +91,7 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.4.3** | Rehearse rollback to Quickshell on tam-pane with the same settings and repeat the desktop checks. Record Fred's parity trial before replacement and before starting the app strip. [Work record](work/W38-rollback-rehearsal) | Development rehearsed, desktop trial pending |
 | **0.4.4** | Native D-Bus tray, BlueZ, NetworkManager and power-profile backends through libtam | Development |
 
-### Phase PH03 — Grouped app switching (0.5.x) — [P03](plans/P03-grouped-app-switching.md)
+### Phase PH03: Grouped app switching (0.5.x) — [P03](plans/P03-grouped-app-switching.md)
 
 | Version | Milestone | Status |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.5.2** | Launch from a stopped pin, activate a single match, or open a titled keyboard chooser for multiple matches. Keep pin launching available without the protocol and distinguish running and focused states beyond color. | Planned |
 | **0.5.3** | Test pin order, zero/one/multiple matches, unresolved IDs, overflow, focus return, and activation across tags and outputs. Verify closed choices are removed without launching a replacement and activation is refused while locked. | Planned |
 
-### Phase PH04 — Go search and actions (0.6.x) — [P04](plans/P04-go-search.md)
+### Phase PH04: Go search and actions (0.6.x) — [P04](plans/P04-go-search.md)
 
 | Version | Milestone | Status |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.6.2** | Add a Windows route that searches titles and app names even with the strip off. Activate only the selected window, remove closed rows, and retain the query. Hide the route when the management protocol is unavailable. | Planned |
 | **0.6.3** | Check exact alias ranking, unavailable favorites, keyboard actions and dismissal, and existing browse and prompt behavior. Verify a closed selection never invokes another row. | Planned |
 
-### Phase PH05 — Quick Controls (0.7.x) — [P05](plans/P05-quick-controls.md)
+### Phase PH05: Quick Controls (0.7.x) — [P05](plans/P05-quick-controls.md)
 
 | Version | Milestone | Status |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.7.2** | Keep direct widget actions, tray overflow, and notification history independently reachable under width pressure. | Planned |
 | **0.7.3** | Check all three entry points on both edges with pointer and keyboard, narrow and mixed-scale outputs, and focus return. Verify state agrees between quick and full panels, including with a disconnected device. | Planned |
 
-### Phase PH06 — Edge reveal and polish (0.8.x) — [P06](plans/P06-reveal-and-polish.md)
+### Phase PH06: Edge reveal and polish (0.8.x) — [P06](plans/P06-reveal-and-polish.md)
 
 | Version | Milestone | Status |
 | --- | --- | --- |
@@ -127,7 +127,7 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.8.2** | Apply the Tamlinux theme to the bar, popups, and app chooser. Check labels, icons, contrast, visible focus, and running and focused cues at supported scales. | Planned |
 | **0.8.3** | Check reveal across outputs, locks, fullscreen, and output removal. Verify pointer input outside the active edge and stable work areas. Exercise Go, app switching, tray, and Quick Controls by keyboard, and compare idle CPU and memory with persistent mode. | Planned |
 
-### Phase PH07 — Notifications and OSD (Tamlinux 0.9.x) — [P07](plans/P07-notifications.md)
+### Phase PH07: Notifications and OSD (Tamlinux 0.9.x) — [P07](plans/P07-notifications.md)
 
 Versions are assigned when Fred places this phase. The plan recommends
 doing it right after PH02, because it restores function lost when

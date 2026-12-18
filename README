@@ -1,6 +1,6 @@
 TAM-TWIG - THE TAMLINUX GRAPHICAL SESSION
 
-Follows the tam-idol 1.5.1 standard.
+Follows the tam-idol 1.8.1 standard.
 
 tam-twig provides the Tamlinux graphical session (D303): the session
 launcher and owner (src/desktop/session), tam-pane.lua, the dock and its
