@@ -73,3 +73,7 @@ argument. [W67](work/W67-test-battery-close).
 Muse Code 1.4.28 with muse-ember-1.1 fixed the fred.agents collectors'
 JSON null decoding (fred.agents 2.0.11).
 [W68](work/W68-agents-null-decode).
+
+Claude Code 2.1.352 with claude-opus-5-5 fixed the desktop start blocked by a
+failed session unit (0.4.23).
+[W74](work/W74-failed-unit-blocks-start).

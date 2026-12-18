@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-18, with W73
+Updated: 2026-12-18, with W74
 
 STATE
+
+  0.4.23 (W74): the session owner clears failed session units before it
+  creates the compositor scope, so tam-desktop starts after a service
+  failed at logout. Tamlinux 0.8.6 and 0.8.7 carry the older owner.
 
   W72: brought tam-twig up to the tam-idol 1.8.1 standard (ROADMAP.md
   colon headings, P08–P12 plan filenames, tools/make-timer.lua, Makefile

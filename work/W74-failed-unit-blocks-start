@@ -1,0 +1,31 @@
+W74 FAILED SESSION UNIT NO LONGER BLOCKS DESKTOP START
+
+Date: 2026-12-18
+AI harness: Claude Code 2.1.352
+AI model: claude-opus-5-5
+Commits: this commit.
+Continues: W73
+Transcript: Retained privately by the author.
+
+GUIDANCE
+
+  Fred: "Fix the problem that is preventing tam-desktop from starting"
+
+DONE (0.4.23)
+
+  session-owner.lua resets failed units that are part of
+  tam-pane-session.target before it creates the compositor scope. A
+  failed service kept the previous scope loaded and systemd refused the
+  new one. bugs/B3-failed-unit-blocks-desktop-start.md has the cause.
+
+VERIFIED
+
+  tests/test_session_launcher.lua covers the order of the two steps and
+  that unrelated failed units are left alone. With a deliberately failed
+  unit in the user manager, the older owner failed on its second start
+  and the new owner started twice, with /usr/bin/true as the compositor.
+
+NOT DONE
+
+  tam-ring-polkit still exits with status 1 when the compositor closes
+  first. A full desktop start with 0.4.23 has not been tried.

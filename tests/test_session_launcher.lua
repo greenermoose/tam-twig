@@ -99,6 +99,43 @@ T("run sends the compositor's messages to the journal", function()
   H.eq(code2, 0)
 end)
 
+T("run releases failed session units before creating the scope", function()
+  local tmp = H.tmpdir("session-owner-failed")
+  local calls = {}
+  local handle = {
+    poll = function() return 0 end,
+    wait = function() return 0 end,
+  }
+  local function launch(members)
+    calls = {}
+    return owner.run({ "/usr/bin/tam-pane" }, {
+      getenv = function(k) return k == "XDG_RUNTIME_DIR" and tmp or nil end,
+      run = function(argv)
+        calls[#calls + 1] = table.concat(argv, " ")
+        if argv[3] == "show" then return 0, members end
+        return 0
+      end,
+      popen = function() calls[#calls + 1] = "scope"; return handle end,
+      initialize = function() end,
+      clear_environment = function() end,
+      install_signals = function() return nil end,
+      stopping = function() return false end,
+      now = function() return 0 end,
+      sleep = function() end,
+    })
+  end
+  local function index(value)
+    for i, v in ipairs(calls) do if v == value then return i end end
+  end
+  H.eq(launch("tam-ring-polkit.service tam-pane-session.scope\n"), 0)
+  local reset = index("/usr/bin/systemctl --user reset-failed tam-ring-polkit.service tam-pane-session.scope")
+  H.ok(reset, "failed session units must be reset")
+  H.ok(reset < index("scope"), "reset must come before the scope is created")
+  -- With no members, a bare reset-failed would clear unrelated failures.
+  H.eq(launch("\n"), 0)
+  H.eq(index("/usr/bin/systemctl --user reset-failed"), nil)
+end)
+
 T("ready refuses missing socket without changing user manager", function()
   local calls = {}
   local env = { WAYLAND_DISPLAY = "wayland-9" }

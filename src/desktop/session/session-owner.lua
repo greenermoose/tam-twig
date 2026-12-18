@@ -188,6 +188,20 @@ function M.initialize(deps)
   end
 end
 
+-- systemd keeps a failed unit loaded, and with it every unit it refers to. A
+-- service that exits nonzero when the compositor closes therefore keeps the
+-- target and the finished scope loaded, and systemd refuses to create a scope
+-- whose name is still loaded. The journal keeps the record of the failure.
+function M.release_previous(deps)
+  local d = with_defaults(deps)
+  local _, members = d.run(systemctl("show", "--property=ConsistsOf", "--value", M.TARGET),
+    { timeout = 10, stdout = "capture" })
+  local reset = systemctl("reset-failed")
+  local first = #reset
+  for unit in (members or ""):gmatch("%S+") do reset[#reset + 1] = unit end
+  if #reset > first then d.run(reset, { timeout = 10, stderr = "devnull" }) end
+end
+
 function M.run(argv, deps)
   local d = with_defaults(deps)
   local runtime = d.getenv("XDG_RUNTIME_DIR")
@@ -211,6 +225,7 @@ function M.run(argv, deps)
   end
   local function body()
     d.run({ d.lua or d.luajit, d.wait_stopped_path }, { timeout = 35, check = true })
+    M.release_previous(d)
     ;(d.initialize or M.initialize)(d)
     if d.install_signals then state = d.install_signals() end
     local full = {
