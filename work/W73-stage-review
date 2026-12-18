@@ -1,0 +1,38 @@
+W73 BEAR SWAMP STAGE REVIEW
+
+Date: 2026-12-18
+AI harness: codex 0.179.0
+AI model: gpt-6.3-astra
+Commits: the commit adding this record
+
+GUIDANCE
+
+  Fred: "Our test and run process for Tamlinux is not meticulous enough.
+  After we have promoted a verstion to Test or Run, many files in the repos
+  fail to reflect the update. Improve by having a checklist so that ROADMAP,
+  PRIORITIES, and WHATNOW files are updated in every repo to reflect the
+  current status of Tamlinux."
+  Fred: "Review every repo, correct stale text where it exists, and keep
+  PRIORITIES private."
+  Fred: "Generate a per-repo checklist and verify completion with a command
+  after each promotion."
+  Fred: "Yes, use the current Test and Run as the first checklist pass."
+  Fred: "Keep the documentation checklist open, flag it at session start,
+  and let the promotion stand."
+  Fred: "Commit locally on public dev and private main. Leave pushes to
+  you."
+  Fred: "Implement the plan."
+
+DONE
+
+  Checked ROADMAP.md and work/WHATNOW against the Tamlinux 0.8.5 Run and
+  0.8.6 Test pins. Recorded current dock pins and retired completed
+  acceptance steps.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  See WHATNOW for the remaining work. No stage moved.
