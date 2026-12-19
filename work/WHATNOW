@@ -1,11 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-19, with W76
+Updated: 2026-12-19, with W77
 
 STATE
 
-  0.4.26 in Develop (W76): suspend works through elogind on OpenRC; real
-  suspend and resume are untested there.
+  0.4.27 in Develop (W77): the sleep lock helper keeps running after a
+  wake under elogind.
+
+  0.4.26 (W76): suspend works through elogind on OpenRC. Fred confirmed
+  suspend and wake. The lid is still to be tested.
 
   0.4.25 in Develop (W75): the session runs under OpenRC. Login,
   display, dock recovery and logout pass on an Alpine MacBookPro9,2.

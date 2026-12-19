@@ -1,0 +1,34 @@
+W77 KEEP THE SLEEP LOCK HELPER RUNNING AFTER WAKING
+
+Date: 2026-12-19
+AI harness: Claude Code 2.1.353
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "yes, track down why that helper stops after waking, and fix it"
+
+DONE
+
+  - 0.4.27: tam-sleep-watch no longer exits after a wake under elogind.
+    elogind 255.24 announces the wake from its sleep process, but
+    refuses new inhibitors until that process exits. It then repeats the
+    signal and accepts them. The helper now asks again on that signal.
+    It uses no timer.
+  - A new check plays that sequence from a fake login service on a
+    private bus. The old code fails it with "Operation now in progress".
+    It passes on Arch and on Alpine 3.25.1.
+  - Fred confirmed that Suspend from the menu works on an Alpine
+    MacBookPro9,2 and wakes to the lock screen (0.4.26).
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Not yet seen: the new build through a real suspend.
+  - elogind ignores the lid for 30 seconds after a wake. Retest the lid
+    after that.
+  - The headless tides test failed once while removing its temporary
+    directory, with another suite running. Two runs alone passed.
