@@ -99,3 +99,77 @@ T("dry run does not contact the compositor or take the live lock", function()
   H.ok(ok, tostring(result))
   H.eq(result, true)
 end)
+
+T("set mode maps requested staging tag to the focused output", function()
+  local desktop_out = table.concat({
+    "desktop\tS\t3\t3\t3\t0",
+    "output\tDP-2\t1",
+    "output\tDP-1\t1",
+    "output\tHDMI-A-1\t1",
+  }, "\n")
+  local desktop = TB._parse_pane_desktop(desktop_out)
+  H.eq(desktop.mode, "S")
+  H.eq(desktop.count, 3)
+  H.eq(desktop.outputs, 3)
+  H.eq(TB._resolve_staging_tag(9, desktop, "DP-2"), 7)
+  H.eq(TB._resolve_staging_tag(9, desktop, "DP-1"), 8)
+  H.eq(TB._resolve_staging_tag(9, desktop, "HDMI-A-1"), 9)
+  H.eq(TB._resolve_staging_tag(8, desktop, "DP-2"), 7)
+  H.eq(TB._resolve_staging_tag(8, desktop, "DP-1"), 8)
+  H.eq(TB._resolve_staging_tag(7, desktop, "HDMI-A-1"), 9)
+
+  -- Two-output Set mode only has 4 sets (tags 1..8); tag 9 clamps to set 4.
+  local two = TB._parse_pane_desktop(
+    "desktop\tS\t4\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
+  H.eq(TB._resolve_staging_tag(9, two, "DP-1"), 7)
+  H.eq(TB._resolve_staging_tag(9, two, "DP-2"), 8)
+
+  -- Mirror, independent, and single-output modes keep the requested tag.
+  local mirror = TB._parse_pane_desktop(
+    "desktop\tM\t9\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
+  local indep = TB._parse_pane_desktop(
+    "desktop\tO\t9\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
+  local single = TB._parse_pane_desktop(
+    "desktop\t-\t9\t1\t1\t0\noutput\tDP-1\t1\n")
+  H.eq(TB._resolve_staging_tag(9, mirror, "DP-1"), 9)
+  H.eq(TB._resolve_staging_tag(9, indep, "DP-1"), 9)
+  H.eq(TB._resolve_staging_tag(9, single, "DP-1"), 9)
+  H.eq(TB._resolve_staging_tag(9, nil, "DP-1"), 9)
+  H.eq(TB._resolve_staging_tag(9, desktop, "UNKNOWN"), 9)
+end)
+
+T("select_staging_tag uses the resolved set-mode tag for check and dispatch", function()
+  local orig_rows, orig_msg, orig_active, orig_paths =
+    TB.pane_rows, TB._tam_pane_msg, TB.query_active_workspace,
+    TB.runtime_state_paths
+  local tmp_rt = H.tmpdir("set-mode-rt")
+  TB.runtime_state_paths = function()
+    return tmp_rt .. "/lock", tmp_rt .. "/stop"
+  end
+  local dispatched = {}
+  -- Tag 9 is occupied on HDMI-A-1, but DP-1's resolved slot (8) is vacant.
+  TB.pane_rows = function()
+    return {
+      { monitor = "DP-2", occupied = "1" },
+      { monitor = "DP-1", occupied = "2" },
+      { monitor = "HDMI-A-1", occupied = "256" },
+    }
+  end
+  TB._tam_pane_msg = function(...)
+    dispatched[#dispatched + 1] = table.concat({ ... }, " ")
+    return ""
+  end
+  TB.query_active_workspace = function() return 8 end
+  local runner = TB.DesktopTestRunner.new({
+    output_dir = H.tmpdir("set-mode-tag"), staging_workspace = 9 })
+  runner.initial_monitor = "DP-1"
+  runner.initial_desktop = TB._parse_pane_desktop(
+    "desktop\tS\t3\t3\t3\t0\noutput\tDP-2\t1\noutput\tDP-1\t1\noutput\tHDMI-A-1\t1\n")
+  local ok, err = pcall(function() runner:select_staging_tag() end)
+  TB.pane_rows, TB._tam_pane_msg, TB.query_active_workspace,
+    TB.runtime_state_paths = orig_rows, orig_msg, orig_active, orig_paths
+  runner.telemetry:close()
+  H.ok(ok, tostring(type(err) == "table" and err.message or err))
+  H.eq(runner.active_staging_workspace, 8)
+  H.eq(dispatched[1], "dispatch tag view 8 DP-1")
+end)

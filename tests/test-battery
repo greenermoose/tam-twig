@@ -137,6 +137,58 @@ function M._parse_pane_active_workspace(text)
   return 1
 end
 
+local function split_tsv(line)
+  local parts = {}
+  for part in (line .. "\t"):gmatch("(.-)\t") do
+    parts[#parts + 1] = part
+  end
+  return parts
+end
+
+function M._parse_pane_desktop(text)
+  local info = nil
+  local outputs = {}
+  for line in tostring(text or ""):gmatch("[^\n]*") do
+    local parts = split_tsv(line)
+    if parts[1] == "desktop" then
+      info = {
+        mode = parts[2] or "-",
+        count = tonumber(parts[3]) or 0,
+        outputs = tonumber(parts[4]) or 0,
+        output_order = outputs,
+      }
+    elseif parts[1] == "output" and parts[2] and parts[2] ~= "" then
+      outputs[#outputs + 1] = parts[2]
+    end
+  end
+  return info
+end
+
+function M._resolve_staging_tag(requested, desktop, focused_monitor)
+  if not desktop or desktop.mode ~= "S"
+    or (desktop.outputs or 0) < 2
+    or not focused_monitor or focused_monitor == "" then
+    return requested
+  end
+  local idx = nil
+  for i, name in ipairs(desktop.output_order or {}) do
+    if name == focused_monitor then
+      idx = i - 1
+      break
+    end
+  end
+  if idx == nil then return requested end
+  local width = math.min(desktop.outputs, 9)
+  if idx >= width then return requested end
+  local count = desktop.count
+  if not count or count < 1 then
+    count = math.floor(9 / width)
+  end
+  local set_num = math.floor((requested - 1) / width) + 1
+  if set_num > count then set_num = count end
+  return (set_num - 1) * width + idx + 1
+end
+
 function M._parse_pane_windows(text)
   local windows = {}
   for line in tostring(text):gmatch("[^\n]*") do
@@ -413,6 +465,7 @@ function Runner.new(opts)
   self.speed = math.max(0.1, opts.speed or 1.0)
   local staging = opts.staging_workspace or 9
   self.staging_workspace = staging == 10 and 9 or staging
+  self.active_staging_workspace = self.staging_workspace
   self.watch = opts.watch; if self.watch == nil then self.watch = true end
   self.dry_run = not not opts.dry_run
   local output_dir = opts.output_dir
@@ -432,6 +485,7 @@ function Runner.new(opts)
   self.aborted_reason = nil
   self.initial_views = {}
   self.initial_monitor = ""
+  self.initial_desktop = nil
   self.initial_window_address = ""
   self.initial_primary = nil
   self.primary_changed = false
@@ -483,6 +537,8 @@ function Runner:snapshot_initial_state()
     if row.focused == "1" then self.initial_monitor = row.monitor end
   end
   self.initial_window_address = M.query_active_window().address or ""
+  local ok, desktop_out = pcall(M._tam_pane_msg, "desktop")
+  self.initial_desktop = ok and M._parse_pane_desktop(desktop_out) or nil
 end
 
 function Runner:focus_window(address, opts)
@@ -571,17 +627,19 @@ function Runner:restore_initial_state()
 end
 
 function Runner:select_staging_tag()
-  local mask = 1 << (self.staging_workspace - 1)
+  local staging = M._resolve_staging_tag(
+    self.staging_workspace, self.initial_desktop, self.initial_monitor)
+  local mask = 1 << (staging - 1)
   for _, row in ipairs(M.pane_rows("tags", "tag")) do
     if (tonumber(row.occupied) or 0) & mask ~= 0 then
       fail("RuntimeError",
-        string.format("Workspace %d is occupied", self.staging_workspace))
+        string.format("Workspace %d is occupied", staging))
     end
   end
+  self.active_staging_workspace = staging
   self.staging_changed = true
   M._tam_pane_msg("dispatch", "tag", "view",
-    tostring(self.staging_workspace), self.initial_monitor)
-  local staging = self.staging_workspace
+    tostring(staging), self.initial_monitor)
   self:wait_for(function()
     return M.query_active_workspace() == staging
   end, "Staging workspace did not become active")
@@ -599,7 +657,7 @@ function Runner:launch(app_id, ...)
     end
     for _, w in ipairs(M.query_clients()) do
       if w.pid == child.pid and w.class == app_id
-        and w.workspace.id == self.staging_workspace then
+        and w.workspace.id == self.active_staging_workspace then
         return w
       end
     end
@@ -759,7 +817,7 @@ function Runner:run(phases)
       end
       local lock_path
       lock_path, stop_path = M.runtime_state_paths()
-      lock_fd = ffi.C.open(lock_path, 0x441, ffi.cast("unsigned int", 420)) -- O_WRONLY|O_CREAT|O_APPEND, 0644
+      lock_fd = ffi.C.open(lock_path, 0x80441, ffi.cast("unsigned int", 420)) -- O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0644
       if lock_fd < 0 then fail("OSError", "cannot open test lock") end
       if ffi.C.flock(lock_fd, 6) ~= 0 then -- LOCK_EX|LOCK_NB
         ffi.C.close(lock_fd); lock_fd = nil
@@ -793,8 +851,16 @@ function Runner:run(phases)
           self["run_phase_" .. phase](self)
         end
         if phase ~= 6 then
+          local details = ""
+          if phase == 2
+            and self.active_staging_workspace ~= self.staging_workspace then
+            details = string.format(
+              "Set mode mapped tag %d to focused output %s tag %d",
+              self.staging_workspace, self.initial_monitor,
+              self.active_staging_workspace)
+          end
           self.telemetry:record_assertion(
-            string.format("Phase %d", phase), PHASE_NAMES[phase], true)
+            string.format("Phase %d", phase), PHASE_NAMES[phase], true, details)
         end
       end
     end
