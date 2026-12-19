@@ -6,7 +6,7 @@ if [ "$#" -eq 0 ]; then
   echo 'Usage: tam-app -- COMMAND [ARG...]' >&2
   exit 2
 fi
-if [ -z "${TAM_PANE_SOCKET:-}" ]; then
+if [ -z "${TAM_PANE_SOCKET:-}" ] || [ "${TAM_SESSION_INIT:-}" = openrc ]; then
   exec "$@"
 fi
 # Name the scope here. Left to itself, systemd-run names it after this

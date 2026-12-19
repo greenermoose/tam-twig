@@ -44,6 +44,70 @@ T("ready exports sockets before starting services", function()
   H.eq(calls[4], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
 end)
 
+T("OpenRC starts helpers only after compositor readiness and reaps them on exit", function()
+  local tmp = H.tmpdir("openrc")
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = "openrc", TAMLINUX_BIN = "/bin",
+    WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
+  local calls, commands, waited = {}, {}, 0
+  local deps = {
+    getenv = function(k) return env[k] end,
+    run = recording_run(calls, 0),
+    initialize = function() end,
+    install_signals = function() end,
+    sleep = function() end,
+    popen = function(argv)
+      commands[#commands + 1] = argv
+      if #commands == 1 then
+        owner.ready({ getenv = function(k) return env[k] end, run = recording_run(calls, 0) })
+      end
+      return {
+        poll = function() if #commands == 6 then return 0 end end,
+        wait = function() waited = waited + 1 end,
+      }
+    end,
+  }
+  H.eq(owner.run({ "/bin/tam-pane" }, deps), 0)
+  H.eq(#calls, 1)
+  H.eq(calls[1][2], "WAYLAND_DISPLAY=wayland-2")
+  H.eq(commands[5][4], "/bin/tam-sleep-watch")
+  H.eq(commands[6][3], "TAM_PANE_SOCKET=/tmp/pane")
+  H.eq(waited, 6)
+  H.ok(not io.open(tmp .. "/tam-pane-session.ready", "r"))
+end)
+
+T("OpenRC restarts a failed dock without ending the session", function()
+  local tmp = H.tmpdir("openrc-restart")
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = "openrc", TAMLINUX_BIN = "/bin",
+    WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
+  local clock, commands, waited = 0, {}, 0
+  local function getenv(k) return env[k] end
+  local deps = {
+    getenv = getenv,
+    initialize = function() end,
+    install_signals = function() end,
+    now = function() return clock end,
+    sleep = function(seconds) clock = clock + seconds end,
+    popen = function(argv)
+      commands[#commands + 1] = { argv = argv, at = clock }
+      local index = #commands
+      if index == 1 then owner.ready({ getenv = getenv, run = recording_run({}, 0) }) end
+      return {
+        poll = function()
+          if index == 6 then return 1 end
+          -- The compositor and its clients exit together at logout.
+          if commands[7] and clock > commands[7].at + 5 then return 0 end
+        end,
+        wait = function() waited = waited + 1 end,
+      }
+    end,
+  }
+  H.eq(owner.run({ "/bin/tam-pane" }, deps), 0)
+  H.eq(#commands, 7)
+  H.eq(commands[7].argv, commands[6].argv)
+  H.ok(commands[7].at - commands[6].at >= 2)
+  H.eq(waited, 6)
+end)
+
 T("run sends the compositor's messages to the journal", function()
   local tmp = H.tmpdir("session-owner")
   local argv_seen = nil

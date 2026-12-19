@@ -1,0 +1,34 @@
+W75 RUN THE DESKTOP SESSION UNDER OPENRC
+
+Date: 2026-12-19
+AI harness: Codex 0.179.0, then Claude Code 2.1.353
+AI model: gpt-6.3-astra, then claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "Approved. Proceed."
+  Fred: "codex ran out of tokens. Review its latest session, take over
+  its work claim, and continue working on Tamlinux 0.8.8."
+
+DONE
+
+  - 0.4.24: on OpenRC the launcher starts a private session bus, and
+    the session owner supervises PipeWire, WirePlumber, the sleep lock
+    and tam-dock after the compositor reports ready.
+  - The dock and sleep lock restart two seconds after a failure, like
+    their systemd units. Logout ends every helper.
+  - The owner waits on its signal descriptor and wakes twice a second
+    once the session is active, as it does on Arch.
+  - check-session and test-session pass on Arch. On Alpine 3.25.1 a
+    headless session started, recovered from a killed dock and left no
+    processes after the compositor stopped.
+
+FAILED
+
+  - The first version polled ten times a second and ended the whole
+    session when the dock stopped. Both were replaced before commit.
+
+HANDOFF
+
+  - The headless trial had no system bus, seat, display or input. Test
+    those with a local login. The desktop portal is not started yet.

@@ -33,4 +33,9 @@ export EDITOR="${EDITOR:-tam-launch-editor --inline}"
 export TAMLINUX_VERSION_NOTES="$session_dir/../version-notes.txt"
 export TAMLINUX_STAY_AWAKE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/stay-awake"
 unset WAYLAND_SOCKET WAYLAND_DISPLAY DISPLAY TAM_PANE_SOCKET HYPRLAND_INSTANCE_SIGNATURE
+if [ -x /sbin/openrc ] && [ ! -d /run/systemd/system ]; then
+  export TAM_SESSION_INIT=openrc XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+  exec /usr/bin/dbus-run-session -- /usr/bin/lua5.5 "$session_dir/session-owner.lua" run "$compositor" -c "$config"
+fi
+unset TAM_SESSION_INIT
 exec /usr/bin/lua "$session_dir/session-owner.lua" run "$compositor" -c "$config"
