@@ -47,7 +47,9 @@ lock after a run):
   requested tag was mapped.
 
 Verified with `lua tests/run.lua tests/test_desktop_battery.lua` (8/8
-pass). Live verification against the default tag 9 was blocked only by
-a pre-existing `tam-copy --primary` process (PID 2828327) from the
-earlier 0.8.7 run holding the inherited lock fd prior to the
-`O_CLOEXEC` fix.
+pass) and live on `bosgame-tamlinux` via
+`TAMLINUX_DESKTOP_TEST=/home/fred/Code/tamlinux/tam-twig/tests/test-battery tam-desktop-test`
+(default tag 9, `run-CW3i14`, 7/7 pass in 0.64 s; Phase 2 recorded
+`Set mode mapped tag 9 to focused output DP-1 tag 8`). Confirmed via
+`fuser` that `/run/user/1000/tamlinux-desktop-test.lock` is released on
+exit and all outputs returned to Set 1.
