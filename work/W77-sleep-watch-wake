@@ -20,6 +20,9 @@ DONE
     It passes on Arch and on Alpine 3.25.1.
   - Fred confirmed that Suspend from the menu works on an Alpine
     MacBookPro9,2 and wakes to the lock screen (0.4.26).
+  - Fred closed the lid on the same Mac with 0.4.27's helper: it slept and
+    woke to the lock screen. The helper kept running and took its next
+    hold.
 
 FAILED
 
@@ -27,8 +30,6 @@ FAILED
 
 HANDOFF
 
-  - Not yet seen: the new build through a real suspend.
-  - elogind ignores the lid for 30 seconds after a wake. Retest the lid
-    after that.
+  - elogind ignores the lid for 30 seconds after a wake.
   - The headless tides test failed once while removing its temporary
     directory, with another suite running. Two runs alone passed.

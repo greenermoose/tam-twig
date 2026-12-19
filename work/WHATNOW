@@ -8,7 +8,7 @@ STATE
   wake under elogind.
 
   0.4.26 (W76): suspend works through elogind on OpenRC. Fred confirmed
-  suspend and wake. The lid is still to be tested.
+  suspend, wake and lid close.
 
   0.4.25 in Develop (W75): the session runs under OpenRC. Login,
   display, dock recovery and logout pass on an Alpine MacBookPro9,2.
