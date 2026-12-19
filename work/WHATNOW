@@ -4,9 +4,9 @@ Updated: 2026-12-19, with W75
 
 STATE
 
-  0.4.25 in Develop (W75): the session runs under OpenRC. Headless
-  startup, dock recovery and logout pass on Alpine. Next: test the seat,
-  display, input, audio and portal from a local login.
+  0.4.25 in Develop (W75): the session runs under OpenRC. Login,
+  display, dock recovery and logout pass on an Alpine MacBookPro9,2.
+  Next: input, sound, lock, sleep and the portal.
 
   0.4.23 (W74): the session owner clears failed session units before it
   creates the compositor scope, so tam-desktop starts after a service

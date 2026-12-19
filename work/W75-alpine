@@ -34,5 +34,8 @@ FAILED
 
 HANDOFF
 
-  - The headless trial had no system bus, seat, display or input. Test
-    those with a local login. The desktop portal is not started yet.
+  - A console login on a MacBookPro9,2 ran the desktop on its own panel
+    with elogind, HD 4000 graphics and PipeWire audio. Logout ended every
+    process, a second login worked and a killed dock came back alone.
+  - Check keyboard, trackpad, sound, lock and sleep by hand. The desktop
+    portal is not started yet. tam-ring still calls /usr/bin/true.
