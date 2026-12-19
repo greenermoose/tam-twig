@@ -1,0 +1,27 @@
+W76 SUSPEND WITHOUT SYSTEMD
+
+Date: 2026-12-19
+AI harness: Claude Code 2.1.353
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "yes, fix suspend for Alpine next and copy the fix to macprosm."
+
+DONE
+
+  - 0.4.26: tam-system-suspend locks the session, then sleeps through
+    systemctl or, in an OpenRC session, loginctl. The three menu entries
+    use it. Suspend-then-hibernate becomes suspend on a host that cannot
+    hibernate. A refusal shows a message.
+  - tam-suspend-unless-stay-awake works with elogind, which has no weak
+    inhibitors. It never slept there before.
+  - Fred confirmed that lock works on an Alpine MacBookPro9,2.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Not yet tried: a real suspend and resume on Alpine.

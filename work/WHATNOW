@@ -1,12 +1,15 @@
 WHATNOW
 
-Updated: 2026-12-19, with W75
+Updated: 2026-12-19, with W76
 
 STATE
 
+  0.4.26 in Develop (W76): suspend works through elogind on OpenRC; real
+  suspend and resume are untested there.
+
   0.4.25 in Develop (W75): the session runs under OpenRC. Login,
   display, dock recovery and logout pass on an Alpine MacBookPro9,2.
-  Next: input, sound, lock, sleep and the portal.
+  Input, sound and lock work there. Next: sleep and the portal.
 
   0.4.23 (W74): the session owner clears failed session units before it
   creates the compositor scope, so tam-desktop starts after a service

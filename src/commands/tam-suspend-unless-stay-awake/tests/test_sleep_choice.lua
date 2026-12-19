@@ -10,10 +10,13 @@ local cases = {
     { "blocked by inhibitor", "yes", false, nil, "sleep:idle" },
     { "inhibitor query fails", "yes", false, nil, "fail" },
     { "lock fails", "yes", false, nil, "", "1" },
+    { "openrc", "na", false, "loginctl suspend", "", "0", "openrc" },
+    { "openrc blocked by inhibitor", "na", false, nil, "sleep:idle", "0", "openrc" },
 }
 
 local tools = {
     busctl = [[
+if arg[#arg] == "BlockWeakInhibited" and os.getenv("TAM_SESSION_INIT") == "openrc" then os.exit(1) end
 local value = os.getenv(arg[1] == "get-property" and "BLOCKED" or "CAN")
 if value == "fail" then os.exit(1) end
 print(('s "%s"'):format(value))
@@ -21,6 +24,11 @@ print(('s "%s"'):format(value))
     systemctl = [[
 local f = assert(io.open(os.getenv("CALLED"), "w"))
 assert(f:write(table.concat(arg, " "), "\n"))
+assert(f:close())
+]],
+    loginctl = [[
+local f = assert(io.open(os.getenv("CALLED"), "w"))
+assert(f:write("loginctl ", table.concat(arg, " "), "\n"))
 assert(f:close())
 ]],
     logger = 'io.read("*a")\n',
@@ -41,7 +49,7 @@ for _, case in ipairs(cases) do
             local called = dir .. "/called"
             P.run({ "bash", "./tam-suspend-unless-stay-awake" }, { env = {
                 CAN = case[2], BLOCKED = case[5] or "", LOCK_STATUS = case[6] or "0",
-                CALLED = called, XDG_STATE_HOME = dir .. "/state", TAMLINUX_STAY_AWAKE_FILE = "",
+                CALLED = called, XDG_STATE_HOME = dir .. "/state", TAMLINUX_STAY_AWAKE_FILE = "", TAM_SESSION_INIT = case[7] or "",
                 PATH = bin .. ":" .. os.getenv("PATH"),
             } })
             if case[4] then

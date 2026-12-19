@@ -83,8 +83,10 @@ esac
 
 idle_allowed() {
   [[ -f $STATE_FILE ]] && return 1
-  local mode flags
-  for mode in BlockInhibited BlockWeakInhibited; do
+  local mode flags modes=(BlockInhibited BlockWeakInhibited)
+  # elogind has no weak inhibitors.
+  if [[ ${TAM_SESSION_INIT:-} == openrc ]]; then modes=(BlockInhibited); fi
+  for mode in "${modes[@]}"; do
     if ! flags="$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
       org.freedesktop.login1.Manager "$mode")"; then
       return 1
@@ -113,4 +115,5 @@ fi
 idle_allowed || exit 0
 tam-system-sleep-lock || exit $?
 idle_allowed || exit 0
+if [[ ${TAM_SESSION_INIT:-} == openrc ]]; then exec loginctl "$sleep_action"; fi
 exec systemctl --check-inhibitors=yes "$sleep_action"

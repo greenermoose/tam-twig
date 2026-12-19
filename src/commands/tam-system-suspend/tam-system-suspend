@@ -1,0 +1,34 @@
+#!/bin/bash
+
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# tam-system-suspend — lock the session, then put the machine to sleep.
+#
+#   tam-system-suspend [suspend|hibernate|suspend-then-hibernate]
+#
+# suspend-then-hibernate falls back to suspend on a host that cannot
+# hibernate. Nothing sleeps unless the lock is confirmed.
+
+action=${1:-suspend}
+case $action in
+  suspend | hibernate | suspend-then-hibernate) ;;
+  *)
+    echo "Usage: tam-system-suspend [suspend|hibernate|suspend-then-hibernate]" >&2
+    exit 2
+    ;;
+esac
+
+if [[ $action == suspend-then-hibernate ]]; then
+  can=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager CanSuspendThenHibernate 2>/dev/null)
+  if [[ $can == 's "na"' || $can == 's "no"' ]]; then action=suspend; fi
+fi
+
+tam-system-sleep-lock || exit $?
+
+# elogind provides these verbs through loginctl, systemd through systemctl.
+manager=systemctl
+if [[ ${TAM_SESSION_INIT:-} == openrc ]]; then manager=loginctl; fi
+"$manager" "$action" && exit 0
+tam-osd -i suspend -m "Could not suspend" -d 5000
+exit 1
