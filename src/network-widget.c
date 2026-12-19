@@ -1119,7 +1119,7 @@ static void poll_status(void)
 	if (offline || !enabled)
 		return;
 	if (nm_available) {
-		const char *route[] = { "/usr/bin/ip", "-j", "route", "get", "1.1.1.1", NULL };
+		const char *route[] = { "/sbin/ip", "-j", "route", "get", "1.1.1.1", NULL };
 		start_helper(JOB_STATUS, route, route_done, NULL, 3000, NULL, 0);
 		return;
 	}

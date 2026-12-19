@@ -28,4 +28,8 @@
 tam-osd -i logout -m "Logging out" -d 5000
 tam-window-close-all
 sleep 1 # Allow apps like Chrome to shut down correctly.
+if [ "${TAM_SESSION_INIT:-}" = openrc ]; then
+  # The session owner ends the helpers once the compositor has quit.
+  exec "$TAM_PANE_BIN" msg dispatch quit
+fi
 exec /usr/bin/systemctl --user stop --no-block tam-pane-session.target

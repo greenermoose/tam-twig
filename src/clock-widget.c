@@ -390,7 +390,7 @@ static void request_fetch(void)
 	if (!helper)
 		return;
 	const char *const keys[] = { "HOME", "TZ", "LANG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", NULL };
-	const char *const args[] = { "/usr/bin/lua", helper, NULL };
+	const char *const args[] = { "/usr/bin/lua5.5", helper, NULL };
 	fetch = clock_run(keys, args, 60000, fetch_done, NULL);
 }
 

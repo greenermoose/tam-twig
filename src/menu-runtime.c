@@ -199,7 +199,7 @@ static void provider_done(tam_exec_result_t *result, void *data)
 
 static void launch(const char *script, tam_exec_done_fn done, void *data)
 {
-	const char *argv[] = {"/usr/bin/bash", "-l", "-s", NULL};
+	const char *argv[] = {"/bin/bash", "-l", "-s", NULL};
 	tam_exec_opts_t opts = {
 		.timeout_ms = DEADLINE_MS, .input = script, .input_len = strlen(script),
 		.max_output = CAPTURE_LIMIT

@@ -315,8 +315,13 @@ static bool spawn_menu_action_cb(void *data)
 	char *action = data;
 	const char *argv[] = {"/usr/bin/systemd-run", "--user", "--scope",
 		"--quiet", "--collect", "--slice=app-graphical.slice", "--",
-		"/usr/bin/bash", "-lc", action, NULL};
-	if (tam_spawn_detached(argv) != 0)
+		"/bin/bash", "-lc", action, NULL};
+	/* OpenRC has no user manager to hold a scope, so run the shell itself. */
+	const char *const *run = argv;
+	if (g_strcmp0(g_getenv("TAM_SESSION_INIT"), "openrc") == 0)
+		while (strcmp(*run, "/bin/bash") != 0)
+			run++;
+	if (tam_spawn_detached(run) != 0)
 		perror("tam-dock: menu action");
 	g_free(action);
 	return false;

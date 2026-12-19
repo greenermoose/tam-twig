@@ -22,6 +22,10 @@ DONE
   - check-session and test-session pass on Arch. On Alpine 3.25.1 a
     headless session started, recovered from a killed dock and left no
     processes after the compositor stopped.
+  - 0.4.25: dock menu actions run the shell directly on OpenRC, which has
+    no systemd-run. Logout asks the compositor to quit. The dock calls
+    bash, ip and Lua by paths that exist on both Arch and Alpine.
+  - make test, check-session and test-session pass on Arch.
 
 FAILED
 
