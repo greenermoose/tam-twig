@@ -38,8 +38,8 @@ STATE
   2.0.11 staging is installed and running; the 2.0.10 staging is
   restored pristine.
 
-  Tamlinux 0.7.27 released the dock and closed PH02. Tamlinux 0.8.5
-  is in Run with 0.4.21. Tamlinux 0.8.6 is in Test with 0.4.22.
+  Tamlinux 0.7.27 released the dock and closed PH02. Tamlinux 0.8.7
+  is in Run with 0.4.22.
   The staged smoke test and all seven installed desktop checks passed.
 
   W67 fixes the desktop test passing an extra argument when it closes
@@ -138,7 +138,7 @@ NEXT
 
 WAITING FOR FRED
 
-  Feedback on Tamlinux 0.8.6. The earlier widget trials closed in PH02.
+  Feedback on Tamlinux 0.8.7. The earlier widget trials closed in PH02.
 
 WATCH OUT
 
