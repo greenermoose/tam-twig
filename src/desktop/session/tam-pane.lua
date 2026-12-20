@@ -26,14 +26,16 @@ local non_latin_layouts =
   " af am ara bd bg by et ge gr il in iq ir kg kh kz la lk mk mm mn mv np rs ru sy th tj ua "
 
 local vconsole = read_vconsole()
+local native_browser = tp.read_file("/usr/share/chromium-tamlinux/profile") == "native\n"
+local input_method = (tp.read_file("/etc/tamlinux/input-method") or "native"):match("^%s*(%S+)")
 local kb_layout = vconsole.XKBLAYOUT or "us"
 local kb_variant = vconsole.XKBVARIANT or ""
-local kb_options = "compose:caps,shift:both_capslock_cancel"
+local kb_options = native_browser and "compose:caps" or "compose:caps,shift:both_capslock_cancel"
 local lead_layout = kb_layout:match("^[^,]*") or ""
 if lead_layout ~= "" and non_latin_layouts:find(" " .. lead_layout .. " ", 1, true) then
   kb_layout = "us," .. kb_layout
   kb_variant = "," .. kb_variant
-  kb_options = kb_options .. ",grp:alts_toggle"
+  kb_options = kb_options .. (native_browser and ",grp:alt_shift_toggle" or ",grp:alts_toggle")
 end
 
 tp.config{
@@ -328,6 +330,15 @@ tp.mouse_bind("Meta+mouse_down", tp.dsp.tag("back"), { desc = "Previous tag" })
 tp.on("startup", function()
   -- Export WAYLAND_DISPLAY and TAM_PANE_SOCKET to systemd/D-Bus before session services start.
   tp.capture{"/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux"}
+  if native_browser then
+    if input_method == "native" then
+      tp.spawn{"/usr/lib/tamlinux/current/bin/tam-input", kb_layout, kb_variant, kb_options}
+    elseif input_method == "fcitx5" then
+      tp.spawn{"/usr/bin/fcitx5"}
+    elseif input_method == "ibus" then
+      tp.spawn{"/usr/bin/ibus-daemon", "--panel=/usr/lib/ibus/ibus-wayland"}
+    end
+  end
   tp.spawn("/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   tp.spawn("tam-powerprofiles-set autodetect")
 end)

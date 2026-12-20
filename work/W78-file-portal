@@ -1,0 +1,28 @@
+W78 ADD NATIVE COMPOSE INPUT AND DESKTOP FILE AND SETTINGS PORTALS
+
+Date: 2026-12-19
+AI harness: codex 0.179.0
+AI model: gpt-6.3-astra
+
+GUIDANCE
+
+  Fred: "Write up your thoughts and save them in an appropriate place in
+  each affected repo."
+  Fred: "Let's develop a Tamlinux-native engine now and have it be part of
+  tam-twig."
+
+DONE
+
+  0.4.28 adds tam-input and a Ta file picker. Compose tests, the compositor
+  fixture and D-Bus backend tests with a substitute picker passed. The real
+  picker built.
+  Recorded keyboard ownership in arch/keyboard-input.md.
+
+FAILED
+
+  Clean desktop acceptance remains open. No deployment.
+
+HANDOFF
+
+  Check actual chooser and PDF saving in Chromium. Exercise both external
+  engines and their candidates.

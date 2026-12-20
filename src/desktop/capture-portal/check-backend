@@ -7,6 +7,13 @@ S.run("private D-Bus backend", function(dir, env, start)
   local bin = dir .. "/xdg-desktop-portal-tamlinux"
   C.checked({ "cp", backend, bin })
   local picker = dir .. "/tam-capture-portal-picker"
+  local files = dir .. "/tam-file-portal-picker"
+  P.write(files, [=[#!/usr/bin/env lua
+if arg[1] == "SaveFile" then os.exit(1) end
+assert(arg[3] == "1" and arg[7] == "0*.txt")
+io.write("/tmp/a b.txt\0/tmp/c.txt\0")
+]=])
+  C.checked({ "chmod", "+x", files })
   P.write(picker, "#!/usr/bin/env lua\nprint(0)\n")
   C.checked({ "chmod", "+x", picker })
   local config = dir .. "/test.lua"

@@ -44,7 +44,7 @@ struct session {
 	struct portal_stream *stream;
 };
 
-enum operation { SHARE, SCREENSHOT, COLOR };
+enum operation { SHARE, SCREENSHOT, COLOR, FILE_PICK };
 enum phase { CHOOSING, SELECTING_REGION, CAPTURING };
 
 struct request {
@@ -389,7 +389,7 @@ static int property(sd_bus *bus, const char *path, const char *interface,
 	(void)bus; (void)path; (void)data; (void)error;
 	uint32_t value = !strcmp(key, "AvailableSourceTypes") ? source_types :
 		!strcmp(key, "AvailableCursorModes") ? cursor_modes :
-		!strcmp(interface, CAST) ? cast_version : shot_version;
+		!strcmp(interface, CAST) ? cast_version : !strcmp(interface, SHOT) ? shot_version : 1U;
 	return sd_bus_message_append(reply_message, "u", value);
 }
 
@@ -411,6 +411,8 @@ static const sd_bus_vtable shot_vtable[] = {
 	SD_BUS_PROPERTY("version", "u", property, 0, SD_BUS_VTABLE_PROPERTY_CONST),
 	SD_BUS_VTABLE_END,
 };
+
+#include "desktop.inc"
 
 static bool start_images(struct portal *portal)
 {
@@ -462,7 +464,7 @@ static void child_result(struct portal *portal)
 	if (!pid || (pid < 0 && errno == EINTR))
 		return;
 	request->child = 0;
-	char line[128];
+	char line[4097];
 	ssize_t count = read(request->output, line, sizeof(line) - 1);
 	close(request->output);
 	request->output = -1;
@@ -472,6 +474,7 @@ static void child_result(struct portal *portal)
 		return;
 	}
 	line[count] = 0;
+	if (request->operation == FILE_PICK) { file_reply(request, line, (size_t)count); return; }
 	if (request->phase == CHOOSING) {
 		char *end;
 		long index = strtol(line, &end, 10);
@@ -751,6 +754,7 @@ static int run(struct portal *portal)
 {
 	struct wl_display *wayland = capture_display_wayland(portal->display);
 	while (!done) {
+		refresh_theme(portal->bus);
 		int pending = sd_bus_process(portal->bus, NULL);
 		if (pending < 0)
 			return -1;
@@ -772,7 +776,7 @@ static int run(struct portal *portal)
 			{pw_loop_get_fd(portal->loop), POLLIN, 0},
 			{portal->lock_fd, POLLIN, 0},
 		};
-		int timeout = -1;
+		int timeout = 1500;
 		if (portal->request.call) {
 			uint64_t now = now_ms();
 			uint64_t remaining = portal->request.deadline > now ?
@@ -863,6 +867,8 @@ int main(void)
 	if (sd_bus_open_user(&portal->bus) < 0 ||
 	    sd_bus_add_object_vtable(portal->bus, NULL, DESKTOP, CAST, cast_vtable, portal) < 0 ||
 	    sd_bus_add_object_vtable(portal->bus, NULL, DESKTOP, SHOT, shot_vtable, portal) < 0 ||
+	    sd_bus_add_object_vtable(portal->bus, NULL, DESKTOP, FILES, files_vtable, portal) < 0 ||
+	    sd_bus_add_object_vtable(portal->bus, NULL, DESKTOP, SETTINGS, settings_vtable, portal) < 0 ||
 	    sd_bus_match_signal(portal->bus, &portal->owner_match, "org.freedesktop.DBus",
 		"/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged", owner_changed, portal) < 0 ||
 	    sd_bus_request_name(portal->bus, BACKEND, 0) < 0)

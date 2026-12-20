@@ -267,6 +267,7 @@ _install-session-run:
 	  sed 's|@PREFIX@|$(PREFIX)|g' "$$unit" > "$$target"; \
 	  chmod 644 "$$target"; \
 	done
+	$(MAKE) -C src/desktop/input install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
 	$(MAKE) -C src/desktop/capture-portal install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
 	  LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
 

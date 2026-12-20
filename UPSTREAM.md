@@ -28,3 +28,9 @@ One section per piece, newest last:
 Add the project's copyright notice to `COPYRIGHT` in the same commit.
 When upstream fixes a bug in code we took, check whether our copy has
 the same bug, and record what we did in `bugs/`.
+
+## Virtual keyboard protocol
+
+The Wayland XML comes from [IBus 1.5.35](https://github.com/ibus/ibus/blob/1.5.35/client/wayland/virtual-keyboard-unstable-v1.xml)
+on 2026-12-19. Its MIT notice is preserved in the file.
+The matching input-method-v2 XML comes from tam-pane b58fa90. Both generate client bindings in the input build.

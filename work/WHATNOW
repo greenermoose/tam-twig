@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-19, with W77
+Updated: 2026-12-19, with W78
 
 STATE
+
+  W78 on dev. Add native Compose input and desktop file and settings
+  portals. See arch/keyboard-input.md.
 
   0.4.27 in Tamlinux 0.8.8 (Test; W77): the sleep lock helper keeps running
   after a wake under elogind. Tamlinux 0.8.8 also carries the B2 and B3 fixes

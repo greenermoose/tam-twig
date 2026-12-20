@@ -30,6 +30,27 @@ int main(void)
 		goto fail;
 	puts("Screenshot returned successfully");
 	result = sd_bus_message_unref(result);
+	if (sd_bus_call_method(bus, DEST, DESK, "org.freedesktop.impl.portal.Settings", "ReadAll",
+	    &error, &result, "as", 0) < 0)
+		goto fail;
+	result = sd_bus_message_unref(result);
+	if (sd_bus_call_method(bus, DEST, DESK, "org.freedesktop.impl.portal.FileChooser", "OpenFile",
+	    &error, &result, "osssa{sv}", REQUEST, "org.example.Test", "", "Open", 2,
+	    "multiple", "b", 1, "filters", "a(sa(us))", 1, "Text", 1, 0U, "*.txt") < 0)
+		goto fail;
+	const char *key, *first, *second;
+	if (sd_bus_message_read(result, "u", &code) <= 0 || code != 0 ||
+	    sd_bus_message_enter_container(result, 'a', "{sv}") <= 0 ||
+	    sd_bus_message_read(result, "{sv}", &key, "as", 2, &first, &second) <= 0 ||
+	    strcmp(key, "uris") || strcmp(first, "file:///tmp/a%20b.txt") || strcmp(second, "file:///tmp/c.txt"))
+		goto fail;
+	result = sd_bus_message_unref(result);
+	if (sd_bus_call_method(bus, DEST, DESK, "org.freedesktop.impl.portal.FileChooser", "SaveFile",
+	    &error, &result, "osssa{sv}", REQUEST, "org.example.Test", "", "Save", 0) < 0 ||
+	    sd_bus_message_read(result, "u", &code) <= 0 || code != 1)
+		goto fail;
+	result = sd_bus_message_unref(result);
+	puts("Settings, multiple file URIs and save cancellation passed");
 	if (sd_bus_call_method(bus, DEST, DESK, CAST, "CreateSession", &error,
 	    &result, "oosa{sv}", REQUEST, SESSION, "org.example.Test", 0) < 0 ||
 	    sd_bus_message_read(result, "u", &code) < 0 || code != 0)
