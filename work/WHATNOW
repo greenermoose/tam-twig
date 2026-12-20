@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-19, with W78
+Updated: 2026-12-19, with W79
 
 STATE
+
+  0.4.29 on dev (W79): tam-input matches Compose sequences with
+  libtam-keymap (libtam 0.31.1) and no longer links Ta.
 
   W78 on dev. Add native Compose input and desktop file and settings
   portals. See arch/keyboard-input.md.

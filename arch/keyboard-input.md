@@ -10,7 +10,7 @@ menus already get editing behavior from their widgets. Running
 ## Native engine
 
 The clean Arch profile starts the native engine by default. It uses
-libtam-keymap for symbols and Ta's existing Compose matcher for accents.
+libtam-keymap for symbols and for Compose and dead-key sequences.
 Caps Lock acts as Compose. Press it, then apostrophe, then e to type é.
 No language dictionary or candidate window is needed for this engine.
 
@@ -28,9 +28,7 @@ engines need their own packages. Verify actual composition, forwarding
 and candidate interaction before promising either as a replacement.
 A future Ta panel would present choices supplied by the selected engine.
 
-Move the sequence matcher and table into libtam-keymap when the terminal
-and widget adapters are ready. This avoids pulling Ta's layout data into
-the standalone process. Keep the Wayland client, session selection and
+The engine does not link Ta. Keep the Wayland client, session selection and
 any candidate UI in tam-twig.
 
 Run `make check` in `src/desktop/input` for the character tests. The

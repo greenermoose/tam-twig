@@ -77,3 +77,6 @@ JSON null decoding (fred.agents 2.0.11).
 Claude Code 2.1.352 with claude-opus-5-5 fixed the desktop start blocked by a
 failed session unit (0.4.23).
 [W74](work/W74-failed-unit-blocks-start).
+
+2026-12-19: Claude Code `2.1.353` (Claude Opus 5.5) moved `tam-input` to the
+libtam Compose matcher (0.4.29). [W79](work/W79-shared-compose).

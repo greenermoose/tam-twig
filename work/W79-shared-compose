@@ -1,0 +1,24 @@
+W79 MOVED TAM-INPUT TO THE LIBTAM COMPOSE MATCHER
+
+Date: 2026-12-19
+AI harness: Claude Code 2.1.353
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "Do plan P37 of the tamlinux repo."
+
+DONE
+
+  - 0.4.29: tam-input uses tam_compose_* and no longer links Ta. Its key
+    decisions matched the old build on all 531,441 four-key sequences of
+    27 test keys. The tam-pane input-method test passed with it.
+  - The dock and the file picker link libtam-keymap.a, which Ta needs.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  Fred to check typing in Chromium, a Ta entry and tam-last.
