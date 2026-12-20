@@ -28,7 +28,7 @@ tam-system-sleep-lock || exit $?
 
 # elogind provides these verbs through loginctl, systemd through systemctl.
 manager=systemctl
-if [[ ${TAM_SESSION_INIT:-} == openrc ]]; then manager=loginctl; fi
+if [[ ${TAM_SESSION_INIT:-} == @(openrc|runit) ]]; then manager=loginctl; fi
 "$manager" "$action" && exit 0
 tam-osd -i suspend -m "Could not suspend" -d 5000
 exit 1

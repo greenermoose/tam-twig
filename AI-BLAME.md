@@ -80,3 +80,6 @@ failed session unit (0.4.23).
 
 2026-12-19: Claude Code `2.1.353` (Claude Opus 5.5) moved `tam-input` to the
 libtam Compose matcher (0.4.29). [W79](work/W79-shared-compose).
+
+2026-12-20: Claude Code `2.1.353` (Claude Opus 5.5) ran the session under
+runit (0.4.30). [W80](work/W80-runit-session).

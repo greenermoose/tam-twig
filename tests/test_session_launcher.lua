@@ -44,9 +44,10 @@ T("ready exports sockets before starting services", function()
   H.eq(calls[4], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
 end)
 
-T("OpenRC starts helpers only after compositor readiness and reaps them on exit", function()
-  local tmp = H.tmpdir("openrc")
-  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = "openrc", TAMLINUX_BIN = "/bin",
+for _, init in ipairs({ "openrc", "runit" }) do
+T(init .. " starts helpers only after compositor readiness and reaps them on exit", function()
+  local tmp = H.tmpdir(init)
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
     WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
   local calls, commands, waited = {}, {}, 0
   local deps = {
@@ -75,9 +76,9 @@ T("OpenRC starts helpers only after compositor readiness and reaps them on exit"
   H.ok(not io.open(tmp .. "/tam-pane-session.ready", "r"))
 end)
 
-T("OpenRC restarts a failed dock without ending the session", function()
-  local tmp = H.tmpdir("openrc-restart")
-  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = "openrc", TAMLINUX_BIN = "/bin",
+T(init .. " restarts a failed dock without ending the session", function()
+  local tmp = H.tmpdir(init .. "-restart")
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
     WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
   local clock, commands, waited = 0, {}, 0
   local function getenv(k) return env[k] end
@@ -106,6 +107,162 @@ T("OpenRC restarts a failed dock without ending the session", function()
   H.eq(commands[7].argv, commands[6].argv)
   H.ok(commands[7].at - commands[6].at >= 2)
   H.eq(waited, 6)
+end)
+
+-- Real processes stand in for the helpers, so the signals are real too.
+T(init .. " restarts audio or the dock on request and ends both at logout", function()
+  local tmp = H.tmpdir(init .. "-request")
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
+    WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
+  local function getenv(k) return env[k] end
+  local started, ticks = {}, 0
+  local audio, dock = tmp .. "/tam-pane-session.restart-audio", tmp .. "/tam-pane-session.restart-dock"
+  local function alive(index) return H.exists("/proc/" .. started[index].pid) end
+  local function names(first)
+    local out = {}
+    for i = first, #started do out[#out + 1] = started[i].name end
+    return out
+  end
+  local deps = {
+    getenv = getenv,
+    initialize = function() end,
+    install_signals = function() end,
+    sleep = function()
+      if #started < 6 then return end
+      ticks = ticks + 1
+      if ticks == 1 then
+        H.write(audio, "")
+      elseif ticks == 2 then
+        H.eq(names(7), { "pipewire", "wireplumber", "pipewire-pulse" })
+        for i = 2, 4 do H.ok(not alive(i), "old audio process " .. i) end
+        for i = 5, 9 do H.ok(alive(i), "process " .. i) end
+        H.ok(not H.exists(audio))
+        H.write(dock, "")
+      elseif ticks == 3 then
+        H.eq(names(10), { "dock_start.lua" })
+        H.ok(not alive(6))
+        H.ok(alive(5))
+        H.ok(not H.exists(dock))
+      end
+    end,
+    stopping = function() return ticks >= 4 end,
+    popen = function(argv)
+      local handle = gate._popen_cmd({ "/bin/sleep", "60" })
+      local name = argv[#argv]:match("[^/]+$")
+      started[#started + 1] = { name = name, pid = handle.pid }
+      if #started == 1 then owner.ready({ getenv = getenv, run = recording_run({}, 0) }) end
+      return handle
+    end,
+  }
+  H.eq(owner.run({ "/bin/tam-pane" }, deps), 0)
+  H.eq(#started, 10)
+  for i = 1, #started do H.ok(not alive(i), "process left after logout: " .. started[i].name) end
+end)
+end
+
+T("the launcher and the console detect the same init system", function()
+  -- Both define C types, so the console module loads in its own process.
+  local console = ROOT .. "/../tam-stem/src/desktop/session/console.lua"
+  if not H.exists(console) then H.skip("needs the sibling tam-stem checkout") end
+  local systemd, openrc = "/run/systemd/system", "/sbin/openrc"
+  for _, case in ipairs({
+    { "Arch", nil, dirs = { systemd } },
+    { "Arch with runit", nil, dirs = { systemd, "/etc/runit" }, files = { "/usr/bin/runit" } },
+    { "Alpine", "openrc", files = { openrc } },
+    { "Alpine with runit", "openrc", dirs = { "/etc/runit" }, files = { openrc } },
+    { "Void", "runit", dirs = { "/etc/runit" }, files = { "/usr/bin/runit" } },
+    { "Void staged config only", "runit", dirs = { "/etc/runit" } },
+    { "no init system", nil },
+  }) do
+    local root = H.tmpdir("detect")
+    local package = root .. "/package"
+    H.mkdirp(package .. "/bin")
+    H.mkdirp(package .. "/share/tamlinux/session")
+    H.mkdirp(root .. "/config/tamlinux/session")
+    H.write(root .. "/config/tamlinux/session/tam-pane.lua", "")
+    for _, dir in ipairs(case.dirs or {}) do H.mkdirp(root .. dir) end
+    local function program(path, text)
+      H.mkdirp(path:match("^(.*)/"))
+      H.write(path, text or "#!/bin/sh\nexit 0\n")
+      H.chmod("755", path)
+    end
+    for _, file in ipairs(case.files or {}) do program(root .. file) end
+    program(package .. "/bin/tam-pane")
+    local record = '#!/bin/sh\necho "${0##*/} ${1:-} ${TAM_SESSION_INIT-unset}"\n'
+    program(root .. "/usr/bin/dbus-run-session", record)
+    program(root .. "/usr/bin/lua", record)
+    -- The launcher uses absolute paths. Point a copy of it at the fixture.
+    local text = H.read(SOURCE .. "/tam-pane-session")
+    for path, count in pairs({ ["/run/systemd/system"] = 1, ["/sbin/openrc"] = 1, ["/usr/bin/runit"] = 1,
+      ["/etc/runit"] = 1, ["/usr/bin/dbus-run-session"] = 1, ["exec /usr/bin/lua "] = 1 }) do
+      local prefix, rest = path:match("^(exec )(.*)$")
+      local n
+      text, n = text:gsub((path:gsub("%p", "%%%0")), (prefix or "") .. root .. (rest or path))
+      H.eq(n, count, path)
+    end
+    program(package .. "/bin/tam-pane-session", text)
+    local r = H.run({ package .. "/bin/tam-pane-session" }, { timeout = 10, env = {
+      PATH = "/usr/bin:/bin", HOME = root, XDG_CONFIG_HOME = root .. "/config",
+      TAM_PANE_BIN = package .. "/bin/tam-pane", TAM_SESSION_INIT = "stale" } })
+    H.eq(r.code, 0, r.err)
+    H.eq(r.out, case[2] and ("dbus-run-session -- " .. case[2] .. "\n")
+      or ("lua " .. package .. "/share/tamlinux/session/session-owner.lua unset\n"), case[1])
+    local c = H.run({ os.getenv("LUA") or "lua", "-e",
+      "print(assert(loadfile(arg[1]))().direct_init(arg[2]))", "-", console, root }, { timeout = 10, input = "" })
+    H.eq(c.code, 0, c.err)
+    H.eq(c.out, tostring(case[2]) .. "\n", case[1])
+  end
+end)
+
+local function recorders(dir, names)
+  H.mkdirp(dir)
+  for _, name in ipairs(names) do
+    H.write(dir .. "/" .. name, '#!/bin/bash\nprintf "%s\\n" "${0##*/}${*:+ $*}" >>"$TEST_LOG"\n')
+    H.chmod("755", dir .. "/" .. name)
+  end
+end
+
+T("logout asks the compositor to quit without a user manager", function()
+  for _, init in ipairs({ "openrc", "runit" }) do
+    local tmp = H.tmpdir("logout")
+    recorders(tmp, { "tam-osd", "tam-window-close-all", "sleep", "tam-pane" })
+    local r = H.run({ "/bin/bash", ROOT .. "/src/commands/tam-system-logout/tam-system-logout" }, { timeout = 10,
+      env = { PATH = tmp, TEST_LOG = tmp .. "/log", TAM_SESSION_INIT = init, TAM_PANE_BIN = tmp .. "/tam-pane" } })
+    H.eq(r.code, 0, r.err)
+    H.eq(H.read(tmp .. "/log"),
+      "tam-osd -i logout -m Logging out -d 5000\ntam-window-close-all\nsleep 1\ntam-pane msg dispatch quit\n")
+  end
+end)
+
+T("tam-app runs the command itself without a user manager", function()
+  for _, init in ipairs({ "openrc", "runit" }) do
+    local r = H.run({ "/bin/sh", SOURCE .. "/tam-app", "--", "/bin/sh", "-c", 'echo "$PPID:$1"; exit 7', "x", "a b" },
+      { timeout = 10, env = { PATH = "/nonexistent", TAM_PANE_SOCKET = "/tmp/pane", TAM_SESSION_INIT = init } })
+    H.eq(r.code, 7, r.err)
+    H.ok(r.out:match("^%d+:a b\n$"), r.out)
+  end
+end)
+
+T("tam-restart-shell asks the session owner and reports no answer", function()
+  local command = ROOT .. "/src/commands/tam-restart-shell/tam-restart-shell"
+  for _, init in ipairs({ "openrc", "runit" }) do
+    local tmp = H.tmpdir("restart-shell")
+    local bin, request = tmp .. "/bin", tmp .. "/tam-pane-session.restart-dock"
+    recorders(bin, { "systemctl", "sleep" })
+    H.run({ "ln", "-s", "/bin/rm", bin .. "/rm" })
+    local env = { PATH = bin, TEST_LOG = tmp .. "/log", XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init }
+    H.eq(H.run({ "/bin/bash", command }, { env = env, timeout = 10 }).code, 0)
+    H.ok(not H.exists(request), "no request without a session")
+    H.write(tmp .. "/tam-pane-session.ready", "")
+    local r = H.run({ "/bin/bash", command }, { env = env, timeout = 30 })
+    H.eq(r.code, 1)
+    H.contains(r.err, "did not restart the dock")
+    H.ok(not H.exists(request), "an unanswered request is withdrawn")
+    -- The owner's answer is the removal of the request.
+    H.write(bin .. "/sleep", '#!/bin/bash\n[[ -e $XDG_RUNTIME_DIR/tam-pane-session.restart-dock ]] || exit 1\nrm "$XDG_RUNTIME_DIR/tam-pane-session.restart-dock"\n')
+    H.eq(H.run({ "/bin/bash", command }, { env = env, timeout = 10 }).code, 0)
+    H.ok(not H.read(tmp .. "/log"):find("systemctl", 1, true))
+  end
 end)
 
 T("run sends the compositor's messages to the journal", function()

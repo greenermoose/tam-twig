@@ -137,6 +137,13 @@ function M._close_signals(state)
   end
 end
 
+-- OpenRC and runit have no systemd user manager. The owner supervises the
+-- session's processes itself.
+local function direct(getenv)
+  local init = getenv("TAM_SESSION_INIT")
+  return init == "openrc" or init == "runit"
+end
+
 function M.clear_environment(deps)
   local d = with_defaults(deps)
   local assignments = {}
@@ -156,14 +163,14 @@ function M.ready(deps)
     or not env("TAM_PANE_SOCKET") or env("TAM_PANE_SOCKET") == "" then
     error("compositor sockets are missing", 0)
   end
-  local openrc = env("TAM_SESSION_INIT") == "openrc"
+  local unmanaged = direct(env)
   local update = { "/usr/bin/dbus-update-activation-environment" }
-  if not openrc then update[#update + 1] = "--systemd" end
+  if not unmanaged then update[#update + 1] = "--systemd" end
   for _, key in ipairs(M.SESSION_ENV) do
     update[#update + 1] = key .. "=" .. (env(key) or "")
   end
   d.run(update, { timeout = 10, check = true })
-  if openrc then
+  if unmanaged then
     local path = assert(env("XDG_RUNTIME_DIR")) .. "/tam-pane-session.ready"
     local file = assert(io.open(path .. ".new", "wb"))
     assert(file:write(env("WAYLAND_DISPLAY"), "\0", env("TAM_PANE_SOCKET"), "\0"))
@@ -216,8 +223,12 @@ end
 -- The session lock serializes the ready handoff. Only supervise children
 -- started by this login. The compositor owns its capture backend. The dock
 -- and sleep lock restart after a failure, as their systemd units do.
+-- tam-restart-audio and tam-restart-shell ask for a restart by creating a
+-- file in the private runtime directory. The owner removes it once the new
+-- processes have started. Only the owner signals them, so no other process
+-- can be hit by mistake.
 local RESTART_SECONDS = 2
-local function openrc_session(d, runtime, argv, stopping, pause)
+local function direct_session(d, runtime, argv, stopping, pause)
   local path = runtime .. "/tam-pane-session.ready"
   local children = {}
   local bus_launcher = C.getppid()
@@ -225,6 +236,25 @@ local function openrc_session(d, runtime, argv, stopping, pause)
     local handle = d.popen(cmd)
     children[#children + 1] = handle
     return handle
+  end
+  local function stop(handles)
+    for i = #handles, 1, -1 do
+      if not handles[i]:poll() then C.kill(handles[i].pid, SIGTERM) end
+    end
+    for _, child in ipairs(handles) do
+      if not pcall(child.wait, child, 3) and not child:poll() then
+        C.kill(child.pid, 9)
+        pcall(child.wait, child, 2)
+      end
+    end
+  end
+  -- A process stuck in a device call outlives SIGKILL. It stays listed, so
+  -- logout tries again.
+  local function forget(handle)
+    if not handle:poll() then return end
+    for i, child in ipairs(children) do
+      if child == handle then table.remove(children, i); return end
+    end
   end
   local restartable = {}
   local function keep(name, cmd)
@@ -239,9 +269,7 @@ local function openrc_session(d, runtime, argv, stopping, pause)
       elseif entry.handle then
         local status = entry.handle:poll()
         if status then
-          for i, child in ipairs(children) do
-            if child == entry.handle then table.remove(children, i); break end
-          end
+          forget(entry.handle)
           entry.handle = nil
           if status ~= 0 then
             io.stderr:write(("Tamlinux session: %s stopped (%d); restarting\n"):format(entry.name, status))
@@ -251,8 +279,43 @@ local function openrc_session(d, runtime, argv, stopping, pause)
       end
     end
   end
+  local audio = {}
+  local audio_request = runtime .. "/tam-pane-session.restart-audio"
+  local dock_request = runtime .. "/tam-pane-session.restart-dock"
+  local function requested(file)
+    local f = io.open(file, "rb")
+    if f then f:close() end
+    return f ~= nil
+  end
+  local function start_audio()
+    for _, entry in ipairs(audio) do entry.handle = start(entry.cmd) end
+  end
+  local function restart_requested()
+    if requested(audio_request) then
+      local handles = {}
+      for _, entry in ipairs(audio) do handles[#handles + 1] = entry.handle end
+      stop(handles)
+      for _, handle in ipairs(handles) do forget(handle) end
+      start_audio()
+      os.remove(audio_request)
+    end
+    if requested(dock_request) then
+      for _, entry in ipairs(restartable) do
+        if entry.name == "tam-dock" then
+          if entry.handle then
+            stop({ entry.handle })
+            forget(entry.handle)
+          end
+          entry.handle, entry.due = start(entry.cmd), nil
+        end
+      end
+      os.remove(dock_request)
+    end
+  end
   local function run()
     os.remove(path)
+    os.remove(audio_request)
+    os.remove(dock_request)
     local pane = start(argv)
     local deadline = d.now() + 30
     local active = false
@@ -270,9 +333,10 @@ local function openrc_session(d, runtime, argv, stopping, pause)
             return { "/usr/bin/env", "WAYLAND_DISPLAY=" .. display,
               "TAM_PANE_SOCKET=" .. socket, ... }
           end
-          start(service("/usr/bin/pipewire"))
-          start(service("/usr/bin/wireplumber"))
-          start(service("/usr/bin/pipewire-pulse"))
+          for _, name in ipairs({ "pipewire", "wireplumber", "pipewire-pulse" }) do
+            audio[#audio + 1] = { cmd = service("/usr/bin/" .. name) }
+          end
+          start_audio()
           keep("tam-sleep-watch", service(bin .. "/tam-sleep-watch", bin .. "/tam-system-sleep-lock"))
           keep("tam-dock", service("/usr/bin/lua5.5", "-E", DIR .. "/../shell/host/dock_start.lua"))
           active = true
@@ -280,6 +344,7 @@ local function openrc_session(d, runtime, argv, stopping, pause)
           error("graphical session did not become ready", 0)
         end
       else
+        restart_requested()
         restart_failed()
       end
       pause(active and 0.5 or 0.2)
@@ -287,17 +352,10 @@ local function openrc_session(d, runtime, argv, stopping, pause)
     return 0
   end
   local ok, result = pcall(run)
-  for i = #children, 1, -1 do
-    local child = children[i]
-    if not child:poll() then C.kill(child.pid, SIGTERM) end
-  end
-  for _, child in ipairs(children) do
-    if not pcall(child.wait, child, 3) and not child:poll() then
-      C.kill(child.pid, 9)
-      child:wait(2)
-    end
-  end
+  stop(children)
   os.remove(path)
+  os.remove(audio_request)
+  os.remove(dock_request)
   if not ok then error(result, 0) end
   return result
 end
@@ -324,10 +382,10 @@ function M.run(argv, deps)
     return state ~= nil and state.stopped == true
   end
   local function body()
-    if d.getenv("TAM_SESSION_INIT") == "openrc" then
+    if direct(d.getenv) then
       ;(d.initialize or M.initialize)(d)
       if d.install_signals then state = d.install_signals() end
-      return openrc_session(d, runtime, argv, stopping, function(seconds)
+      return direct_session(d, runtime, argv, stopping, function(seconds)
         if state and d.signal_sleep then d.signal_sleep(state, seconds) else d.sleep(seconds) end
       end)
     end

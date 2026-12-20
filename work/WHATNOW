@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-19, with W79
+Updated: 2026-12-20, with W80
 
 STATE
+
+  0.4.30 on dev (W80): the session runs under runit, and audio and dock
+  restarts work without systemd. Passed in Void containers. Next: a
+  booted Void system.
 
   0.4.29 on dev (W79): tam-input matches Compose sequences with
   libtam-keymap (libtam 0.31.1) and no longer links Ta.

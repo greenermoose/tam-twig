@@ -12,11 +12,15 @@ local cases = {
     { "lock fails", "yes", false, nil, "", "1" },
     { "openrc", "na", false, "loginctl suspend", "", "0", "openrc" },
     { "openrc blocked by inhibitor", "na", false, nil, "sleep:idle", "0", "openrc" },
+    { "runit", "na", false, "loginctl suspend", "", "0", "runit" },
+    { "runit blocked by inhibitor", "na", false, nil, "sleep:idle", "0", "runit" },
+    { "runit stay awake", "na", true, nil, "", "0", "runit" },
+    { "runit lock fails", "na", false, nil, "", "1", "runit" },
 }
 
 local tools = {
     busctl = [[
-if arg[#arg] == "BlockWeakInhibited" and os.getenv("TAM_SESSION_INIT") == "openrc" then os.exit(1) end
+if arg[#arg] == "BlockWeakInhibited" and (os.getenv("TAM_SESSION_INIT") or "") ~= "" then os.exit(1) end
 local value = os.getenv(arg[1] == "get-property" and "BLOCKED" or "CAN")
 if value == "fail" then os.exit(1) end
 print(('s "%s"'):format(value))

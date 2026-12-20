@@ -316,9 +316,10 @@ static bool spawn_menu_action_cb(void *data)
 	const char *argv[] = {"/usr/bin/systemd-run", "--user", "--scope",
 		"--quiet", "--collect", "--slice=app-graphical.slice", "--",
 		"/bin/bash", "-lc", action, NULL};
-	/* OpenRC has no user manager to hold a scope, so run the shell itself. */
+	/* OpenRC and runit have no user manager to hold a scope: run the shell. */
 	const char *const *run = argv;
-	if (g_strcmp0(g_getenv("TAM_SESSION_INIT"), "openrc") == 0)
+	const char *init = g_getenv("TAM_SESSION_INIT");
+	if (g_strcmp0(init, "openrc") == 0 || g_strcmp0(init, "runit") == 0)
 		while (strcmp(*run, "/bin/bash") != 0)
 			run++;
 	if (tam_spawn_detached(run) != 0)

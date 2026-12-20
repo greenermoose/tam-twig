@@ -1,5 +1,19 @@
 #!/bin/bash
 # Restart the managed native dock only when it is already running.
+if [[ ${TAM_SESSION_INIT:-} == @(openrc|runit) ]]; then
+  # The session owner restarts the dock, then removes the request.
+  runtime=${XDG_RUNTIME_DIR:-/run/user/$UID}
+  request=$runtime/tam-pane-session.restart-dock
+  [[ -e $runtime/tam-pane-session.ready ]] || exit 0
+  : >"$request" || exit 1
+  for ((i = 0; i < 250; i++)); do
+    [[ -e $request ]] || exit 0
+    sleep 0.1
+  done
+  rm -f -- "$request"
+  echo "The desktop session did not restart the dock." >&2
+  exit 1
+fi
 if systemctl --user is-active --quiet tamlinux-dock.service; then
   exec systemctl --user restart tamlinux-dock.service
 fi

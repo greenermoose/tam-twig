@@ -6,9 +6,10 @@ if [ "$#" -eq 0 ]; then
   echo 'Usage: tam-app -- COMMAND [ARG...]' >&2
   exit 2
 fi
-if [ -z "${TAM_PANE_SOCKET:-}" ] || [ "${TAM_SESSION_INIT:-}" = openrc ]; then
-  exec "$@"
-fi
+[ -n "${TAM_PANE_SOCKET:-}" ] || exec "$@"
+case "${TAM_SESSION_INIT:-}" in
+  openrc | runit) exec "$@" ;;
+esac
 # Name the scope here. Left to itself, systemd-run names it after this
 # process (run-p<PID>-i<ID>.scope). A caller that is already a scope's
 # process and execs us keeps the same PID and owns that name: tam-dock runs

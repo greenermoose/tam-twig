@@ -1,0 +1,40 @@
+W80 RUN THE DESKTOP SESSION UNDER RUNIT
+
+Date: 2026-12-20
+AI harness: Claude Code 2.1.353
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "Do Slice 6 of Tamlinux 0.8.9 [...] Implement and test runit
+  session ownership and routing in tam-stem and tam-twig."
+  Fred: "Start the plan"
+
+DONE
+
+  - 0.4.30: the launcher detects runit and exports TAM_SESSION_INIT=runit.
+    The session owner, tam-app, dock menu actions, logout, suspend and
+    idle suspend treat it like OpenRC. OpenRC wins if both are present,
+    and a running systemd wins over both.
+  - On OpenRC and runit the owner restarts audio or the dock when
+    tam-restart-audio or tam-restart-shell creates a request file in the
+    runtime directory. Only the owner signals its processes. It removes
+    the file when the new ones have started.
+  - A helper that survives SIGKILL no longer ends the session.
+  - Session tests cover both init systems, with real processes for the
+    restarts and logout.
+  - In Void glibc, Void musl and Alpine containers the launcher and owner
+    ran on a private bus with a stand-in compositor. Both restarts,
+    recovery of a killed dock and logout passed. Nothing was left running.
+    tam-sleep-watch held its inhibitor on a real elogind.
+
+FAILED
+
+  - The first detection test loaded two modules that define the same C
+    types in one process. It passed alone and failed in the full suite.
+
+HANDOFF
+
+  - Not yet tried on a booted Void system: login and seat, lock, sleep,
+    lid, sound and the portal.
+  - The dock's menu action change has no test of its own.
