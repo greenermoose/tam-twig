@@ -44,7 +44,7 @@ $(BUILD)/picker: picker.c
 	mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror \
 		-I$(ATOM_PREFIX)/include -I$(LIBTAM_PREFIX)/include picker.c $(LDFLAGS) \
-		$(ATOM_PREFIX)/lib/libatom.a $(LIBTAM_PREFIX)/lib/libtam.a -lm -o $@
+		$(ATOM_PREFIX)/lib/libatom.a $(LIBTAM_PREFIX)/lib/libtam-keymap.a $(LIBTAM_PREFIX)/lib/libtam.a -lm -o $@
 
 $(eval $(call protocol,xdg-output-unstable-v1))
 
@@ -81,4 +81,4 @@ $(BUILD)/tam-file-portal-picker: files.c
 	mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror \
 		-I$(ATOM_PREFIX)/include -I$(LIBTAM_PREFIX)/include $$(pkg-config --cflags gio-2.0) $< $(LDFLAGS) \
-		$(ATOM_PREFIX)/lib/libatom.a $(LIBTAM_PREFIX)/lib/libtam.a $$(pkg-config --libs gio-2.0) -lm -o $@
+		$(ATOM_PREFIX)/lib/libatom.a $(LIBTAM_PREFIX)/lib/libtam-keymap.a $(LIBTAM_PREFIX)/lib/libtam.a $$(pkg-config --libs gio-2.0) -lm -o $@

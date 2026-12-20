@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "input-method-unstable-v2.h"
 #include "virtual-keyboard-unstable-v1.h"
-#include <atom/keys.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +12,7 @@
 
 static struct tam_keymap map;
 static struct tam_keymap_state state;
-static struct atom_compose compose;
+static struct tam_compose compose;
 static struct wl_seat *seat;
 static struct zwp_input_method_manager_v2 *manager;
 static struct zwp_virtual_keyboard_manager_v1 *keyboard_manager;
@@ -23,50 +22,29 @@ static struct zwp_input_method_keyboard_grab_v2 *grab;
 static uint32_t serial;
 static bool active, sensitive, consumed[KEY_CNT];
 
-static uint32_t symbol(tam_keysym_t sym) {
-  switch (sym) {
-  case TAM_KEYSYM_Multi_key:
-    return ATOM_COMPOSE_START;
-  case TAM_KEYSYM_dead_acute:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_ACUTE;
-  case TAM_KEYSYM_dead_grave:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_GRAVE;
-  case TAM_KEYSYM_dead_circumflex:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_CIRCUMFLEX;
-  case TAM_KEYSYM_dead_tilde:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_TILDE;
-  case TAM_KEYSYM_dead_diaeresis:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_DIAERESIS;
-  case TAM_KEYSYM_dead_cedilla:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_CEDILLA;
-  case TAM_KEYSYM_dead_abovering:
-    return ATOM_KEY_DEAD_BIT | ATOM_DEAD_RING;
-  default:
-    return tam_keysym_to_utf32(sym);
-  }
-}
 static bool feed(tam_keysym_t sym, uint32_t *cp) {
   *cp = 0;
   if (tam_keymap_state_effective_mods(&state) &
       (TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 | TAM_KEYMAP_MOD_MOD4)) {
-    atom_compose_reset(&compose);
+    tam_compose_reset(&compose);
     return false;
   }
   if (sym == TAM_KEYSYM_Shift_L || sym == TAM_KEYSYM_Shift_R ||
       sym == TAM_KEYSYM_ISO_Level3_Shift)
     return false;
-  if (atom_compose_active(&compose) &&
+  if (tam_compose_active(&compose) &&
       (sym == TAM_KEYSYM_Escape || sym == TAM_KEYSYM_BackSpace)) {
-    atom_compose_reset(&compose);
+    tam_compose_reset(&compose);
     return true;
   }
-  uint32_t s = symbol(sym);
-  if (!s || s < 32) {
-    atom_compose_reset(&compose);
+  if (sym == TAM_KEYSYM_NO_SYMBOL) {
+    tam_compose_reset(&compose);
     return false;
   }
-  enum atom_compose_status status = atom_compose_feed(&compose, s, cp);
-  return status == ATOM_COMPOSE_PENDING || status == ATOM_COMPOSE_DONE;
+  /* A key without a character, such as an arrow, cancels the sequence and
+     goes to the application, as does any key that no rule accepts. */
+  enum tam_compose_status status = tam_compose_feed(&compose, sym, cp);
+  return status == TAM_COMPOSE_PENDING || status == TAM_COMPOSE_COMPLETED;
 }
 static void keymap(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
                    uint32_t format, int fd, uint32_t size) {
@@ -124,11 +102,11 @@ static const struct zwp_input_method_keyboard_grab_v2_listener keys = {
 static void activate(void *d, struct zwp_input_method_v2 *im) {
   active = true;
   sensitive = false;
-  atom_compose_reset(&compose);
+  tam_compose_reset(&compose);
 }
 static void deactivate(void *d, struct zwp_input_method_v2 *im) {
   active = false;
-  atom_compose_reset(&compose);
+  tam_compose_reset(&compose);
 }
 static void surrounding(void *d, struct zwp_input_method_v2 *im, const char *s,
                         uint32_t cursor, uint32_t anchor) {}
@@ -145,7 +123,7 @@ static void done(void *d, struct zwp_input_method_v2 *im) {
   } else if ((!active || sensitive) && grab) {
     zwp_input_method_keyboard_grab_v2_release(grab);
     grab = NULL;
-    atom_compose_reset(&compose);
+    tam_compose_reset(&compose);
     memset(consumed, 0, sizeof consumed);
   }
 }
@@ -196,7 +174,7 @@ int main(int argc, char **argv) {
   if (tam_keymap_compile(&map, &spec, NULL) != TAM_KEYMAP_OK)
     return 5;
   tam_keymap_state_init(&state);
-  atom_compose_init(&compose);
+  tam_compose_init(&compose);
   if (testing)
     return test();
   struct wl_display *display = wl_display_connect(NULL);

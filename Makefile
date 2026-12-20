@@ -17,17 +17,23 @@ LIBTAM_INCLUDE ?= $(if $(filter $(LIBTAM_DIR)/build/libtam.a,$(LIBTAM_LIB)),$(LI
 ATOM_INCLUDE ?= $(if $(filter $(ATOM_DIR)/build/libatom.a,$(ATOM_LIB)),$(ATOM_DIR)/include,$(ATOM_PREFIX)/include)
 PKG_CONFIG ?= pkg-config
 LIBTAM_DBUS_LIB ?= $(if $(filter $(LIBTAM_DIR)/build/libtam.a,$(LIBTAM_LIB)),$(LIBTAM_DIR)/build/libtam-dbus.a,$(LIBTAM_PREFIX)/lib/libtam-dbus.a)
+# Ta matches Compose sequences with libtam-keymap, beside libtam.a.
+LIBTAM_KEYMAP_LIB ?= $(dir $(LIBTAM_LIB))libtam-keymap.a
+ATOM_LIBS = $(ATOM_LIB) $(LIBTAM_KEYMAP_LIB)
 PKGS = gio-unix-2.0 gdk-pixbuf-2.0 dbus-1 wayland-client
 CPPFLAGS += -I$(ATOM_INCLUDE) -I$(ATOM_DIR)/build/include -I$(LIBTAM_INCLUDE) -Isrc -Ibuild/clipboard \
   $(shell $(PKG_CONFIG) --cflags $(PKGS)) -DDOCK_VERSION='"$(shell cat VERSION)"'
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
-LDLIBS += $(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
+LDLIBS += $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 
 .PHONY: all _all test _test _test-dock-headless check-native _check-native _check-native-run install _install uninstall _uninstall _uninstall-run clean _clean
 ifeq ($(LIBTAM_DBUS_LIB),$(LIBTAM_DIR)/build/libtam-dbus.a)
 $(LIBTAM_LIB):
 	$(MAKE) -C $(LIBTAM_DIR) core
+
+$(LIBTAM_KEYMAP_LIB):
+	$(MAKE) -C $(LIBTAM_DIR) keymap
 
 $(LIBTAM_DBUS_LIB): $(LIBTAM_DIR)/src/tam_dbus.c $(LIBTAM_DIR)/include/tam_dbus.h
 	$(MAKE) -C $(LIBTAM_DIR) dbus
@@ -81,87 +87,87 @@ $(JSON_OBJECT): src/dock-json.c src/dock-json.h
 
 SOURCES = src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/tides-widget.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c
 
-build/tam-dock: $(SOURCES) $(CLIP_HEADER) $(CLIP_PROTOCOL) src/forecast-io.h src/dock-util.h src/dock-data.h src/bar-widgets.h src/menu-control.h src/menu-model.h src/menu-runtime.h src/menu-prompt.h src/version-widget.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/keyboard-widget.h src/keyboard-board.h src/weather-widget.h src/tides-widget.h src/agents-widget.h src/sysinfo-widget.h src/network-widget.h src/bluetooth-widget.h src/audio-widget.h src/display-widget.h src/monitor-widget.h src/tray-widget.h src/power-widget.h src/disk-speedtest-panel.h src/clipboard-history.h src/clipboard-panel.h VERSION src/dock-bus.h src/network-bus.h src/power-profiles.h $(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/tam-dock: $(SOURCES) $(CLIP_HEADER) $(CLIP_PROTOCOL) src/forecast-io.h src/dock-util.h src/dock-data.h src/bar-widgets.h src/menu-control.h src/menu-model.h src/menu-runtime.h src/menu-prompt.h src/version-widget.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/keyboard-widget.h src/keyboard-board.h src/weather-widget.h src/tides-widget.h src/agents-widget.h src/sysinfo-widget.h src/network-widget.h src/bluetooth-widget.h src/audio-widget.h src/display-widget.h src/monitor-widget.h src/tray-widget.h src/power-widget.h src/disk-speedtest-panel.h src/clipboard-history.h src/clipboard-panel.h VERSION src/dock-bus.h src/network-bus.h src/power-profiles.h $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(CLIP_PROTOCOL) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/menu-model.h src/menu-runtime.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/menu-model.h src/menu-runtime.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-clock: tests/clock-widget.c src/clock-widget.c src/calendar-widget.c src/dock-util.c src/dock-data.c src/dock-data.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-clock: tests/clock-widget.c src/clock-widget.c src/calendar-widget.c src/dock-util.c src/dock-data.c src/dock-data.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
-build/test-weather: tests/weather-widget.c src/weather-widget.c src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-weather: tests/weather-widget.c src/weather-widget.c src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-keyboard-board: tests/keyboard-board.c src/keyboard-board.c src/keyboard-board.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-keyboard-board: tests/keyboard-board.c src/keyboard-board.c src/keyboard-board.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/keyboard-board.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-agents: tests/agents-widget.c src/agents-widget.c src/agents-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-agents: tests/agents-widget.c src/agents-widget.c src/agents-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/agents-widget.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-sysinfo: tests/sysinfo-widget.c src/dock-bus.c src/dock-bus.h src/power-profiles.c src/power-profiles.h $(LIBTAM_DBUS_LIB) src/sysinfo-widget.c src/sysinfo-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-sysinfo: tests/sysinfo-widget.c src/dock-bus.c src/dock-bus.h src/power-profiles.c src/power-profiles.h $(LIBTAM_DBUS_LIB) src/sysinfo-widget.c src/sysinfo-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/sysinfo-widget.c src/dock-util.c src/dock-data.c src/dock-bus.c src/power-profiles.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-network: tests/network-widget.c src/dock-bus.c src/dock-bus.h src/network-bus.c src/network-bus.h $(LIBTAM_DBUS_LIB) src/network-widget.c src/network-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-network: tests/network-widget.c src/dock-bus.c src/dock-bus.h src/network-bus.c src/network-bus.h $(LIBTAM_DBUS_LIB) src/network-widget.c src/network-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/network-widget.c src/dock-util.c src/dock-data.c src/dock-bus.c src/network-bus.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-bluetooth: tests/bluetooth-widget.c src/dock-bus.c src/dock-bus.h $(LIBTAM_DBUS_LIB) src/bluetooth-widget.c src/bluetooth-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-bluetooth: tests/bluetooth-widget.c src/dock-bus.c src/dock-bus.h $(LIBTAM_DBUS_LIB) src/bluetooth-widget.c src/bluetooth-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/bluetooth-widget.c src/dock-util.c src/dock-data.c src/dock-bus.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-audio: tests/audio-widget.c src/audio-widget.c src/audio-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-audio: tests/audio-widget.c src/audio-widget.c src/audio-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/audio-widget.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-display: tests/display-widget.c src/display-widget.c src/display-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-display: tests/display-widget.c src/display-widget.c src/display-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/display-widget.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-monitor: tests/monitor-widget.c src/monitor-widget.c src/monitor-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-monitor: tests/monitor-widget.c src/monitor-widget.c src/monitor-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/monitor-widget.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-tray: tests/tray-widget.c src/dock-bus.c src/dock-bus.h $(LIBTAM_DBUS_LIB) src/tray-widget.c src/tray-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-tray: tests/tray-widget.c src/dock-bus.c src/dock-bus.h $(LIBTAM_DBUS_LIB) src/tray-widget.c src/tray-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/tray-widget.c src/dock-util.c src/dock-data.c src/dock-bus.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-power: tests/power-widget.c src/dock-bus.c src/dock-bus.h src/power-profiles.c src/power-profiles.h $(LIBTAM_DBUS_LIB) src/power-widget.c src/power-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-power: tests/power-widget.c src/dock-bus.c src/dock-bus.h src/power-profiles.c src/power-profiles.h $(LIBTAM_DBUS_LIB) src/power-widget.c src/power-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/power-widget.c src/dock-util.c src/dock-data.c src/dock-bus.c src/power-profiles.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-overflow: tests/overflow-widget.c src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-overflow: tests/overflow-widget.c src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/overflow-widget.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-bar-widgets: tests/bar-widgets.c src/bar-widgets.c src/bar-widgets.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-bar-widgets: tests/bar-widgets.c src/bar-widgets.c src/bar-widgets.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/bar-widgets.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-disk-speedtest: tests/disk-speedtest-panel.c src/disk-speedtest-panel.c src/disk-speedtest-panel.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-disk-speedtest: tests/disk-speedtest-panel.c src/disk-speedtest-panel.c src/disk-speedtest-panel.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/disk-speedtest-panel.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
-build/test-clipboard-history: tests/clipboard-history.c src/clipboard-history.c src/clipboard-history.h $(CLIP_HEADER) $(CLIP_PROTOCOL) src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/test-clipboard-history: tests/clipboard-history.c src/clipboard-history.c src/clipboard-history.h $(CLIP_HEADER) $(CLIP_PROTOCOL) src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/clipboard-history.c src/clipboard-history.c $(CLIP_PROTOCOL) src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
@@ -186,9 +192,9 @@ _check-native:
 _check-native-run: $(NATIVE_OBJECTS)
 	@symbols=$$(nm -u $(NATIVE_OBJECTS)) && ! printf '%s\n' "$$symbols" | grep -E ' U g_(lib|io|dbus|[[:alnum:]_]+)$$'
 
-build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON_OBJECT) $(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB)
+build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON_OBJECT) $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) $(JSON_OBJECT) \
-		$(ATOM_LIB) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
+		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
 UNIT_TEST_BINS = build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history
 
@@ -267,7 +273,7 @@ _install-session-run:
 	  sed 's|@PREFIX@|$(PREFIX)|g' "$$unit" > "$$target"; \
 	  chmod 644 "$$target"; \
 	done
-	$(MAKE) -C src/desktop/input install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
+	$(MAKE) -C src/desktop/input install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
 	$(MAKE) -C src/desktop/capture-portal install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
 	  LIBTAM_PREFIX="$(LIBTAM_PREFIX)" ATOM_PREFIX="$(ATOM_PREFIX)"
 
