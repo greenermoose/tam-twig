@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-20, with W80
+Updated: 2026-12-20, with W81
 
 STATE
+
+  W81 on dev: the desktop mode headless test opens tam-last instead of
+  Foot, and fails if it is missing. Test only.
 
   0.4.30 on dev (W80): the session runs under runit, and audio and dock
   restarts work without systemd. Passed in Void containers. Next: a

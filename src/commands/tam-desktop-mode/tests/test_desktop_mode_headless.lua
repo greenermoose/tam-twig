@@ -190,9 +190,13 @@ function Session:dm(...)
   return P.run(argv, { env = env, clear_env = true, cwd = self.work_cwd, timeout = 10 })
 end
 function Session:spawn_window(title)
-  local foot = P.run({ "sh", "-c", "command -v foot" }).stdout:match("^([^\n]+)")
-  if not foot then T.skip("foot terminal not installed for Wayland client test") end
-  local proc = P.spawn({ foot, "--title", title, "-e", "sleep", "30" }, { env = self.env, clear_env = true, cwd = self.work_cwd })
+  -- A missing terminal fails the test: a skip here once hid lost coverage.
+  local terminal = P.run({ "sh", "-c", "command -v tam-last" }).stdout:match("^([^\n]+)")
+  if not terminal then error("tam-last is required for the window tests but is not in PATH", 0) end
+  -- tam-last has no title option, so the child sets the title with OSC 2.
+  local proc = P.spawn({ terminal, "-e", "/bin/sh", "-c",
+    [[printf '\033]2;%s\007' "$1"; exec sleep 30]], "sh", title },
+    { env = self.env, clear_env = true, cwd = self.work_cwd })
   self.procs[#self.procs + 1] = proc
   local found = wait_until(function()
     local snap = parse_desktop(self:pane_checked("desktop").stdout)

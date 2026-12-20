@@ -1,0 +1,31 @@
+W81 DESKTOP MODE TESTS USE TAM-LAST
+
+Date: 2026-12-20
+AI harness: Claude Code 2.1.353
+AI model: claude-opus-5-5
+
+GUIDANCE
+
+  Fred: "tam-twig still had some foot-dependent checks. Investigate and
+  explain why." Then: "Yes, make that fix using tam-last".
+
+DONE
+
+  - The desktop mode headless test opens its windows with tam-last. Two
+    of its three tests had skipped since Foot was removed on 2026-12-13
+    (noted in W69), and the suite still reported OK.
+  - A missing tam-last now fails those tests instead of skipping them.
+  - Test only, so VERSION stays at 0.4.30, as in W66.
+
+VERIFIED
+
+  make test-session passes and all three tests run. With tam-last out of
+  PATH, the two window tests fail and name the missing program.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  None.
