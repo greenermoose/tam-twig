@@ -34,10 +34,11 @@ export TAMLINUX_VERSION_NOTES="$session_dir/../version-notes.txt"
 export TAMLINUX_STAY_AWAKE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/stay-awake"
 unset WAYLAND_SOCKET WAYLAND_DISPLAY DISPLAY TAM_PANE_SOCKET HYPRLAND_INSTANCE_SIGNATURE
 # OpenRC and runit have no systemd user manager, so the owner supervises the
-# session itself on a private bus. runit may be installed beside OpenRC.
+# session itself on a private bus. Merged-usr Gentoo keeps OpenRC under
+# /usr/bin; runit may be installed beside OpenRC.
 init=
 if [ ! -d /run/systemd/system ]; then
-  if [ -x /sbin/openrc ]; then
+  if [ -x /sbin/openrc ] || [ -x /usr/bin/openrc ]; then
     init=openrc
   elif [ -x /usr/bin/runit ] || [ -d /etc/runit ]; then
     init=runit

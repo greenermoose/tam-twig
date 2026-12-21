@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| Merged-usr `/usr/bin/openrc` detection for Gentoo (0.4.32) | Antigravity (agy) 1.6.1 | Gemini Helium (High) | [W82](work/W82-gentoo-openrc-detect) |
 | Version widget parity and staged notes lookup | Antigravity 1.5.25 | Gemini 4 Neon (Medium) | [W55](work/W55-version-widget-parity) |
 | Monitor panel routing | Codex 0.174.0 | gpt-6.1-terra | [W51](work/W51-monitor-routing) |
 | Native prototype | Codex 0.172.0 | gpt-6.2-sol | [W1](work/W1-native-dock) |

@@ -1,0 +1,31 @@
+W82 DETECT MERGED-USR /USR/BIN/OPENRC FOR GENTOO
+
+Date: 2026-12-21
+AI harness: Antigravity (agy) 1.6.1
+AI model: Gemini Helium (High)
+
+GUIDANCE
+
+  Developer: "/plan Do the next work slice for Tamlinux 0.8.10"
+  Developer: "1 A, 2 B, 3 A" / approved implementation plan for Plan 78 slice 10 (K90, P34 M11 item 5).
+
+DONE
+
+  - 0.4.32: tam-pane-session checks /usr/bin/openrc alongside
+    /sbin/openrc so merged-usr Gentoo is detected as OpenRC, matching
+    tam-stem console.lua.
+  - Added Gentoo, Gentoo-with-runit, and Arch-with-Gentoo-openrc cases
+    to tests/test_session_launcher.lua (verifying agreement with
+    sibling tam-stem console.lua).
+  - Updated VERSION, ROADMAP.md, and AI-BLAME.md.
+
+FAILED
+
+  - None.
+
+HANDOFF
+
+  - Pair with tam-stem 0.3.15 and tam-bud 0.95.1.
+  - Live PipeWire, xdg-desktop-portal activation, compositor capture
+    backend registration, and hardware sleep/power remain for the booted
+    Gentoo VM and MacBook5,1 trials.

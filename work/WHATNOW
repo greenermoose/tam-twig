@@ -1,8 +1,15 @@
 WHATNOW
 
-Updated: 2026-12-20, with W81
+Updated: 2026-12-21, with W82
 
 STATE
+
+  0.4.32 on dev (W82): tam-pane-session detects merged-usr
+  /usr/bin/openrc alongside /sbin/openrc for Gentoo, matching
+  tam-stem 0.3.15 console.lua.
+
+  0.4.31 on dev: capture-portal and tam-sleep-watch fall back to
+  libelogind pkg-config when libsystemd is absent (Gentoo).
 
   W81 on dev: the desktop mode headless test opens tam-last instead of
   Foot, and fails if it is missing. Test only.

@@ -164,12 +164,15 @@ T("the launcher and the console detect the same init system", function()
   -- Both define C types, so the console module loads in its own process.
   local console = ROOT .. "/../tam-stem/src/desktop/session/console.lua"
   if not H.exists(console) then H.skip("needs the sibling tam-stem checkout") end
-  local systemd, openrc = "/run/systemd/system", "/sbin/openrc"
+  local systemd, openrc, gentoo_openrc = "/run/systemd/system", "/sbin/openrc", "/usr/bin/openrc"
   for _, case in ipairs({
     { "Arch", nil, dirs = { systemd } },
     { "Arch with runit", nil, dirs = { systemd, "/etc/runit" }, files = { "/usr/bin/runit" } },
+    { "Arch with Gentoo openrc", nil, dirs = { systemd }, files = { gentoo_openrc } },
     { "Alpine", "openrc", files = { openrc } },
     { "Alpine with runit", "openrc", dirs = { "/etc/runit" }, files = { openrc } },
+    { "Gentoo", "openrc", files = { gentoo_openrc } },
+    { "Gentoo with runit", "openrc", dirs = { "/etc/runit" }, files = { gentoo_openrc, "/usr/bin/runit" } },
     { "Void", "runit", dirs = { "/etc/runit" }, files = { "/usr/bin/runit" } },
     { "Void staged config only", "runit", dirs = { "/etc/runit" } },
     { "no init system", nil },
@@ -193,8 +196,9 @@ T("the launcher and the console detect the same init system", function()
     program(root .. "/usr/bin/lua", record)
     -- The launcher uses absolute paths. Point a copy of it at the fixture.
     local text = H.read(SOURCE .. "/tam-pane-session")
-    for path, count in pairs({ ["/run/systemd/system"] = 1, ["/sbin/openrc"] = 1, ["/usr/bin/runit"] = 1,
-      ["/etc/runit"] = 1, ["/usr/bin/dbus-run-session"] = 1, ["exec /usr/bin/lua "] = 1 }) do
+    for path, count in pairs({ ["/run/systemd/system"] = 1, ["/sbin/openrc"] = 1, ["/usr/bin/openrc"] = 1,
+      ["/usr/bin/runit"] = 1, ["/etc/runit"] = 1, ["/usr/bin/dbus-run-session"] = 1,
+      ["exec /usr/bin/lua "] = 1 }) do
       local prefix, rest = path:match("^(exec )(.*)$")
       local n
       text, n = text:gsub((path:gsub("%p", "%%%0")), (prefix or "") .. root .. (rest or path))
