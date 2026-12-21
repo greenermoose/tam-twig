@@ -48,7 +48,8 @@ $(BUILD)/picker: picker.c
 
 $(eval $(call protocol,xdg-output-unstable-v1))
 
-PORTAL_LIBS := wayland-client libsystemd libpipewire-0.3 libpng
+SYSTEMD_PC := $(if $(shell pkg-config --exists libsystemd 2>/dev/null && echo yes),libsystemd,libelogind)
+PORTAL_LIBS := wayland-client $(SYSTEMD_PC) libpipewire-0.3 libpng
 PORTAL_SRC := portal.c stream.c capture.c sources.c image.c
 $(BUILD)/xdg-desktop-portal-tamlinux: $(PORTAL_SRC) desktop.inc capture.h stream.h sources.h image.h $(HEADERS) $(GENERATED)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror -I$(BUILD) \
@@ -69,8 +70,8 @@ install: $(BUILD)/xdg-desktop-portal-tamlinux $(BUILD)/picker $(BUILD)/tam-file-
 $(BUILD)/backend-client: backend-client.c
 	mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror \
-		$$(pkg-config --cflags libsystemd) backend-client.c $(LDFLAGS) \
-		$$(pkg-config --libs libsystemd) -o $@
+		$$(pkg-config --cflags $(SYSTEMD_PC)) backend-client.c $(LDFLAGS) \
+		$$(pkg-config --libs $(SYSTEMD_PC)) -o $@
 
 .PHONY: check-backend
 check-backend: $(BUILD)/xdg-desktop-portal-tamlinux $(BUILD)/backend-client
