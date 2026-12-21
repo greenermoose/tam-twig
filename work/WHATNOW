@@ -7,9 +7,8 @@ STATE
   W81 on dev: the desktop mode headless test opens tam-last instead of
   Foot, and fails if it is missing. Test only.
 
-  0.4.30 on dev (W80): the session runs under runit, and audio and dock
-  restarts work without systemd. Passed in Void containers. Next: a
-  booted Void system.
+  0.4.30 in Tamlinux 0.8.9 (Test; W80): the session runs under runit, and audio and dock
+  restarts work without systemd. Verified on Void.
 
   0.4.29 on dev (W79): tam-input matches Compose sequences with
   libtam-keymap (libtam 0.31.1) and no longer links Ta.
@@ -17,7 +16,7 @@ STATE
   W78 on dev. Add native Compose input and desktop file and settings
   portals. See arch/keyboard-input.md.
 
-  0.4.27 in Tamlinux 0.8.8 (Test; W77): the sleep lock helper keeps running
+  0.4.27 was in Tamlinux 0.8.8 (Test; W77): the sleep lock helper keeps running
   after a wake under elogind. Tamlinux 0.8.8 also carries the B2 and B3 fixes
   (desktop test default workspace 9 passed 7/7 in 0.63 s).
 
@@ -30,8 +29,8 @@ STATE
 
   0.4.23 (W74): the session owner clears failed session units before it
   creates the compositor scope, so tam-desktop starts after a service
-  failed at logout. Tamlinux 0.8.8 (Test) includes this fix; 0.8.6 and
-  0.8.7 carry the older owner.
+  failed at logout. Tamlinux 0.8.8 (previously Test) and 0.8.9 include
+  this fix; 0.8.6 and 0.8.7 carry the older owner.
 
   W72: brought tam-twig up to the tam-idol 1.8.1 standard (ROADMAP.md
   colon headings, P08–P12 plan filenames, tools/make-timer.lua, Makefile
