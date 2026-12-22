@@ -1,0 +1,25 @@
+W84 KEYBOARD SLICES
+
+Date: 2026-12-21
+AI harness: Claude Code 2.1.354
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred (excerpt): "create detailed milestones and roadmaps with semver
+  version numbers for all affected repos. ... I should be able to prompt
+  AI agents with, 'Do the next work slice for <repo>'"
+  Fred approved the milestones: "Start the plan"
+
+DONE
+
+  plans/P13-keyboard-input.md now has numbered keyboard slices with
+  versions, needs, checks and completion rules. Documents only.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  KB01 and KB02 are ready.

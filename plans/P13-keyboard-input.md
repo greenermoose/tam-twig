@@ -1,85 +1,157 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — Planned, 2026-12-21. Unscheduled. Tamlinux P40 owns
-the integration order. The two parts of step 0 can be tested separately.
+**Status** — Planned, 0.4.33 to 0.4.39. Next: KB01, then KB02. They are
+independent. Tamlinux P40 owns the order across repositories.
 
 ## Goal
 
-Leave Caps Lock available for one-handed chords. Make the saved macro
-and its live binding agree, then deliver text directly where possible.
+Leave Caps Lock to the one-handed composer. Save a macro once, deliver it
+without the clipboard where the editor allows, and expand typed text.
 
-## Step 0 — Baseline and acceptance
+## Design
 
-**A. One session keymap.** In `src/desktop/session/tam-pane.lua` change
-both branches to `compose:menu`. Preserve `shift:both_capslock_cancel` and
-the existing group toggles. Pass the same options to the compositor and
-`tam-input`. Match the no-argument default in `src/desktop/input/input.c`
-and update [the engine notes](../arch/keyboard-input.md). Keep intentional
-alternate-keymap tests. Require the Latin rules from libtam 0.31.2 or
-later and the mark shortcut from tam-pane 0.8.45 or later. Rebuild the
-engine and start a fresh matched session. A mismatched map makes it exit.
+- One keymap. The session and `tam-input` both use `compose:menu`. It
+  needs libtam 0.31.2 and tam-pane 0.8.45 or later. A physical Menu key
+  is not required. Until KB20 a mismatched map makes the engine exit, so
+  install the session file and the engine together, and roll back together.
+- `tam-macro` asks tam-pane to insert text (D329). Copy and paste stays
+  as the labelled way for programs without a text input and for multiline
+  text in a terminal. Never paste after an uncertain result.
+- The 0.4.x series already covers session integration, so these slices
+  use its next numbers and leave 0.5.x to 0.8.x to their phases.
+- The C `tam-macro` uses libtam's parser and writer. Import is a command
+  the user runs, never automatic, and export goes back.
+- Compose, abbreviations and templates live in `tam-input`, which sees an
+  editor only while it is active and not sensitive.
 
-- Run `make check` in `src/desktop/input` and tam-pane's chord, wire IME
-  and headless input tests with the real engine. Include startup and first
-  focus on both browser branches and a second layout with a group toggle.
-- In a browser and editor check that Caps followed by `' e`, `/ s`,
-  `/ Shift s`, `Shift ' u` and `Shift ' Shift u` yields é, ß, ẞ, ü and Ü
-  once each. Try ordinary Caps letters, solo Right Alt, held AltGr and a
-  keyboard without Menu. Restore both defaults and the prior matching
-  engine together on rollback.
+## Slices
 
-**B. One macro backend.** Remove Hyprland generation, environment switches,
-reload, cleanup, active-window queries and dispatch from `tam-macro`.
-Keep the file lock, stale snapshot rejection, validation, atomic writes
-of JSON and tam-pane Lua, live reload and restoration of both files and
-bindings on failure. Update the CLI tests, session tests and README.
+One prompt does one slice. Take the first `todo` slice whose needs are done.
+The [slice
+order](https://github.com/greenermoose/tamlinux/blob/dev/plans/P40-keyboard-actions.md#slice-order)
+covers the other repositories. If other work has taken a version, use the
+next free one and keep the KB number.
 
-- Preserve `sync --pane-only` as offline generation for
-  `session-owner.lua` during startup. It must work without a socket and
-  skip reload. Plain live sync, saves and delivery must report an absent
-  tam-pane session clearly. Listing remains available offline.
-- Compare generated Lua byte for byte on the same inputs and paths.
-  Exercise add, edit, rename, remove, replace and sync, including stale
-  and concurrent writes and failed reload. Trap `hyprctl` on PATH and
-  verify no invocation and no generated Hyprland file. Run `make check`
-  in `src/commands/tam-macro` and `tests/test_tam_pane_controls.lua`.
-- Verify release and focus behavior with tam-pane P09. Keep `tam-copy`
-  and guarded `Ctrl+V` or terminal `Ctrl+Shift+V` for now. Test exact
-  text in an editor, browser and editor inside tam-last. Reject concurrent
-  runs and focus changes before startup or during copy. Never retry.
-  Restore the previous command and startup caller together if needed.
+### KB01 — Use Menu as Compose everywhere (0.4.33)
 
-Leave Escape, clipboard replacement and the existing JSON format alone
-in step 0. No registry or abbreviation work is required to pass it.
+- **Status:** todo
+- **Who:** agent
+- **Needs:** none
+- **Claim:** src/desktop/session/tam-pane.lua, src/desktop/input/,
+  arch/keyboard-input.md, tests/
+- **Do:** Change both kb_options branches and the no-argument default in
+  input.c to compose:menu. Keep shift:both_capslock_cancel and the group
+  toggles. The self-test must press KEY_COMPOSE instead of Caps Lock.
+- **Check:** make check in src/desktop/input; make test; tam-pane make
+  test-input with TAM_TEST_INPUT set to the new engine.
+- **Done when:** The session and the bare engine compile the same keymap.
+  Caps then ' e, / s, / Shift s, Shift ' u and Shift ' Shift u give é ß
+  ẞ ü Ü once each in the headless test, with one layout and with two.
 
-## Later work and risks
+### KB02 — Remove Hyprland from tam-macro (0.4.34)
 
-1. Preview import through the shared validator. Preserve descriptions,
-   literal multiline text, limits, aliases and physical codes. Assign
-   stable IDs once, detect collisions and make a second import a no-op.
-   Compare without firing twice. Move the CLI and tam-keys together to
-   one writer. Guard legacy `replace` against dropping newer fields.
-   Retain the original read-only through a release and rehearse rollback.
-2. Stage a whole generation under the writer lock. Require agreement
-   from active readers before enabling it. Test a crashed reader, partial
-   write, stale editor and restart. Never leave the two engines using
-   different tables. Follow P39 for trusted keymap reconstruction and
-   cancel pending input on map changes.
-3. Commit bounded UTF-8 and preedit through the active input method.
-   Check focus and generation with tam-pane. Distinguish unsupported,
-   cancelled and committed. Never infer paste permission from an error.
-   Label XCompose editing by engine support until a tested import exists.
-4. Match whole tokens only on fresh surrounding text. For `:sig` plus
-   Space, replace the exact token in one delete-and-commit transaction,
-   keeping the space once. Check byte offsets, selection, edits and cursor
-   movement. Pass through if uncertain. Never synthesize Backspaces.
-   Clear state on sensitivity or deactivation. Test templates with Tab,
-   reverse traversal, mirrors, choice, exit and cancellation before commit.
+- **Status:** todo
+- **Who:** agent
+- **Needs:** none
+- **Claim:** src/commands/tam-macro/, tests/test_tam_pane_controls.lua
+- **Do:** Delete Hyprland generation, reload, cleanup, active-window and
+  dispatch code (D328). Keep the lock, stale-edit refusal, validation,
+  atomic writes, rollback and offline sync --pane-only, which
+  session-owner.lua needs before a socket exists.
+- **Check:** make check in src/commands/tam-macro; make test. Put a failing
+  hyprctl first on PATH and confirm nothing calls it.
+- **Done when:** The generated tam-pane Lua is byte-identical for the same
+  input and path. Live commands without a session name the missing tam-pane
+  socket. List works offline.
 
-## Dependencies and open points
+### KB06 — Deliver macros without the clipboard (0.4.35)
 
-Use libtam's key names in the shared validator. Remove the CLI's
-`ffi.load` of libxkbcommon after matching legacy punctuation, aliases,
-case and invalid keys with the library absent. No new required package.
-Agree on editor capability reporting, maximum commit size, the variable
-list and the lifetime of the offline flag before changing those interfaces.
+- **Status:** todo
+- **Who:** agent
+- **Needs:** KB02, KB04, KB05
+- **Claim:** src/commands/tam-macro/
+- **Do:** Call insert-text first. Only no-editor and terminal-multiline may
+  use today's guarded copy and paste, and it must say that it replaced the
+  clipboard. Every other refusal stops with its reason. Never paste after an
+  uncertain result. If tam-pane is too old to know the verb, use the old
+  path.
+- **Check:** make check in src/commands/tam-macro with a fake for each
+  reply; make test.
+- **Done when:** A macro in a text-input editor leaves the clipboard
+  unchanged. Each refusal shows one clear message. No reply can cause two
+  insertions.
+
+### KB10 — Rewrite tam-macro in C and add import (0.4.36)
+
+- **Status:** todo
+- **Who:** agent
+- **Needs:** KB06, KB08, KB09
+- **Claim:** src/commands/tam-macro/, src/desktop/session/session-owner.lua,
+  src/desktop/session/tam-pane.lua, Makefile, tests/
+- **Do:** Keep every command, message and exit status. Without an actions
+  file, keep using macros.json. Add import with a preview, and export to go
+  back. Import only when the running tam-pane answers the actions query;
+  then stop generating macros.lua. Keep macros.json untouched as the way
+  back. After import, an old replace call must refuse without losing
+  anything.
+- **Check:** Run the existing CLI tests against both programs before
+  deleting the Lua one; then make test.
+- **Done when:** Both versions agree on the whole CLI suite. Import, a
+  second import and export give the original macros. No FFI, libxkbcommon or
+  generated Lua remains after import. A failed import leaves the old macros
+  working.
+
+### KB20 — Follow layout changes and show pending keys (0.4.37)
+
+- **Status:** todo
+- **Who:** agent
+- **Needs:** KB01, KB16, KB17
+- **Claim:** src/desktop/input/, src/desktop/menu/default.jsonc,
+  arch/keyboard-input.md, tests/
+- **Do:** tam-input exits when the keymap changes. Read the new one with
+  KB16, clear pending input and carry on; for a foreign keymap release the
+  grab and say so. Show pending Compose keys as preedit. Commit strings and
+  load user sequences. Show the XCompose menu entry only when an external
+  engine is selected.
+- **Check:** make check in src/desktop/input; make test; tam-pane make
+  test-input with TAM_TEST_INPUT set.
+- **Done when:** Switching between two layouts mid-sequence keeps the engine
+  running and leaves no accent. Preedit clears on focus change, lock and
+  Escape. Password fields get no grab.
+
+### KB22 — Expand typed abbreviations (0.4.38)
+
+- **Status:** todo
+- **Who:** agent
+- **Needs:** KB10, KB20, KB21
+- **Claim:** src/desktop/input/, arch/keyboard-input.md, tests/
+- **Do:** In tam-input only, compare a completed token with fresh
+  surrounding text. Replace it in one delete-and-commit and keep one
+  following space. Pass the key through whenever anything is uncertain.
+  Forget state on deactivation, sensitivity, cursor movement and selection.
+  Never send Backspace keys and never log text.
+- **Check:** make check in src/desktop/input; make test; the tam-pane wire
+  test with a fixture that supplies surrounding text.
+- **Done when:** :sig and Space gives the signature once. Password fields,
+  stale text, a selection and an editor without surrounding text leave
+  typing exactly as it was.
+
+### KB23 — Fill in template fields (0.4.39)
+
+- **Status:** todo
+- **Who:** agent
+- **Needs:** KB22
+- **Claim:** src/desktop/input/, arch/keyboard-input.md, tests/
+- **Do:** Hold the template as preedit. Tab and Shift+Tab move between
+  fields; mirrors follow, choices cycle, Enter commits and Escape drops it.
+  Commit once with the cursor where the protocol allows, and document where
+  it cannot be placed.
+- **Check:** make check in src/desktop/input; make test.
+- **Done when:** Defaults, mirrors, choices, reverse movement, commit and
+  cancel all work by keyboard. Losing focus inserts nothing.
+
+## Dependencies, risks and open points
+
+No new required package. `sync --pane-only` must work before the socket
+exists for as long as macros.json is supported. Fred decides later whether
+templates may read the clipboard or selection.

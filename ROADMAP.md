@@ -140,11 +140,21 @@ Quickshell retired.
 | **3** | OSD: bounded JSON transport, `osd show` and `osd close`, level bar, replacement and timeout. | Planned |
 | **4** | Fred's desktop trial: app and Tamlinux notifications, DND, volume and brightness keys, crash-watch, both bar edges, dock restart; idle cost with nothing showing. | Planned |
 
-## Proposed keyboard work · [P13](plans/P13-keyboard-input.md)
+## Keyboard slices · [P13](plans/P13-keyboard-input.md)
 
-Match the session and input method on Compose, keep offline startup
-and remove the Hyprland macro backend. After parity, migrate saves and
-add focus-checked string commits, abbreviations and templates. No version assigned to this proposal.
+Match Compose everywhere, retire the Hyprland macro code, then insert text
+directly, follow layout changes and expand typed text. Say "Do the next work
+slice for tam-twig" to continue.
+
+| Version | Milestone | Status |
+| --- | --- | --- |
+| **0.4.33** | Use Menu as Compose everywhere (KB01) | Planned |
+| **0.4.34** | Remove Hyprland from tam-macro (KB02) | Planned |
+| **0.4.35** | Deliver macros without the clipboard (KB06) | Planned |
+| **0.4.36** | Rewrite tam-macro in C and add import (KB10) | Planned |
+| **0.4.37** | Follow layout changes and show pending keys (KB20) | Planned |
+| **0.4.38** | Expand typed abbreviations (KB22) | Planned |
+| **0.4.39** | Fill in template fields (KB23) | Planned |
 
 ## How a milestone is done
 

@@ -1,11 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-21, with W83
+Updated: 2026-12-21, with W84
 
 STATE
 
-  W83. P13 keeps offline macro generation during session startup.
-  Keyboard work remains unscheduled.
+  W84 (documents only). Keyboard slices are in
+  plans/P13-keyboard-input.md.
+  KB01 and KB02 are ready.
 
   0.4.32 on dev (W82): tam-pane-session detects merged-usr
   /usr/bin/openrc alongside /sbin/openrc for Gentoo, matching
