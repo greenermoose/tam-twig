@@ -9,9 +9,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 enum notify_urgency { NOTIFY_LOW, NOTIFY_NORMAL, NOTIFY_CRITICAL };
-enum { NOTIFY_ACTION_LIMIT = 3, NOTIFY_LIVE_LIMIT = 5 };
+enum { NOTIFY_ACTION_LIMIT = 3, NOTIFY_LIVE_LIMIT = 5, NOTIFY_HISTORY_LIMIT = 50 };
 
 struct notify_action {
 	char *key, *label;
@@ -24,11 +25,21 @@ struct notify_item {
 	GdkPixbuf *image;
 	struct notify_action actions[NOTIFY_ACTION_LIMIT];
 	size_t action_count;
-	bool default_action;
+	bool default_action, transient;
 	char **exec;          /* literal argv from tamlinux-exec-argv, or NULL */
 	int64_t expire_ms;    /* 0 stays until dismissed */
 	int timer;
 	void *view;           /* owned by the view */
+};
+
+/* What the history keeps. It lives in memory only: message text is never
+ * written to disk. */
+struct notify_record {
+	uint32_t id;
+	enum notify_urgency urgency;
+	char *app, *summary, *body, *glyph;
+	time_t when;
+	bool seen;
 };
 
 struct notify_view {
@@ -38,13 +49,27 @@ struct notify_view {
 	void (*hide)(struct notify_item *item);
 };
 
-void notify_start(const struct notify_view *view);
+/* changed runs after the history, the unseen count or silencing changes. */
+void notify_start(const struct notify_view *view, void (*changed)(void));
 void notify_stop(void);
 /* Whether this process holds the bus name. */
 bool notify_active(void);
 /* Live items, oldest first. */
 size_t notify_count(void);
 struct notify_item *notify_at(size_t index);
+
+/* Do Not Disturb: ordinary notifications go to the history only. Critical
+ * ones and Tamlinux's own replies to an action still show. The state
+ * survives a restart. */
+bool notify_silenced(void);
+void notify_silence(bool on);
+
+/* Newest first. */
+size_t notify_history_count(void);
+const struct notify_record *notify_history_at(size_t index);
+void notify_history_clear(void);
+size_t notify_unseen(void);
+void notify_mark_seen(void);
 
 /* User actions, by id so a stale click does nothing. A NULL key is a click
  * on the notification itself. */

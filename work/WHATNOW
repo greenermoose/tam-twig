@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-21, with W84
+Updated: 2026-12-21, with W85
 
 STATE
+
+  0.4.35 on dev (W85): tam-dock is the notification server and draws the
+  on-screen display. Do Not Disturb, history and the bell work. Fred's
+  desktop trial is open. See plans/P07-notifications.md.
 
   W84 (documents only). Keyboard slices are in
   plans/P13-keyboard-input.md.

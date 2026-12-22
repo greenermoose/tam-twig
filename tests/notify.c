@@ -9,6 +9,8 @@
 static unsigned shown, hidden;
 static void count_show(struct notify_item *item) { (void)item; shown++; }
 static void count_hide(struct notify_item *item) { (void)item; hidden++; }
+static unsigned changes;
+static void count_change(void) { changes++; }
 static const struct notify_view counter = { count_show, count_hide };
 
 /* menu-control.c is not linked. */
@@ -27,10 +29,14 @@ static void hint(DBusMessageIter *hints, const char *key, int type, const void *
 }
 
 /* Returns the id the item got, from the newest live item. */
+static const char *sender = "test";
+static dbus_uint32_t replacing;
+static dbus_bool_t transient;
+
 static uint32_t post(const char *summary, unsigned char urgency, const char *exec)
 {
-	const char *app = "test", *icon = "", *body = "", *key = "open", *label = "Open";
-	dbus_uint32_t replaces = 0, serial = 1;
+	const char *app = sender, *icon = "", *body = "", *key = "open", *label = "Open";
+	dbus_uint32_t replaces = replacing, serial = 1;
 	dbus_int32_t timeout = 0;
 	DBusMessage *call = dbus_message_new_method_call(NAME, PATH, NAME, "Notify");
 	DBusMessageIter args, list;
@@ -47,6 +53,8 @@ static uint32_t post(const char *summary, unsigned char urgency, const char *exe
 	dbus_message_iter_close_container(&args, &list);
 	dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &list);
 	hint(&list, "urgency", DBUS_TYPE_BYTE, &urgency);
+	if (transient)
+		hint(&list, "transient", DBUS_TYPE_BOOLEAN, &transient);
 	if (exec)
 		hint(&list, "tamlinux-exec-argv", DBUS_TYPE_STRING, &exec);
 	dbus_message_iter_close_container(&args, &list);
@@ -163,6 +171,87 @@ static void test_limit(void)
 	assert(notify_command(1, all, reply, sizeof(reply)) && !live_count && !strcmp(reply, "ok"));
 }
 
+static const char *command(const char *method, const char *arg)
+{
+	static char reply[32];
+	const char *argv[] = { method, arg };
+	assert(notify_command(arg ? 2 : 1, argv, reply, sizeof(reply)));
+	return reply;
+}
+
+static void test_history(void)
+{
+	notify_history_clear();
+	assert(!notify_history_count() && !notify_unseen());
+	for (int i = 0; i < NOTIFY_HISTORY_LIMIT + 5; i++) {
+		char text[16];
+		snprintf(text, sizeof(text), "n%d", i);
+		post(text, NOTIFY_NORMAL, NULL);
+	}
+	assert(notify_history_count() == NOTIFY_HISTORY_LIMIT);
+	assert(!strcmp(notify_history_at(0)->summary, "n54"));
+	assert(!strcmp(notify_history_at(NOTIFY_HISTORY_LIMIT - 1)->summary, "n5"));
+	assert(!notify_history_at(NOTIFY_HISTORY_LIMIT));
+	assert(notify_unseen() == NOTIFY_HISTORY_LIMIT);
+
+	/* A replacement is one entry with the new text. */
+	replacing = notify_history_at(3)->id;
+	post("replaced", NOTIFY_NORMAL, NULL);
+	replacing = 0;
+	assert(notify_history_count() == NOTIFY_HISTORY_LIMIT);
+	assert(!strcmp(notify_history_at(0)->summary, "replaced"));
+
+	/* Dismissing counts as seen; opening the panel marks the rest. */
+	size_t unseen = notify_unseen();
+	command("dismissOne", NULL);
+	assert(notify_unseen() == unseen - 1);
+	unsigned before = changes;
+	notify_mark_seen();
+	assert(!notify_unseen() && changes == before + 1);
+	notify_mark_seen();
+	assert(changes == before + 1);
+
+	transient = true;
+	post("passing", NOTIFY_NORMAL, NULL);
+	transient = false;
+	assert(strcmp(notify_history_at(0)->summary, "passing"));
+	command("dismissAll", NULL);
+	notify_history_clear();
+}
+
+static void test_silence(void)
+{
+	assert(!strcmp(command("dndState", NULL), "off"));
+	assert(!strcmp(command("toggleDnd", NULL), "on") && notify_silenced());
+	shown = 0;
+	post("held", NOTIFY_NORMAL, NULL);
+	assert(!shown && !live_count && notify_history_count() == 1 && notify_unseen() == 1);
+	post("critical", NOTIFY_CRITICAL, NULL);
+	assert(shown == 1 && live_count == 1);
+	/* Replacing a shown one with an ordinary one takes it down. */
+	replacing = live[0]->id;
+	post("calmer", NOTIFY_NORMAL, NULL);
+	replacing = 0;
+	assert(shown == 1 && !live_count);
+	sender = "tamlinux-action";
+	post("Notifications silenced", NOTIFY_LOW, NULL);
+	sender = "test";
+	assert(shown == 2 && live_count == 1);
+
+	/* The state survives a restart; the history does not. */
+	notify_stop();
+	assert(!live_count && !notify_history_count());
+	silenced = false;
+	notify_start(&counter, count_change);
+	assert(notify_silenced());
+	assert(!strcmp(command("setDnd", "off"), "off") && !strcmp(command("isDnd", NULL), "off"));
+	assert(!strcmp(command("setDnd", "maybe"), "unknown"));
+	notify_stop();
+	silenced = true;
+	notify_start(&counter, count_change);
+	assert(!notify_silenced());
+}
+
 /* A toast is tall enough for its wrapped text beside a glyph and above its
  * buttons, at whole and fractional scales. */
 static void test_height(void)
@@ -206,14 +295,24 @@ int main(void)
 {
 	unsetenv("TAM_PANE_SOCKET");
 	setenv("TAMLINUX_NOTIFICATIONS_OFFLINE", "1", 1);
-	notify_start(&counter);
+	g_autofree char *home = g_dir_make_tmp("tam-notify-home-XXXXXX", NULL);
+	setenv("HOME", home, 1);
+	notify_start(&counter, count_change);
 	assert(!notify_active());
 	test_text();
 	test_exec_words();
 	test_clicks();
 	test_limit();
+	test_history();
+	test_silence();
 	test_height();
 	notify_stop();
+	const char *made[] = { "/.local/state/tamlinux/toggles", "/.local/state/tamlinux",
+		"/.local/state", "/.local", "" };
+	for (size_t i = 0; i < G_N_ELEMENTS(made); i++) {
+		g_autofree char *dir = g_strconcat(home, made[i], NULL);
+		assert(rmdir(dir) == 0);
+	}
 	puts("notify: ok");
 	return 0;
 }

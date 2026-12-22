@@ -1,8 +1,12 @@
 # P07 Notifications and on-screen display
 
-**Status:** Not started. tam-twig 0.4.15 routes the calls it can and
-reports the rest (W64). Phase PH07, placed in Tamlinux 0.9.x by Fred
-on 2026-12-15; tam-twig version numbers are set when it starts. PH02, which it was to follow, is done.
+**Status:** Built in tam-twig 0.4.33 to 0.4.35 (W85, 2026-12-21). Fred's
+desktop trial is open. Fred placed this phase in Tamlinux 0.9.x on
+2026-12-15 and asked for it on 2026-12-21; no Tamlinux version includes it
+until he says so.
+
+The sections below are the plan. [As built](#as-built) records what
+differs from it.
 
 ## Goal
 
@@ -14,7 +18,7 @@ brightness feedback work again under tam-pane without another daemon.
 
 The retired Quickshell shell owned `org.freedesktop.Notifications` and
 drew the OSD. When tam-dock replaced it (tam-stem 39e4d49, 2026-12-02),
-nothing took those over. Today:
+nothing took those over. Before 0.4.33:
 
 - Nothing owns `org.freedesktop.Notifications`, so every notification
   is lost: `tam-notification-send`, `notify-send` from any app,
@@ -141,7 +145,32 @@ Keep `arch/dependencies.md` unchanged unless that proves wrong.
 - **Focus.** Toasts and the OSD must never take keyboard focus from the
   window the user is typing in.
 
-## Open points for Fred
+## As built
+
+- **Order.** The OSD came before Do Not Disturb and history.
+- **Do Not Disturb.** Critical notifications show, and so do those named
+  `tamlinux-action`, the default name `tam-notification-send` uses to
+  answer something the user just did. `tam-toggle-notification-silencing`
+  relies on that. `dndState`, `isDnd` and `setDnd on|off` also work; the
+  bar's DND indicator and `tests/check-live` call them.
+- **Output.** Toasts open at the top right of the output that is focused
+  when the first one appears, clear of the bar. Later ones join it until
+  all have closed.
+- **Limits.** Five toasts show at once. A new one pushes out the oldest
+  that is not critical; when all five are critical, an ordinary one goes
+  to the history. The history keeps 50.
+- **History** ends with the dock. Message text is never written to disk.
+  The `transient` hint keeps a notification out of it.
+- **Images** come from `image-data`, `image-path` or an icon given as a
+  path. Icon theme names are not looked up.
+- **Activation.** There is no D-Bus activation file.
+- **Click commands and sandboxes.** Any program on the session bus can
+  attach `tamlinux-exec-argv`, so a click runs a command its sender chose.
+  A sandboxed app allowed to send notifications could use that to run a
+  command outside its sandbox. Tamlinux ships no sandboxed apps today;
+  check the sender before it does (plan 72, isolated containers).
+
+## Open points for Fred (settled by the defaults above)
 
 - Where does PH07 go? It restores function lost in the Quickshell
   retirement, so the recommendation is to do it right after PH02,

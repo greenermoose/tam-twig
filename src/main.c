@@ -24,6 +24,7 @@
 #include "menu-model.h"
 #include "menu-prompt.h"
 #include "menu-runtime.h"
+#include "notify-panel.h"
 #include "notify-server.h"
 #include "notify-toast.h"
 #include "osd.h"
@@ -80,6 +81,7 @@ enum panel_kind {
 	PANEL_TRAY,
 	PANEL_POWER,
 	PANEL_VERSION,
+	PANEL_NOTIFY,
 	PANEL_KEYBOARD_BOARD,
 	PANEL_KIND_COUNT,
 };
@@ -131,6 +133,7 @@ struct dock {
 	size_t monitor_index;
 	size_t tray_index;
 	size_t power_index;
+	size_t notify_index;
 	size_t keyboard_board_index;
 	size_t notes_index, clock_index;
 	atom_widget *menu_parent, *menu_body, *menu_scroller, *menu_rows;
@@ -259,7 +262,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	dock->clock_index = dock->weather_index = dock->tides_index = dock->agents_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
-		dock->power_index = dock->keyboard_board_index = SIZE_MAX;
+		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
 	dock->menu_search = dock->menu_back = NULL;
 	g_clear_pointer(&dock->menu_route, g_free);
 	g_clear_pointer(&dock->menu_history, g_ptr_array_unref);
@@ -637,7 +640,7 @@ static bool register_menu(struct dock *dock)
 	dock->clock_index = dock->weather_index = dock->tides_index = dock->agents_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
-		dock->power_index = dock->keyboard_board_index = SIZE_MAX;
+		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
 	dock->menu_output = dock->output;
 	for (size_t i = 0; i < count; i++)
 		if (outputs[i].id == dock->output.id) {
@@ -1530,6 +1533,36 @@ static void show_power(struct dock *dock)
 		fit_popup(dock, MENU_WIDTH);
 }
 
+static void back_from_notify(atom_widget *button, void *data)
+{
+	(void)button;
+	struct dock *dock = data;
+	atom_del(dock->menu_body);
+	show_overflow(dock, dock->notify_index);
+}
+
+static void show_notify(struct dock *dock)
+{
+	atom_widget *col = replace_popup_body(dock);
+	if (col)
+		atom_expand(col, 1, 1);
+	if (col && dock->notify_index != SIZE_MAX) {
+		atom_widget *back = atom_button_add(col, "Back to Overflow");
+		atom_on(back, ATOM_CLICKED, back_from_notify, dock);
+	}
+	if (!col || !notify_panel(col, close_menu))
+		close_menu();
+	else
+		fit_popup(dock, MENU_WIDTH);
+}
+
+static void overflow_notify(atom_widget *button, void *data)
+{
+	struct dock *dock = data;
+	dock->notify_index = GPOINTER_TO_UINT(atom_data_get(button));
+	show_notify(dock);
+}
+
 static void overflow_power(atom_widget *button, void *data)
 {
 	struct dock *dock = data;
@@ -1648,6 +1681,8 @@ static const char *overflow_glyph_for(const char *id)
 		return tray_label();
 	if (!strcmp(id, POWER_ID))
 		return power_label();
+	if (!strcmp(id, NOTIFY_ID))
+		return notify_label();
 	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
 		return "\xf3\xb0\x8c\x8c"; /* 󰌌 */
 	if (!strcmp(id, KEYBOARD_EXPLORER_ID))
@@ -1789,6 +1824,9 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 		} else if (!strcmp(id, POWER_ID)) {
 			button = overflow_tile_add(cell, power_label(), "Power",
 				overflow_power, dock);
+		} else if (!strcmp(id, NOTIFY_ID)) {
+			button = overflow_tile_add(cell, notify_label(), "Notifications",
+				overflow_notify, dock);
 		} else if (!strcmp(id, KEYBOARD_LAYOUT_ID)) {
 			button = keyboard_layout_add(cell, true);
 		} else if (!strcmp(id, KEYBOARD_EXPLORER_ID)) {
@@ -2036,6 +2074,10 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		if (open_popup(dock, dock->window, rect, ephemeral))
 			show_monitor(dock);
 		return true;
+	case PANEL_NOTIFY:
+		if (open_popup(dock, dock->window, rect, ephemeral))
+			show_notify(dock);
+		return true;
 	case PANEL_POWER:
 		if (open_popup(dock, dock->window, rect, ephemeral))
 			show_power(dock);
@@ -2163,6 +2205,14 @@ static bool bar_press(atom_widget *hit, int x, int y,
 			monitor_refresh();
 			return true;
 		}
+		return bar_open_panel(dock, panel, &anchor, false, false);
+	case PANEL_NOTIFY:
+		if (button == ATOM_POINTER_RIGHT) {
+			notify_silence(!notify_silenced());
+			return true;
+		}
+		if (button == ATOM_POINTER_MIDDLE)
+			return true;
 		return bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_POWER:
 		if (button == ATOM_POINTER_RIGHT) {
@@ -2320,6 +2370,14 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 			return register_panel(dock, mon, PANEL_MONITOR);
 		}
 		return mon;
+	}
+	if (!strcmp(id, NOTIFY_ID)) {
+		atom_widget *notify = atom_button_add(row, notify_label());
+		if (notify) {
+			atom_style(notify, "flat");
+			return register_panel(dock, notify, PANEL_NOTIFY);
+		}
+		return notify;
 	}
 	if (!strcmp(id, POWER_ID)) {
 		atom_widget *power = atom_button_add(row, power_label());
@@ -2532,6 +2590,20 @@ static void bluetooth_changed(void)
 			atom_visible_set(widget, show);
 			atom_button_text_set(widget, label);
 		}
+	}
+}
+
+static void notify_changed(void)
+{
+	static bool silenced;
+	for (size_t i = 0; i < MAX_OUTPUTS; i++)
+		for (size_t j = 0; j < docks[i].panel_count; j++)
+			if (docks[i].panels[j].kind == PANEL_NOTIFY)
+				atom_button_text_set(docks[i].panels[j].widget, notify_label());
+	notify_panel_refresh();
+	if (silenced != notify_silenced()) {
+		silenced = notify_silenced();
+		bar_widgets_refresh(true);
 	}
 }
 
@@ -2760,6 +2832,7 @@ static bool has_center_anchor(void)
 			    !strcmp(id, NETWORK_ID) || !strcmp(id, BLUETOOTH_ID) ||
 			    !strcmp(id, AUDIO_ID) || !strcmp(id, DISPLAY_ID) ||
 			    !strcmp(id, TRAY_ID) || !strcmp(id, POWER_ID) ||
+			    !strcmp(id, NOTIFY_ID) ||
 			    !strcmp(id, KEYBOARD_LAYOUT_ID) || !strcmp(id, KEYBOARD_EXPLORER_ID))
 				return true;
 			GDesktopAppInfo *app = pin_info(id);
@@ -3221,6 +3294,7 @@ static const char *canonical_panel_id(const char *id)
 	    strcmp(id, MONITOR_ID) == 0 ||
 	    strcmp(id, TRAY_ID) == 0 ||
 	    strcmp(id, POWER_ID) == 0 ||
+	    strcmp(id, NOTIFY_ID) == 0 ||
 	    strcmp(id, KEYBOARD_EXPLORER_ID) == 0 ||
 	    strcmp(id, DISK_SPEEDTEST_ID) == 0 ||
 	    strcmp(id, CLIPBOARD_PANEL_ID) == 0)
@@ -3246,6 +3320,7 @@ static bool is_bar_panel_id(const char *id)
 		strcmp(id, BLUETOOTH_ID) == 0 ||
 		strcmp(id, AUDIO_ID) == 0 ||
 		strcmp(id, MONITOR_ID) == 0 ||
+		strcmp(id, NOTIFY_ID) == 0 ||
 		strcmp(id, KEYBOARD_EXPLORER_ID) == 0;
 }
 
@@ -3352,6 +3427,8 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		show_tray(dock);
 	else if (strcmp(id, POWER_ID) == 0)
 		show_power(dock);
+	else if (strcmp(id, NOTIFY_ID) == 0)
+		show_notify(dock);
 	else if (strcmp(id, KEYBOARD_EXPLORER_ID) == 0)
 		show_keyboard_board(dock);
 
@@ -3838,7 +3915,7 @@ int main(int argc, char **argv)
 		disk_speedtest_start();
 		clipboard_history_start(clipboard_panel_refresh);
 			if (control)
-				notify_start(&notify_toasts);
+				notify_start(&notify_toasts, notify_changed);
 			atom_keep_running_set(true);
 			install_exit_signals();
 			refresh_outputs(NULL);

@@ -7,6 +7,7 @@
 #include <glib.h>
 #include <tam.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,10 @@ static struct notify_item *live[NOTIFY_LIVE_LIMIT];
 static size_t live_count;
 static uint32_t last_id;
 static tam_dbus_id_t object;
-static bool active, reported;
+static bool active, reported, silenced;
+static struct notify_record *history[NOTIFY_HISTORY_LIMIT]; /* newest first */
+static size_t history_count;
+static void (*changed)(void);
 
 /* ---------- text and images from other programs ---------- */
 
@@ -171,6 +175,123 @@ static char **exec_words(const char *json)
 	return words;
 }
 
+/* ---------- history and silencing ---------- */
+
+static void record_free(struct notify_record *record)
+{
+	g_free(record->app);
+	g_free(record->summary);
+	g_free(record->body);
+	g_free(record->glyph);
+	g_free(record);
+}
+
+static void history_drop(size_t index)
+{
+	record_free(history[index]);
+	memmove(&history[index], &history[index + 1],
+		(--history_count - index) * sizeof(history[0]));
+}
+
+/* A replacement moves its entry to the top with the new text. */
+static void history_add(const struct notify_item *item, bool replaces)
+{
+	for (size_t i = 0; replaces && i < history_count; i++) {
+		if (history[i]->id == item->id) {
+			history_drop(i);
+			break;
+		}
+	}
+	if (item->transient)
+		return;
+	if (history_count == NOTIFY_HISTORY_LIMIT)
+		history_drop(history_count - 1);
+	struct notify_record *record = g_new0(struct notify_record, 1);
+	*record = (struct notify_record){
+		.id = item->id, .urgency = item->urgency, .app = g_strdup(item->app),
+		.summary = g_strdup(item->summary), .body = g_strdup(item->body),
+		.glyph = g_strdup(item->glyph), .when = time(NULL),
+	};
+	memmove(&history[1], &history[0], history_count++ * sizeof(history[0]));
+	history[0] = record;
+}
+
+static void history_seen(uint32_t id)
+{
+	for (size_t i = 0; i < history_count; i++)
+		if (history[i]->id == id)
+			history[i]->seen = true;
+}
+
+size_t notify_history_count(void)
+{
+	return history_count;
+}
+
+const struct notify_record *notify_history_at(size_t index)
+{
+	return index < history_count ? history[index] : NULL;
+}
+
+void notify_history_clear(void)
+{
+	if (!history_count)
+		return;
+	while (history_count)
+		history_drop(history_count - 1);
+	changed();
+}
+
+size_t notify_unseen(void)
+{
+	size_t count = 0;
+	for (size_t i = 0; i < history_count; i++)
+		count += !history[i]->seen;
+	return count;
+}
+
+void notify_mark_seen(void)
+{
+	if (!notify_unseen())
+		return;
+	for (size_t i = 0; i < history_count; i++)
+		history[i]->seen = true;
+	changed();
+}
+
+static char *silence_flag(void)
+{
+	const char *home = getenv("HOME");
+	return home && *home ? g_build_filename(home,
+		".local/state/tamlinux/toggles/notifications-silenced", NULL) : NULL;
+}
+
+bool notify_silenced(void)
+{
+	return silenced;
+}
+
+void notify_silence(bool on)
+{
+	/* A bar preview draws the bell without a server behind it. */
+	if (!view || silenced == on)
+		return;
+	silenced = on;
+	g_autofree char *path = silence_flag();
+	g_autofree char *dir = path ? g_path_get_dirname(path) : NULL;
+	if (path && (on ? !tam_fs_mkdir_p(dir, 0700) || tam_fs_write_atomic(path, "", 0, 0, 0600) < 0 :
+	    unlink(path) != 0 && errno != ENOENT))
+		perror("tam-dock: could not save notification silencing");
+	changed();
+}
+
+/* tam-notification-send's own name marks a reply to something the user just
+ * did, including the notice that silencing is now on. */
+static bool held(const struct notify_item *item)
+{
+	return silenced && item->urgency != NOTIFY_CRITICAL && strcmp(item->app, "tamlinux-action");
+}
+
 /* ---------- live notifications ---------- */
 
 static void item_clear(struct notify_item *item)
@@ -217,9 +338,12 @@ static void item_close(size_t index, enum close_reason reason)
 	if (item->timer)
 		atom_loop_timer_cancel(atom_main_loop(), item->timer);
 	view->hide(item);
+	if (reason == DISMISSED || reason == CLOSED)
+		history_seen(item->id);
 	emit("NotificationClosed", item->id, NULL, reason);
 	item_clear(item);
 	g_free(item);
+	changed();
 }
 
 static bool item_expired(void *data)
@@ -267,10 +391,20 @@ static uint32_t new_id(void)
 	return last_id;
 }
 
-static void item_publish(struct notify_item *next)
+static void item_publish(struct notify_item *next, bool replaces)
 {
 	size_t index = find(next->id);
 	struct notify_item *item;
+	history_add(next, replaces);
+	if (held(next)) {
+		if (index < live_count)
+			item_close(index, DROPPED);
+		else
+			emit("NotificationClosed", next->id, NULL, DROPPED);
+		item_clear(next);
+		changed();
+		return;
+	}
 	if (index < live_count) {
 		item = live[index];
 		next->timer = item->timer;
@@ -280,6 +414,7 @@ static void item_publish(struct notify_item *next)
 		if (!make_room(next->urgency)) {
 			emit("NotificationClosed", next->id, NULL, DROPPED);
 			item_clear(next);
+			changed();
 			return;
 		}
 		item = live[live_count++] = g_new0(struct notify_item, 1);
@@ -287,6 +422,7 @@ static void item_publish(struct notify_item *next)
 	*item = *next;
 	item_schedule(item);
 	view->show(item);
+	changed();
 }
 
 /* ---------- org.freedesktop.Notifications ---------- */
@@ -324,6 +460,7 @@ static void read_hints(DBusMessageIter hints, const char *icon, struct notify_it
 		dbus_message_iter_get_basic(&value, &level);
 		item->urgency = level > NOTIFY_CRITICAL ? NOTIFY_CRITICAL : level;
 	}
+	item->transient = dock_bus_property(hints, "transient", false);
 	if (dock_bus_dict(hints, "tamlinux-glyph", &value))
 		item->glyph = clean(dock_bus_string(&value), GLYPH_LIMIT, 1);
 	if (dock_bus_dict(hints, "tamlinux-exec-argv", &value))
@@ -391,7 +528,7 @@ static void on_notify(DBusMessage *call)
 	if (reply)
 		dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
 	reply_send(reply);
-	item_publish(&item);
+	item_publish(&item, replaces != 0);
 }
 
 static DBusMessage *capabilities(DBusMessage *call)
@@ -519,10 +656,13 @@ static void on_owner(const char *owner, void *data)
 	dock_bus_send(service.bus, call, DBUS_SERVICE_DBUS, "u", 5000, on_requested, NULL);
 }
 
-void notify_start(const struct notify_view *with)
+void notify_start(const struct notify_view *with, void (*on_change)(void))
 {
 	const char *offline = getenv("TAMLINUX_NOTIFICATIONS_OFFLINE");
 	view = with;
+	changed = on_change;
+	g_autofree char *flag = silence_flag();
+	silenced = flag && access(flag, F_OK) == 0;
 	if (offline && !strcmp(offline, "1"))
 		return;
 	dock_bus_start(&service, DBUS_BUS_SESSION, NAME, on_owner, NULL);
@@ -530,12 +670,17 @@ void notify_start(const struct notify_view *with)
 
 void notify_stop(void)
 {
+	if (!view)
+		return;
 	while (live_count)
 		item_close(live_count - 1, DROPPED);
 	if (service.bus || service.retry)
 		dock_bus_stop(&service);
 	object = 0;
 	active = false;
+	while (history_count)
+		history_drop(history_count - 1);
+	view = NULL;
 }
 
 bool notify_active(void)
@@ -608,6 +753,12 @@ bool notify_command(int argc, const char *const *argv, char *reply, size_t size)
 		while (i-- > 0)
 			if (!strcmp(live[i]->summary, argv[1]))
 				item_close(i, DISMISSED);
+	} else if (argc == 1 && (!strcmp(method, "dndState") || !strcmp(method, "isDnd"))) {
+		answer = silenced ? "on" : "off";
+	} else if ((argc == 1 && !strcmp(method, "toggleDnd")) || (argc == 2 &&
+		   !strcmp(method, "setDnd") && (!strcmp(argv[1], "on") || !strcmp(argv[1], "off")))) {
+		notify_silence(argc == 1 ? !silenced : !strcmp(argv[1], "on"));
+		answer = silenced ? "on" : "off";
 	} else {
 		answer = "unknown";
 	}

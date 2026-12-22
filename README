@@ -76,6 +76,16 @@ BUILD AND USE
   its close action, or Escape. Hidden widgets keep their click behavior:
   hovering the bar reveals their icons and a click opens them.
 
+  Use tamlinux.notifications for the notification bell. The number counts
+  notifications not yet seen. Hover or left click opens the last 50, and
+  right click turns Do Not Disturb on or off. While it is on, only
+  critical notifications and Tamlinux's replies to your own actions show;
+  the rest go to the list. The list is kept in memory and ends with the
+  dock. Clicking a toast runs what its sender asked for; its close
+  button or a right click only dismisses it. Set
+  TAMLINUX_NOTIFICATIONS_OFFLINE=1 to run a dock that leaves the
+  session's notification name alone.
+
   Use fred.tamversion to show the session's TAMLINUX_VERSION. Hover
   for the matching version notes and left-click to keep them open.
   The same notes are available from the version row in Overflow.

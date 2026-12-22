@@ -87,3 +87,7 @@ runit (0.4.30). [W80](work/W80-runit-session).
 
 2026-12-20: Claude Code `2.1.353` (Claude Opus 5.5) moved the desktop mode
 test windows from Foot to `tam-last`. [W81](work/W81-desktop-mode-tam-last).
+
+2026-12-21: Claude Code `2.1.354` (Claude Opus 5.6) added the notification
+server, on-screen display, Do Not Disturb and history (0.4.33 to 0.4.35).
+[W85](work/W85-notifications).

@@ -1,0 +1,35 @@
+W85 NOTIFICATIONS
+
+Date: 2026-12-21
+AI harness: Claude Code 2.1.354
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "Create and implement a notification system for Tamlinux. I think
+  this should be part of tam-twig, but you decide where it makes the most
+  sense." He reviewed the plan and said to start it.
+
+DONE
+
+  0.4.33  org.freedesktop.Notifications server and toasts.
+  0.4.34  On-screen display for tam-osd.
+  0.4.35  Do Not Disturb, history, bell and panel.
+
+  tests/notify.c checks limits, text, clicks, history and silencing.
+  tests/notifications-headless.lua checks the dock on a private session
+  bus. Test docks now stay off the session's notification name unless a
+  test asks for it.
+
+  Idle wakeups over 25 s: 2.00 per second with the server, 1.96 without.
+
+FAILED
+
+  The first toasts cut off wrapped text: a row measures its children at
+  the row's full width. The toast now lays itself out in memory first.
+
+HANDOFF
+
+  Fred's trial: an app toast, DND, the volume keys and a click action.
+  The headless compositor has no virtual pointer, so real clicks on a
+  toast are checked only through the handlers.
