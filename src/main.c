@@ -24,6 +24,8 @@
 #include "menu-model.h"
 #include "menu-prompt.h"
 #include "menu-runtime.h"
+#include "notify-server.h"
+#include "notify-toast.h"
 #include "version-widget.h"
 
 #include <atom/atom.h>
@@ -3197,6 +3199,7 @@ static bool refresh_outputs(void *unused)
 	monitor_update(member(entries, MONITOR_ID), present[PANEL_MONITOR]);
 	tray_update(member(entries, TRAY_ID), layout, present[PANEL_TRAY]);
 	power_update(member(entries, POWER_ID), present[PANEL_POWER]);
+	notify_toasts_sync();
 	return true;
 }
 
@@ -3470,6 +3473,9 @@ static bool handle_shell_cmd(const char *focused, int argc,
 		snprintf(reply, reply_size, "%zu", live);
 		return true;
 	}
+
+	if (strcmp(method, "notifications") == 0)
+		return notify_command(argc - 1, argv + 1, reply, reply_size);
 
 	if (strcmp(method, "clipboardClear") == 0) {
 		struct clipboard_store *store = clipboard_history_store();
@@ -3785,6 +3791,7 @@ int main(int argc, char **argv)
 					"window.dock-menu-overlay.bg = #00000000\n"
 					"window.dock-menu-overlay.padding = 34\n"
 					"box.dock-prompt-layout.bg = #00000000\n");
+			atom_theme_load_string(&theme, notify_toast_style);
 			atom_theme_set(&theme);
 			menu_runtime_start(menu_results_changed);
 			bar_widgets_start();
@@ -3805,6 +3812,8 @@ int main(int argc, char **argv)
 		keyboard_board_start();
 		disk_speedtest_start();
 		clipboard_history_start(clipboard_panel_refresh);
+			if (control)
+				notify_start(&notify_toasts);
 			atom_keep_running_set(true);
 			install_exit_signals();
 			refresh_outputs(NULL);
@@ -3818,6 +3827,7 @@ int main(int argc, char **argv)
 			else
 				fputs("tam-dock: could not start menu control listener\n", stderr);
 		}
+		notify_stop();
 		dock_desktop_stop();
 		dock_menu_stop();
 		close_menu();

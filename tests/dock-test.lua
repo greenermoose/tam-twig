@@ -31,6 +31,8 @@ function M.env()
         env["TAMLINUX_" .. widget .. "_FIXTURE"] = nil
         env["TAMLINUX_" .. widget .. "_SPAWN_COUNT"] = nil
     end
+    -- Only a test on its own private bus may claim org.freedesktop.Notifications.
+    env.TAMLINUX_NOTIFICATIONS_OFFLINE = "1"
     return env
 end
 

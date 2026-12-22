@@ -125,6 +125,12 @@ out:
 	close(fd);
 }
 
+void dock_compositor_focused_output(char output[64])
+{
+	output[0] = '\0';
+	compositor_output(false, output);
+}
+
 static dock_json *parse_prompt(const char *text)
 {
 	size_t size = strlen(text);

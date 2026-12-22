@@ -58,7 +58,7 @@ lost() {
 missing_service() {
   local plan=""
   case "$1" in
-    notifications | osd) plan=" (planned: tam-twig plans/P07-notifications.md)" ;;
+    osd) plan=" (planned: tam-twig plans/P07-notifications.md)" ;;
     theme) plan=" (planned: tam-twig ROADMAP 0.8.2)" ;;
   esac
   lost "tam-dock does not provide $1 $2 yet$plan"
@@ -129,6 +129,10 @@ case "$1" in
         ;;
     esac
     ;;
+  notifications)
+    (( $# <= 3 )) || fail "Too many arguments provided"
+    call_dock shell notifications "${@:2}"
+    ;;
   tamlinux.panels)
     case "$2" in
       summon | hide | toggle)
@@ -155,7 +159,7 @@ case "$1" in
     # A bar widget's own function, such as fred.weather refresh.
     (( $# == 2 )) && call_dock shell call "$1" "$2"
     ;;
-  notifications | osd | media | imagepicker | keybindings | reminders | emojis | theme | background)
+  osd | media | imagepicker | keybindings | reminders | emojis | theme | background)
     missing_service "$1" "$2"
     ;;
 esac

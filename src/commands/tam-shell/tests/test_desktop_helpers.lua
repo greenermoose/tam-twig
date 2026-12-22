@@ -695,6 +695,8 @@ os.exit(status)
       { { "tamlinux.clock", "refresh" }, { "shell", "refreshIndicators" } },
       { { "fred.weather", "refresh" }, { "shell", "call", "fred.weather", "refresh" } },
       { { "fred.agents", "next" }, { "shell", "call", "fred.agents", "next" } },
+      { { "notifications", "dismissOne" }, { "shell", "notifications", "dismissOne" } },
+      { { "notifications", "dismiss", "Two words" }, { "shell", "notifications", "dismiss", "Two words" } },
     }
     for _, pair in ipairs(routes) do
       P.run({ "rm", "-f", dock_log })
@@ -707,7 +709,6 @@ os.exit(status)
     end
     P.run({ "rm", "-f", dock_log })
     local planned = {
-      { { "notifications", "dismissOne" }, "notifications dismissOne yet (planned: tam-twig plans/P07" },
       { { "osd", "close" }, "osd close yet (planned: tam-twig plans/P07" },
       { { "theme", "reload" }, "theme reload yet (planned: tam-twig ROADMAP 0.8.2)" },
       { { "imagepicker", "open" }, "imagepicker open yet" },
