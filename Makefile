@@ -85,9 +85,9 @@ $(JSON_OBJECT): src/dock-json.c src/dock-json.h
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-SOURCES = src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/tides-widget.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c
+SOURCES = src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/tides-widget.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/osd.c
 
-build/tam-dock: $(SOURCES) $(CLIP_HEADER) $(CLIP_PROTOCOL) src/forecast-io.h src/dock-util.h src/dock-data.h src/bar-widgets.h src/menu-control.h src/menu-model.h src/menu-runtime.h src/menu-prompt.h src/version-widget.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/keyboard-widget.h src/keyboard-board.h src/weather-widget.h src/tides-widget.h src/agents-widget.h src/sysinfo-widget.h src/network-widget.h src/bluetooth-widget.h src/audio-widget.h src/display-widget.h src/monitor-widget.h src/tray-widget.h src/power-widget.h src/disk-speedtest-panel.h src/clipboard-history.h src/clipboard-panel.h src/notify-server.h src/notify-toast.h VERSION src/dock-bus.h src/network-bus.h src/power-profiles.h $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
+build/tam-dock: $(SOURCES) $(CLIP_HEADER) $(CLIP_PROTOCOL) src/forecast-io.h src/dock-util.h src/dock-data.h src/bar-widgets.h src/menu-control.h src/menu-model.h src/menu-runtime.h src/menu-prompt.h src/version-widget.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/keyboard-widget.h src/keyboard-board.h src/weather-widget.h src/tides-widget.h src/agents-widget.h src/sysinfo-widget.h src/network-widget.h src/bluetooth-widget.h src/audio-widget.h src/display-widget.h src/monitor-widget.h src/tray-widget.h src/power-widget.h src/disk-speedtest-panel.h src/clipboard-history.h src/clipboard-panel.h src/notify-server.h src/notify-toast.h src/osd.h VERSION src/dock-bus.h src/network-bus.h src/power-profiles.h $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(CLIP_PROTOCOL) $(JSON_OBJECT) $(LDLIBS)
 
@@ -175,6 +175,10 @@ build/test-notify: tests/notify.c src/notify-server.c src/notify-server.h src/no
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/notify.c src/dock-bus.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
+build/test-osd: tests/osd.c src/osd.c src/osd.h src/audio-widget.h src/dock-util.c src/dock-data.c src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/osd.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
+
 build/test-json: tests/dock-json.c $(JSON_OBJECT) $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ -lm
 
@@ -200,7 +204,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) $(JSON_OBJECT) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify
+UNIT_TEST_BINS = build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test

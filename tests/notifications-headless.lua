@@ -188,5 +188,45 @@ S.test("dock restart takes the name again on both edges", function()
     end, 2)
 end)
 
+S.test("tam-osd shows one display and it closes by itself", function()
+    session(function(s)
+        s.start()
+        local bin = s.runtime .. "/bin"
+        D.checked({ "mkdir", bin })
+        for name, path in pairs({ ["tam-dock"] = binary, ["tam-shell"] = "src/commands/tam-shell/tam-shell",
+            ["tam-osd"] = "src/commands/tam-osd/tam-osd" }) do
+            D.checked({ "ln", "-s", D.command({ "realpath", path }), bin .. "/" .. name })
+        end
+        s.env.PATH = bin .. ":" .. s.env.PATH
+        local function state() return (s.run({ "tam-shell", "osd", "state" }).stdout:gsub("\n", "")) end
+        local function mapped()
+            local list = {}
+            for line in P.read(s.server.err_path):gmatch("layer surface mapped: tamlinux%-osd ([^\n]+)") do
+                T.eq(line, "(layer 3, excl 0, kb 0)")
+                list[#list + 1] = line
+            end
+            return #list
+        end
+        T.eq(state(), "closed")
+        T.eq(s.run({ "tam-osd", "-i", "volume-high", "-p", "40", "-d", "20000" }).code, 0)
+        T.eq(state(), "open")
+        T.ok(D.wait_until(function() return mapped() == 1 end, 5), "no display appeared")
+        T.eq(s.run({ "tam-osd", "-i", "volume-high", "-p", "45", "-d", "20000" }).code, 0)
+        T.eq(s.run({ "tam-osd", "-m", "Speakers", "-d", "300" }).code, 0)
+        T.eq(mapped(), 1)
+        T.ok(D.wait_until(function() return state() == "closed" end, 5), "it did not close by itself")
+
+        s.run({ binary, "shell", "setBarPosition", "bottom" })
+        T.eq(s.run({ "tam-osd", "-i", "logout", "-m", "Logging out", "-d", "5000" }).code, 0)
+        T.eq(state(), "open")
+        T.eq(s.run({ "tam-shell", "osd", "close" }).code, 0)
+        T.eq(state(), "closed")
+        for _, bad in ipairs({ "{", "[]", "{}", '{"icon":3}', '{"message":"' .. ("x"):rep(131072) .. '"}' }) do
+            T.neq(s.run({ binary, "osd", "show", bad }).code, 0)
+        end
+        T.eq(s.shell("ping"), "ok")
+    end)
+end)
+
 local ok = S.run()
 os.exit(ok and 0 or 1)

@@ -28,6 +28,7 @@ static int listener = -1;
 static struct peer peers[PEER_LIMIT];
 static dock_menu_cb menu_handler;
 static bool (*open_prompt)(dock_json *, const char *);
+static bool (*show_osd)(dock_json *, const char *);
 static void (*close_menu)(void);
 static dock_shell_cb shell_handler;
 
@@ -221,24 +222,36 @@ int dock_menu_send_verb(const char *verb, const char *route)
 	return 2;
 }
 
-int dock_menu_send_prompt(const char *payload)
+/* Send one JSON object for the focused output. what names it in messages. */
+static int send_payload(const char *verb, const char *what, const char *payload)
 {
 	dock_json *doc = parse_prompt(payload);
 	if (!doc) {
-		fputs("tam-dock: invalid menu prompt JSON\n", stderr);
+		fprintf(stderr, "tam-dock: invalid %s JSON\n", what);
 		return 2;
 	}
 	const char *compact = dock_json_format(doc, DOCK_JSON_COMPACT);
 	if (!compact || strlen(compact) >= PAYLOAD_LIMIT) {
 		dock_json_put(doc);
-		fputs("tam-dock: menu prompt is too large\n", stderr);
+		fprintf(stderr, "tam-dock: %s is too large\n", what);
 		return 2;
 	}
 	char focused[64] = "";
 	compositor_output(false, focused);
-	g_autofree char *request = g_strdup_printf("\topen\t%s\t%s\n", focused, compact);
+	g_autofree char *request = g_strdup_printf("\t%s\t%s\t%s\n", verb, focused, compact);
 	dock_json_put(doc);
-	return send_request(request, "could not open menu prompt");
+	g_autofree char *failure = g_strdup_printf("could not open %s", what);
+	return send_request(request, failure);
+}
+
+int dock_menu_send_prompt(const char *payload)
+{
+	return send_payload("open", "menu prompt", payload);
+}
+
+int dock_osd_send(const char *payload)
+{
+	return send_payload("osd", "on-screen display", payload);
 }
 
 int dock_menu_send_close(void)
@@ -322,8 +335,9 @@ static bool dispatch_request(char *request, char *reply, size_t reply_size)
 			return false;
 		return shell_handler && shell_handler(output, argc, argv, reply, reply_size);
 	}
-	if (g_str_has_prefix(request, "\topen\t")) {
-		char *output = request + strlen("\topen\t");
+	bool osd = g_str_has_prefix(request, "\tosd\t");
+	if (osd || g_str_has_prefix(request, "\topen\t")) {
+		char *output = strchr(request + 1, '\t') + 1;
 		char *payload = strchr(output, '\t');
 		if (!payload)
 			return false;
@@ -331,7 +345,7 @@ static bool dispatch_request(char *request, char *reply, size_t reply_size)
 		if (!output_name_valid(output))
 			return false;
 		dock_json *doc = parse_prompt(payload);
-		bool ok = doc && open_prompt(doc, output);
+		bool ok = doc && (osd ? show_osd : open_prompt)(doc, output);
 		dock_json_put(doc);
 		return ok;
 	}
@@ -434,12 +448,14 @@ static void accept_peers(int fd, unsigned events, void *data)
 
 bool dock_menu_listen(dock_menu_cb menu_cmd,
 	bool (*prompt)(dock_json *, const char *),
+	bool (*osd)(dock_json *, const char *),
 	void (*close_current)(void), dock_shell_cb shell_cmd)
 {
 	for (size_t i = 0; i < G_N_ELEMENTS(peers); i++)
 		peers[i].fd = -1;
 	menu_handler = menu_cmd;
 	open_prompt = prompt;
+	show_osd = osd;
 	close_menu = close_current;
 	shell_handler = shell_cmd;
 	socket_path = control_path();

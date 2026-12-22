@@ -26,6 +26,7 @@
 #include "menu-runtime.h"
 #include "notify-server.h"
 #include "notify-toast.h"
+#include "osd.h"
 #include "version-widget.h"
 
 #include <atom/atom.h>
@@ -3477,6 +3478,15 @@ static bool handle_shell_cmd(const char *focused, int argc,
 	if (strcmp(method, "notifications") == 0)
 		return notify_command(argc - 1, argv + 1, reply, reply_size);
 
+	if (strcmp(method, "osd") == 0) {
+		bool closing = argc == 2 && strcmp(argv[1], "close") == 0;
+		if (closing)
+			osd_close();
+		g_strlcpy(reply, closing ? "ok" : argc == 2 && strcmp(argv[1], "state") == 0 ?
+			(osd_open() ? "open" : "closed") : "unknown", reply_size);
+		return true;
+	}
+
 	if (strcmp(method, "clipboardClear") == 0) {
 		struct clipboard_store *store = clipboard_history_store();
 		clipboard_store_clear(store);
@@ -3619,6 +3629,11 @@ static bool handle_shell_cmd(const char *focused, int argc,
 	return false;
 }
 
+static bool show_osd(dock_json *request, const char *focused)
+{
+	return osd_show(request, focused, bottom);
+}
+
 static int exit_signal_pipe[2] = { -1, -1 };
 
 static void on_exit_signal_trap(int signo)
@@ -3714,6 +3729,14 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && strcmp(argv[1], "shell") == 0)
 		return dock_shell_send(argc - 2, argv + 2);
+	if (argc > 1 && strcmp(argv[1], "osd") == 0) {
+		if (argc == 4 && strcmp(argv[2], "show") == 0)
+			return dock_osd_send(argv[3]);
+		if (argc == 3 && (strcmp(argv[2], "close") == 0 || strcmp(argv[2], "state") == 0))
+			return dock_shell_send(2, argv + 1);
+		fputs("usage: tam-dock osd show JSON | close | state\n", stderr);
+		return 2;
+	}
 	if (argc > 1 && strcmp(argv[1], "clipboard") == 0) {
 		if (argc == 3 && (strcmp(argv[2], "toggle") == 0 ||
 		    strcmp(argv[2], "summon") == 0 || strcmp(argv[2], "hide") == 0)) {
@@ -3743,6 +3766,7 @@ int main(int argc, char **argv)
 		if (strcmp(argv[i], "--help") == 0) {
 			puts("usage: tam-dock [--position top|bottom] [--menu FILE] [--menu-control]\n"
 			     "       tam-dock menu toggle|summon [route] | open JSON | close | refresh | ping | status\n"
+			     "       tam-dock osd show JSON | close | state\n"
 			     "       tam-dock shell <method> [arg1 [arg2]]");
 			return 0;
 		}
@@ -3779,7 +3803,7 @@ int main(int argc, char **argv)
 		g_setenv("WAYLAND_DISPLAY", "wayland-0", true);
 	if (atom_init() == 0) {
 		atom_outputs(NULL, 0);
-		if (!*atom_error() && (!control || dock_menu_listen(handle_menu_cmd, open_prompt_menu, close_menu, handle_shell_cmd))) {
+		if (!*atom_error() && (!control || dock_menu_listen(handle_menu_cmd, open_prompt_menu, show_osd, close_menu, handle_shell_cmd))) {
 			struct atom_theme theme = *atom_theme_get();
 			atom_theme_load_string(&theme, "[style]\n"
 				"window.dock-bar.padding = 0\n"
@@ -3792,6 +3816,7 @@ int main(int argc, char **argv)
 					"window.dock-menu-overlay.padding = 34\n"
 					"box.dock-prompt-layout.bg = #00000000\n");
 			atom_theme_load_string(&theme, notify_toast_style);
+			atom_theme_load_string(&theme, osd_style);
 			atom_theme_set(&theme);
 			menu_runtime_start(menu_results_changed);
 			bar_widgets_start();
@@ -3828,6 +3853,7 @@ int main(int argc, char **argv)
 				fputs("tam-dock: could not start menu control listener\n", stderr);
 		}
 		notify_stop();
+		osd_close();
 		dock_desktop_stop();
 		dock_menu_stop();
 		close_menu();

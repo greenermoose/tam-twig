@@ -15,10 +15,12 @@ bool dock_menu_route_valid(const char *name);
 int dock_menu_send(const char *route);
 int dock_menu_send_verb(const char *verb, const char *route);
 int dock_menu_send_prompt(const char *payload);
+int dock_osd_send(const char *payload);
 int dock_menu_send_close(void);
 int dock_shell_send(int argc, char **argv);
 bool dock_menu_listen(dock_menu_cb menu_cmd,
 	bool (*open_prompt)(dock_json *, const char *),
+	bool (*show_osd)(dock_json *, const char *),
 	void (*close_menu)(void), dock_shell_cb shell_cmd);
 void dock_menu_stop(void);
 /* A NULL output signals session lock or loss of the event stream. */

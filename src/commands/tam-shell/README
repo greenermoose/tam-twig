@@ -9,9 +9,11 @@ trials and TAMLINUX_SHELL_IPC_TIMEOUT overrides the two-second IPC deadline.
 With -q a missing or stopped dock is silent. A call tam-dock cannot serve is
 always reported on stderr, with or without -q, so a lost request shows in the
 journal: an unknown call, a dock reply of "unknown", or a service the retired
-shell had and tam-dock does not yet (osd, media, imagepicker, keybindings,
-reminders, emojis, theme, background). The OSD is planned in tam-twig
-plans/P07-notifications.md.
+shell had and tam-dock does not yet (media, imagepicker, keybindings,
+reminders, emojis, theme, background).
+
+tam-dock draws the on-screen display. Use tam-osd to show one; tam-shell osd
+close hides it and tam-shell osd state prints open or closed.
 
 tam-dock is the notification server. tam-shell notifications takes:
 
