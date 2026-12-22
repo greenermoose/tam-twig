@@ -1,0 +1,40 @@
+W87 DOCK TESTS STOP THEIR HELPERS
+
+Date: 2026-12-22
+AI harness: Claude Code 2.1.356
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "yes, fix the tam-twig tides test now".
+
+FOUND
+
+  The tides test sometimes failed because its folder could not be
+  deleted. The tides code was not at fault. fred.monitor starts a real
+  brightness probe, and the dock runs helpers in process groups of
+  their own. Stopping the dock's group missed the probe, which then
+  wrote into the folder during or after its removal. Any dock test
+  could fail this way. Folders left in /tmp go back to 2026-12-07.
+
+DONE
+
+  - tests/dock-test.lua makes the test process a child subreaper, so
+    helpers pass to it when their parent exits. It kills and collects
+    them before the folder is removed. No timers.
+  - Test only, so VERSION stays at 0.4.37.
+
+VERIFIED
+
+  Tides test, 12 runs each: the old harness failed 1 and left 3
+  folders; the new one failed 0 and left 0. Every test that uses the
+  harness passes. smoke.lua takes about 90 s with either.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  fred.monitor has no offline switch, so headless dock tests still ask
+  the workstation's real monitor bus about HEADLESS-1.

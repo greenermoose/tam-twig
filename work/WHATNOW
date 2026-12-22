@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-22, with W86
+Updated: 2026-12-22, with W87
 
 STATE
+
+  W87 on dev (tests only): dock tests stop the dock's helpers before they
+  remove their folder. This ends the occasional tides test failure.
 
   W86 on dev, not VM tested. Portal settings default to tamlinux; startup works without the GTK
   portal (0.4.37).

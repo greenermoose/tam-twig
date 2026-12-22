@@ -2,6 +2,8 @@ local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 package.path = here .. "/vendor/?/init.lua;" .. here .. "/vendor/?.lua;" .. package.path
 local T = require("tam_test")
 local P = require("tam_test.process")
+local ffi = require("ffi")
+ffi.cdef("int tam_dock_test_prctl(int option, unsigned long value, ...) __asm__(\"prctl\");")
 local M = { T = T, P = P }
 
 function M.checked(argv, opts)
@@ -51,6 +53,37 @@ function M.wait_until(attempt, seconds)
     until P.now() >= deadline
 end
 
+-- Direct children of this process, exited ones included.
+local function child_pids()
+    local list = P.read("/proc/thread-self/children")
+    local pids = {}
+    for pid in list:gmatch("%d+") do pids[#pids + 1] = tonumber(pid) end
+    return pids
+end
+
+-- The dock runs its helpers in process groups of their own, so signalling
+-- the dock's group misses them. As child subreaper (prctl 36) this process
+-- inherits each helper when its parent exits. Kill and collect them until
+-- none is left; after that nothing can write below the test directory.
+local function adopt_orphans()
+    assert(ffi.C.tam_dock_test_prctl(36, ffi.cast("unsigned long", 1)) == 0, "cannot become a child subreaper")
+    local known = {}
+    for _, pid in ipairs(child_pids()) do known[pid] = true end
+    return function()
+        local found
+        repeat
+            found = false
+            for _, pid in ipairs(child_pids()) do
+                if not known[pid] then
+                    found = true
+                    ffi.C.kill(pid, 9)
+                    ffi.C.waitpid(pid, nil, 0)
+                end
+            end
+        until not found
+    end
+end
+
 function M.headless(runtime, config, count, fn, opts)
     opts = opts or {}
     local pane, env = M.pane(), opts.env or M.env()
@@ -65,6 +98,7 @@ function M.headless(runtime, config, count, fn, opts)
     P.write(live .. "/init.lua", config)
     local argv = { pane, "-c", opts.config_path or live .. "/init.lua" }
     if not opts.wayland then table.insert(argv, 2, "-d") end
+    local stop_orphans = adopt_orphans()
     local server = P.spawn(argv, { env = env, clear_env = true })
     local children = {}
     local function spawn(args, e)
@@ -90,6 +124,7 @@ function M.headless(runtime, config, count, fn, opts)
     end
     server:signal(15)
     local result = server:finish()
+    stop_orphans()
     if not ok then
         io.stderr:write(result.stdout, result.stderr)
         error(err, 0)
