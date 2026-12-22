@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-21, with W85
+Updated: 2026-12-22, with W87
 
 STATE
+
+  W87 on dev, not VM tested. Portal settings default to tamlinux; startup works without the GTK
+  portal (0.4.37).
+  Fred chose a musl Gentoo rootstock the same day.
 
   0.4.35 on dev (W85): tam-dock is the notification server and draws the
   on-screen display. Do Not Disturb, history and the bell work. Fred's
