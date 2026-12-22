@@ -35,13 +35,33 @@ T("ready exports sockets before starting services", function()
   end
   H.ok(has("WAYLAND_DISPLAY=wayland-9"))
   H.ok(has("TAM_PANE_SOCKET=/tmp/pane"))
-  H.eq(calls[2][3], "stop")
+  H.eq(calls[2], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal.service" })
+  H.eq(calls[3], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal-gtk.service" })
   local has_portal = false
-  for _, v in ipairs(calls[3]) do
+  for _, v in ipairs(calls[4]) do
     if v == "org.freedesktop.impl.portal.desktop.tamlinux" then has_portal = true end
   end
   H.ok(has_portal)
-  H.eq(calls[4], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
+  H.eq(calls[5], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
+end)
+
+T("ready starts services when the GTK portal is not installed", function()
+  local started = false
+  local env = { WAYLAND_DISPLAY = "wayland-9", TAM_PANE_SOCKET = "/tmp/pane" }
+  owner.ready({
+    run = function(argv, opts)
+      if argv[4] == "xdg-desktop-portal-gtk.service" then
+        assert(not (opts and opts.check), "stopping an absent unit must not be checked")
+        return 5
+      end
+      if argv[3] == "start" then started = true end
+      return 0
+    end,
+    getenv = function(k) return env[k] end,
+    now = function() return 0 end,
+    sleep = function() end,
+  })
+  H.ok(started)
 end)
 
 for _, init in ipairs({ "openrc", "runit" }) do

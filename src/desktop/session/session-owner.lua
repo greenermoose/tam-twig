@@ -179,8 +179,9 @@ function M.ready(deps)
     return
   end
   -- Stop the previous frontend and GTK activation before taking new requests.
-  d.run(systemctl("stop", "xdg-desktop-portal.service",
-    "xdg-desktop-portal-gtk.service"), { timeout = 10, check = true })
+  d.run(systemctl("stop", "xdg-desktop-portal.service"), { timeout = 10, check = true })
+  -- The GTK backend is optional: stopping a unit that is not installed fails.
+  d.run(systemctl("stop", "xdg-desktop-portal-gtk.service"), { timeout = 10 })
   local backend = "org.freedesktop.impl.portal.desktop.tamlinux"
   local deadline = d.now() + 6
   while d.run({ "/usr/bin/busctl", "--user", "--quiet", "status", backend },
