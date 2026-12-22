@@ -140,6 +140,12 @@ Quickshell retired.
 | **3** | OSD: bounded JSON transport, `osd show` and `osd close`, level bar, replacement and timeout. | Planned |
 | **4** | Fred's desktop trial: app and Tamlinux notifications, DND, volume and brightness keys, crash-watch, both bar edges, dock restart; idle cost with nothing showing. | Planned |
 
+## Proposed keyboard work · [P13](plans/P13-keyboard-input.md)
+
+Match the session and input method on Compose, keep offline startup
+and remove the Hyprland macro backend. After parity, migrate saves and
+add focus-checked string commits, abbreviations and templates. No version assigned to this proposal.
+
 ## How a milestone is done
 
 Run the checks in its linked phase plan and record Fred's desktop trial

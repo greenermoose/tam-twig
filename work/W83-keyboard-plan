@@ -1,0 +1,25 @@
+W83 KEYBOARD ACTION PLAN
+
+Date: 2026-12-21
+AI harness: Codex 0.179.0
+AI model: gpt-6.3-astra
+
+GUIDANCE
+
+  Fred (excerpt): "Consider how to unify how we do key chords and
+  macros. Update plans and roadmaps for affected repos."
+  Fred: "Looks good. Commit your work."
+
+DONE
+
+  P13 keeps offline macro generation during session startup.
+  Checked the roadmap links and plan references.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  Follow Tamlinux P40 for integration. No release was assigned.
+  Runtime and physical checks belong to implementation.
