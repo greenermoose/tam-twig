@@ -95,3 +95,6 @@ server, on-screen display, Do Not Disturb and history (0.4.33 to 0.4.35).
 2026-12-22: Claude Code `2.1.356` (Claude Opus 5.6) made the dock tests stop
 the dock's helpers before removing their folder.
 [W87](work/W87-dock-test-helpers).
+
+2026-12-22: Claude Code `2.1.356` (Claude Opus 5.6) gave the monitor widget a
+test mode (0.4.38). [W88](work/W88-monitor-test-mode).

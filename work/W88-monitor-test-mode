@@ -1,0 +1,30 @@
+W88 MONITOR WIDGET TEST MODE
+
+Date: 2026-12-22
+AI harness: Claude Code 2.1.356
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "Give the monitor widget a test mode".
+
+DONE, 0.4.38
+
+  - TAMLINUX_MONITOR_OFFLINE=1 stops fred.monitor from starting any
+    program: no monitor probe and no brightness, power, layout, link or
+    text size change. Every helper now starts through start_job(), which
+    holds the check.
+  - TAMLINUX_MONITOR_FIXTURE gives it sample monitors.
+  - tests/dock-test.lua sets the test mode for every dock test, so they
+    no longer query the workstation's real monitors (W87's handoff).
+  - fred.monitor stays at 2.0.7: a normal session behaves as before.
+
+VERIFIED
+
+  The unit test runs every action: 9 programs without test mode, none
+  with it. With logging stand-ins, three dock test files started
+  helpers 4 times under the old harness and never under the new one. The whole make test set passes.
+
+FAILED
+
+  Nothing.

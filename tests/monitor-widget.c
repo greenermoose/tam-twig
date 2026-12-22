@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Count the programs the widget starts instead of running them. */
+#define tam_exec_start test_exec_start
+#define tam_spawn_detached test_spawn_detached
 #include "../src/monitor-widget.c"
 
 #include <assert.h>
@@ -128,12 +131,89 @@ static void test_installed_helper_resolution_no_checkout_fallback(void)
 	g_rmdir(tmp);
 }
 
+static int starts;
+
+tam_exec_proc_t *test_exec_start(struct tam_loop *loop, const char *const argv[],
+	const tam_exec_opts_t *opts, tam_exec_done_fn done, void *data)
+{
+	(void)loop; (void)argv; (void)opts; (void)done;
+	starts++;
+	g_free(data);
+	return NULL;
+}
+
+int test_spawn_detached(const char *const argv[])
+{
+	(void)argv;
+	starts++;
+	return 1;
+}
+
+static int start_everything(void)
+{
+	char name[] = "DP-9";
+	starts = 0;
+	monitor_refresh();
+	set_text_size(14);
+	set_brightness(name, 40);
+	run_dpms(name, false);
+	reset_mon_cb(NULL, name);
+	run_layout_cmd("preview", NULL, "{}");
+	identify_cb(NULL, NULL);
+	return starts;
+}
+
+static void test_offline_starts_no_program(void)
+{
+	static const char *const helpers[] = {
+		"fred-monitor-state", "fred-monitor-layout", "fred-monitor-reset",
+		"tam-display-text-size", "tam-notification-send", "tam-pane"
+	};
+	g_autofree char *tmp = g_dir_make_tmp("tam-dock-mon-offline-XXXXXX", NULL);
+	assert(tmp);
+	g_autofree char *dir = g_build_filename(tmp, "fred.monitor", NULL);
+	assert(g_mkdir_with_parents(dir, 0755) == 0);
+	for (size_t i = 0; i < G_N_ELEMENTS(helpers); i++) {
+		g_autofree char *path = g_build_filename(i < 3 ? dir : tmp, helpers[i], NULL);
+		assert(g_file_set_contents(path, "#!/bin/sh\nexit 0\n", -1, NULL));
+		assert(g_chmod(path, 0755) == 0);
+	}
+	g_autofree char *fixture = g_build_filename(tmp, "state.json", NULL);
+	assert(g_file_set_contents(fixture,
+		"{\"displays\":[{\"name\":\"DP-9\",\"width\":800,\"height\":600,"
+		"\"scale\":1.0,\"enabled\":true,\"brightness\":55}]}", -1, NULL));
+	g_setenv("TAMLINUX_PLUGINS_DIR", tmp, true);
+	g_setenv("TAMLINUX_BIN", tmp, true);
+
+	/* Three polls and one program for each of the six actions. */
+	assert(start_everything() == 9);
+
+	g_setenv("TAMLINUX_MONITOR_OFFLINE", "1", true);
+	g_setenv("TAMLINUX_MONITOR_FIXTURE", fixture, true);
+	assert(start_everything() == 0);
+	assert(live_count == 1 && !strcmp(live_mons[0].name, "DP-9"));
+	assert(live_mons[0].brightness == 40);
+
+	g_unsetenv("TAMLINUX_MONITOR_OFFLINE");
+	g_unsetenv("TAMLINUX_MONITOR_FIXTURE");
+	g_unsetenv("TAMLINUX_PLUGINS_DIR");
+	g_unsetenv("TAMLINUX_BIN");
+	for (size_t i = 0; i < G_N_ELEMENTS(helpers); i++) {
+		g_autofree char *path = g_build_filename(i < 3 ? dir : tmp, helpers[i], NULL);
+		g_unlink(path);
+	}
+	g_unlink(fixture);
+	g_rmdir(dir);
+	g_rmdir(tmp);
+}
+
 int main(void)
 {
 	test_parse_state_and_align();
 	test_parse_profiles_and_text_size();
 	test_dpms_argv_and_identify_formatting();
 	test_installed_helper_resolution_no_checkout_fallback();
+	test_offline_starts_no_program();
 	puts("monitor-widget: ok");
 	return 0;
 }

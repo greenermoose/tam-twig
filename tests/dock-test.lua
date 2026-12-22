@@ -28,7 +28,7 @@ function M.env()
         env[key] = nil
     end
     for _, widget in ipairs({ "CLOCK", "WEATHER", "TIDES", "AGENTS", "NETWORK", "BLUETOOTH",
-        "AUDIO", "DISPLAY", "TRAY", "POWER", "DISK_SPEEDTEST" }) do
+        "AUDIO", "DISPLAY", "MONITOR", "TRAY", "POWER", "DISK_SPEEDTEST" }) do
         env["TAMLINUX_" .. widget .. "_OFFLINE"] = "1"
         env["TAMLINUX_" .. widget .. "_FIXTURE"] = nil
         env["TAMLINUX_" .. widget .. "_SPAWN_COUNT"] = nil

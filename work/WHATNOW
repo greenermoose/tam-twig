@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-22, with W87
+Updated: 2026-12-22, with W88
 
 STATE
+
+  0.4.38 on dev (W88): TAMLINUX_MONITOR_OFFLINE=1 stops the monitor
+  widget from starting programs. Dock tests set it.
 
   W87 on dev (tests only): dock tests stop the dock's helpers before they
   remove their folder. This ends the occasional tides test failure.
@@ -198,7 +201,7 @@ WATCH OUT
   Keep order is suffix: anchor plus trailing controls
   (prog_keeps in main.c); the seat proofs need a leading widget
   reachable from Overflow, so do not flip it to prefix.
-  Offline modes: TAMLINUX_{NETWORK,BLUETOOTH,AUDIO,TRAY,POWER,
+  Offline modes: TAMLINUX_{NETWORK,BLUETOOTH,AUDIO,MONITOR,TRAY,POWER,
   DISK_SPEEDTEST}_OFFLINE and corresponding *_FIXTURE env vars.
   Passphrases never appear in argv. Pairing goes through tam-bt-agent
   (NoInputNoOutput, auto-accept); no PIN UI is expected.

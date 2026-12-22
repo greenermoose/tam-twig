@@ -316,7 +316,42 @@ static int parse_text_size_output(const char *raw)
 	return -1;
 }
 
+/* ---------- test mode ---------- */
+
+/* TAMLINUX_MONITOR_OFFLINE=1 starts no program: no monitor probe, no
+ * brightness, power, layout or text size change. */
+static bool monitor_offline(void)
+{
+	return g_strcmp0(g_getenv("TAMLINUX_MONITOR_OFFLINE"), "1") == 0;
+}
+
+/* TAMLINUX_MONITOR_FIXTURE names a file in fred-monitor-state's format. */
+static void load_fixture(void)
+{
+	const char *path = g_getenv("TAMLINUX_MONITOR_FIXTURE");
+	g_autofree char *raw = NULL;
+	gsize len = 0;
+	if (path && *path && g_file_get_contents(path, &raw, &len, NULL) &&
+	    len <= MON_OUTPUT_LIMIT)
+		parse_state_json(raw, len);
+}
+
 /* ---------- async polls & actions ---------- */
+
+/* Every helper starts here. Takes argv and data, which is NULL or a
+ * g_malloc'd label that the callback frees. */
+static tam_exec_proc_t *start_job(GPtrArray *argv, const tam_exec_opts_t *opts,
+	void (*done)(tam_exec_result_t *res, void *data), char *data)
+{
+	tam_exec_proc_t *job = NULL;
+	if (monitor_offline())
+		g_free(data);
+	else
+		job = tam_exec_start(atom_main_loop(),
+			(const char *const *)argv->pdata, opts, done, data);
+	g_ptr_array_unref(argv);
+	return job;
+}
 
 static void state_done(tam_exec_result_t *res, void *data)
 {
@@ -332,6 +367,10 @@ static void poll_state(void)
 {
 	if (state_job)
 		return;
+	if (monitor_offline()) {
+		load_fixture();
+		return;
+	}
 	g_autofree char *helper = find_monitor_helper("fred-monitor-state");
 	if (!helper)
 		return;
@@ -339,9 +378,7 @@ static void poll_state(void)
 	g_ptr_array_add(argv, g_strdup(helper));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 8000, .max_output = MON_OUTPUT_LIMIT };
-	state_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, state_done, NULL);
-	g_ptr_array_unref(argv);
+	state_job = start_job(argv, &opts, state_done, NULL);
 }
 
 static void profiles_done(tam_exec_result_t *res, void *data)
@@ -366,9 +403,7 @@ static void poll_profiles(void)
 	g_ptr_array_add(argv, g_strdup("profile-list"));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 4000, .max_output = 65536 };
-	profiles_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, profiles_done, NULL);
-	g_ptr_array_unref(argv);
+	profiles_job = start_job(argv, &opts, profiles_done, NULL);
 }
 
 static void textsize_done(tam_exec_result_t *res, void *data)
@@ -395,9 +430,7 @@ static void poll_text_size(void)
 	g_ptr_array_add(argv, g_strdup(helper));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 3000, .max_output = 4096 };
-	textsize_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, textsize_done, NULL);
-	g_ptr_array_unref(argv);
+	textsize_job = start_job(argv, &opts, textsize_done, NULL);
 }
 
 static void set_text_size(int px)
@@ -414,9 +447,7 @@ static void set_text_size(int px)
 	g_ptr_array_add(argv, g_strdup_printf("%d", px));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 4000, .max_output = 4096 };
-	textsize_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, textsize_done, NULL);
-	g_ptr_array_unref(argv);
+	textsize_job = start_job(argv, &opts, textsize_done, NULL);
 	if (open_panel)
 		render_panel();
 }
@@ -473,9 +504,7 @@ static void set_brightness(const char *mon_name, int pct)
 	g_ptr_array_add(argv, g_strdup_printf("%d", pct));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 6000, .max_output = 4096 };
-	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, g_strdup_printf("Brightness on %s", mon_name));
-	g_ptr_array_unref(argv);
+	action_job = start_job(argv, &opts, action_done, g_strdup_printf("Brightness on %s", mon_name));
 	if (open_panel)
 		render_panel();
 }
@@ -499,9 +528,7 @@ static void run_dpms(const char *mon_name, bool on)
 	GPtrArray *argv = build_dpms_argv(mon_name, on);
 	g_clear_pointer(&action_job, tam_exec_finish);
 	tam_exec_opts_t opts = { .timeout_ms = 4000, .max_output = 4096 };
-	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, g_strdup_printf("DPMS %s on %s", on ? "on" : "off", mon_name));
-	g_ptr_array_unref(argv);
+	action_job = start_job(argv, &opts, action_done, g_strdup_printf("DPMS %s on %s", on ? "on" : "off", mon_name));
 }
 
 static bool dpms_tick(void *unused)
@@ -575,9 +602,7 @@ static void reset_mon_cb(atom_widget *btn, void *data)
 	g_ptr_array_add(argv, g_strdup(name));
 	g_ptr_array_add(argv, NULL);
 	tam_exec_opts_t opts = { .timeout_ms = 25000, .max_output = 8192 };
-	action_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, action_done, g_strdup_printf("Link retrain on %s", name));
-	g_ptr_array_unref(argv);
+	action_job = start_job(argv, &opts, action_done, g_strdup_printf("Link retrain on %s", name));
 	if (open_panel)
 		render_panel();
 }
@@ -705,9 +730,7 @@ static void run_layout_cmd(const char *action, const char *arg, const char *stdi
 		.input = stdin_json,
 		.input_len = stdin_json ? strlen(stdin_json) : 0
 	};
-	layout_job = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
-		&opts, layout_done, g_strdup(action));
-	g_ptr_array_unref(argv);
+	layout_job = start_job(argv, &opts, layout_done, g_strdup(action));
 }
 
 static void apply_cb(atom_widget *b, void *d)
@@ -815,7 +838,7 @@ static void identify_cb(atom_widget *b, void *d)
 	struct mon_display *mons = active_mons(&n);
 	g_autofree char *msg = format_identify_message(mons, n);
 	g_strlcpy(status_msg, msg, sizeof(status_msg));
-	if (n > 0) {
+	if (n > 0 && !monitor_offline()) {
 		g_autofree char *notif = dock_tam_helper("tam-notification-send");
 		if (notif) {
 			const char *argv[] = { notif, "Display Identify", msg, NULL };
