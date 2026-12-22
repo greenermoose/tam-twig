@@ -1,6 +1,6 @@
 #!/usr/bin/lua
 --- Run watchable acceptance checks in a native Tamlinux Wayland session.
---- LuaJIT port of tests/test-battery (see the Python original during the
+--- Lua port of tests/test-battery (see the Python original during the
 --- transition). The file is both an executable and a loadable module:
 --- when dofile'd by the Lua tests it returns the module table without
 --- running main().

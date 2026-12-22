@@ -1,4 +1,4 @@
--- LuaJIT port of test_session_bench.py.
+-- Lua port of test_session_bench.py.
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local root = here .. "/../../../.."
 package.path = root .. "/tests/vendor/?/init.lua;" .. root .. "/tests/vendor/?.lua;" .. package.path

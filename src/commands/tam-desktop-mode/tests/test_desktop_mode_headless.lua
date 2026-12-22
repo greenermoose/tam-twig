@@ -1,4 +1,4 @@
--- LuaJIT port of test_desktop_mode_headless.py (headless tam-pane proof).
+-- Lua port of test_desktop_mode_headless.py (headless tam-pane proof).
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local stem_root = here .. "/../../../.."
 local cmd_dir = stem_root .. "/src/commands/tam-desktop-mode"

@@ -1,5 +1,5 @@
 #!/usr/bin/env lua
---- LuaJIT test runner: luajit tests/run.lua tests/test_foo.lua [...]
+--- Lua test runner: tam-moon tests/run.lua tests/test_foo.lua [...]
 --- Prints "<name> ... ok|FAIL|skipped 'reason'" per test and a final
 --- "OK (skipped=N)" / "FAILED (...)" summary (parsed by tests/check-all).
 local script_path = debug.getinfo(1, "S").source:match("^@(.*)$")

@@ -1,6 +1,6 @@
 #!/usr/bin/lua
 --- Put the running Tamlinux shell through its paces on the live desktop.
---- LuaJIT port of tests/check-live. Loaded as a module by the Lua tests it
+--- Lua port of tests/check-live. Loaded as a module by the Lua tests it
 --- returns the module table without running main().
 ---
 ---     check-live [--stages passive,panels,...] [--report FILE]

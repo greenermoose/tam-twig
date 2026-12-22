@@ -1,4 +1,4 @@
---- Shared test harness for the tam-stem Lua suite (runs under LuaJIT).
+--- Shared test harness for the tam-stem Lua suite (runs under tam-moon).
 --- Test files do: local H = require("harness"); local T = H.suite("name")
 ---   T("test name", function() H.eq(a, b) ... end)
 local T = require("tam_test")

@@ -1,4 +1,4 @@
--- LuaJIT port of test_capture.py. Recorder stubs are Lua scripts; helpers under
+-- Lua port of test_capture.py. Recorder stubs are Lua scripts; helpers under
 -- test are the real bash capture commands from tam-twig and tam-stem.
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local root = here .. "/../../../.."

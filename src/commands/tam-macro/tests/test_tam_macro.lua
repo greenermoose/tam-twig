@@ -1,5 +1,5 @@
--- LuaJIT port of test_tam_macro.py. Run: luajit tests/vendor/tam_test/run.lua <this file>
--- Or directly: luajit test_tam_macro.lua (prints PASS/FAIL via tam_test main).
+-- Lua port of test_tam_macro.py. Run: tam-moon tests/vendor/tam_test/run.lua <this file>
+-- Or directly: tam-moon test_tam_macro.lua (prints PASS/FAIL via tam_test main).
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local root = here .. "/../../../.."
 package.path = root .. "/tests/vendor/?/init.lua;" .. root .. "/tests/vendor/?.lua;" .. package.path

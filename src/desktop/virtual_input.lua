@@ -1,5 +1,5 @@
 --- Wayland virtual keyboard and pointer synthesis for Tamlinux desktop
---- tests. LuaJIT FFI port of virtual_input.py: connects via
+--- tests. tam-moon FFI port of virtual_input.py: connects via
 --- libwayland-client.so.0, binds zwp_virtual_keyboard_manager_v1 (uploading
 --- the real active XKB keymap compiled via libxkbcommon.so.0) and
 --- zwlr_virtual_pointer_manager_v1. Dual emergency stop: Meta+Shift+Escape

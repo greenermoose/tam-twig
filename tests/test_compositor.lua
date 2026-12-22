@@ -1,4 +1,4 @@
---- Argv, parser, and backend checks for the LuaJIT compositor facade.
+--- Argv, parser, and backend checks for the Lua compositor facade.
 --- These tests do not run hyprctl or touch a live compositor.
 local H = require("harness")
 
