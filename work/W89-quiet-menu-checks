@@ -36,5 +36,5 @@ FAILED
 HANDOFF
 
   The first opening after the dock starts can still redraw once when the
-  first answers arrive. Needs tam-atom 0.6.8 for the full effect. Fred has
-  not yet tried it.
+  first answers arrive. Needs tam-atom 0.6.8 for the full effect. Fred then
+  tried it on the MacBook5,1: "That's better."

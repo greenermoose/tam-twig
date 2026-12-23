@@ -5,7 +5,8 @@ Updated: 2026-12-23, with W89
 STATE
 
   0.4.39 on dev (W89): an open menu redraws only when its background checks
-  change it. Best with tam-atom 0.6.8. Awaiting Fred's trial.
+  change it. Best with tam-atom 0.6.8. Fred, on a MacBook5,1:
+  "That's better."
 
   0.4.38 on dev (W88): TAMLINUX_MONITOR_OFFLINE=1 stops the monitor
   widget from starting programs. Dock tests set it.
