@@ -147,7 +147,11 @@ static void guards_done(tam_exec_result_t *result, void *data)
 		dock_json_object_add(dest, columns[0], dock_json_new_boolean(columns[2][0] == '1'));
 		count++;
 	}
-	if (count == guard_count) {
+	/* Every opening runs the checks again. The menu is already on screen,
+	 * so redraw it only for a new answer. */
+	bool same = guards && checked && dock_json_equal(guards, next_when) &&
+		dock_json_equal(checked, next_checked);
+	if (count == guard_count && !same) {
 		dock_json_put(guards);
 		dock_json_put(checked);
 		guards = next_when;
@@ -191,6 +195,10 @@ static void provider_done(tam_exec_result_t *result, void *data)
 		dock_json_object_add(row, "checked", dock_json_new_boolean(!strcmp(columns[1], columns[2])));
 		dock_json_array_add(rows, row);
 		g_hash_table_add(seen, (void *)menu_string(row, "value"));
+	}
+	if (provider->rows && dock_json_equal(provider->rows, rows)) {
+		dock_json_put(rows);
+		return;
 	}
 	dock_json_put(provider->rows);
 	provider->rows = rows;

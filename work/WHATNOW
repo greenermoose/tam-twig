@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-22, with W88
+Updated: 2026-12-23, with W89
 
 STATE
+
+  0.4.39 on dev (W89): an open menu redraws only when its background checks
+  change it. Best with tam-atom 0.6.8. Awaiting Fred's trial.
 
   0.4.38 on dev (W88): TAMLINUX_MONITOR_OFFLINE=1 stops the monitor
   widget from starting programs. Dock tests set it.
@@ -164,50 +167,3 @@ STATE
   dock build uses the new tam-atom popup and measurement interfaces.
 
   W47 records the test migration. The native checks, clipboard, headless smoke and session rehearsals use
-
-  0.4.9 tracks live panel controls together and owns the default layout.
-  The native rehearsal runs with tam-pane.
-
-  Since 0.4.8, hovering a visible widget opens its panel
-  ephemeral with focus (W44, needs tam-atom 0.4.17); click/keypress
-  pins it, mouse-out/Escape/outside-click closes. Hidden widgets
-  stay click-to-open. Version notes panel fills its width with the
-  header on top. Headless checks passed on both edges.
-
-NEXT
-
-  1. PH03 grouped app switching is next in the roadmap.
-  2. Keep mirror mode, live theme switching and notifications with
-     on-screen display on the Tamlinux 0.9 list.
-  3. Follow up on the tam-macro check in W63.
-
-WAITING FOR FRED
-
-  Feedback on Tamlinux 0.8.7. The earlier widget trials closed in PH02.
-
-WATCH OUT
-
-  Build with tam-atom 0.4.12 or later and libtam 0.20.7 or later.
-  Use tam-pane with the W64 and W65 seat fixtures for the weather
-  and tides proofs. They check input, not glyphs; look at new bar
-  icons. To close a preview, stop its own process. Never kill by
-  the name tam-pane: Fred's session compositor has that name too.
-  The previews delete their state folder on exit. Read
-  home/clock-actions.log in tests/clock-preview's folder first.
-  A nested preview has its own clipboard; check copies with
-  WAYLAND_DISPLAY=<preview display> wl-paste.
-  Helpers run with a closed environment (closed_environment); a
-  test fixture can rely only on the variables each call passes.
-  Keep order is suffix: anchor plus trailing controls
-  (prog_keeps in main.c); the seat proofs need a leading widget
-  reachable from Overflow, so do not flip it to prefix.
-  Offline modes: TAMLINUX_{NETWORK,BLUETOOTH,AUDIO,MONITOR,TRAY,POWER,
-  DISK_SPEEDTEST}_OFFLINE and corresponding *_FIXTURE env vars.
-  Passphrases never appear in argv. Pairing goes through tam-bt-agent
-  (NoInputNoOutput, auto-accept); no PIN UI is expected.
-
-  A ~/.local make install also installs the session's user units into
-  ~/.local/share/systemd/user, which override the stage's after a
-  daemon-reload; make uninstall removes them. The graphical launcher
-  uses a systemd user scope and target; the capture portal uses the
-  compositor grant and PipeWire.

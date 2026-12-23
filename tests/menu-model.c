@@ -72,7 +72,23 @@ static void assert_catalog(const char *path, const char *route)
 	menu_model_free(model);
 }
 
-static void changed(void) {}
+static int changes;
+
+static void changed(void)
+{
+	changes++;
+}
+
+/* Let the checks run again. They answer well within this time. */
+static int changes_after_evaluate(void)
+{
+	int before = changes;
+	uint64_t until = atom_now_ms() + 1500;
+	menu_runtime_evaluate();
+	while (atom_now_ms() < until)
+		atom_loop_iterate(atom_main_loop(), 20);
+	return changes - before;
+}
 
 static void wait_for(bool (*condition)(void), unsigned milliseconds)
 {
@@ -107,7 +123,7 @@ static void test_runtime(void)
 	g_assert_true(g_setenv("BASH_FUNC_tam-display-text-size%%", "() { printf 'text size: 12 px\\n'; }", TRUE));
 	menu_runtime_start(changed);
 	dock_json *rows = dock_json_parse("{\"yes\":{\"action\":\"true\",\"checked\":\"true\"},"
-		"\"no\":{\"action\":\"true\",\"when\":\"false\"}}");
+		"\"no\":{\"action\":\"true\",\"when\":\"[ -n \\\"$TAM_MENU_TEST\\\" ]\"}}");
 	menu_runtime_catalog(rows);
 	menu_runtime_provider("fonts", true);
 	menu_runtime_provider("text-sizes", true);
@@ -126,6 +142,15 @@ static void test_runtime(void)
 	g_assert_true(g_setenv("BASH_FUNC_tam-font-list%%", "() { printf 'New font\\n'; }", TRUE));
 	menu_runtime_provider("fonts", true);
 	wait_for(fonts_refreshed, 3000);
+	/* The same answers again are no change; a new answer is one. */
+	int before = changes;
+	menu_runtime_provider("fonts", true);
+	g_assert_cmpint(changes_after_evaluate(), ==, 0);
+	g_assert_cmpint(changes, ==, before);
+	g_assert_true(g_setenv("TAM_MENU_TEST", "1", TRUE));
+	g_assert_cmpint(changes_after_evaluate(), ==, 1);
+	g_assert_true(menu_visible(rows, menu_runtime_guards(), "no"));
+	g_unsetenv("TAM_MENU_TEST");
 
 	dock_json *slow = dock_json_parse("{\"stale\":{\"when\":\"sleep 10; true\"}}");
 	menu_runtime_catalog(slow);

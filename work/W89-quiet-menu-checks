@@ -1,0 +1,40 @@
+W89 REDRAW AN OPEN MENU ONLY WHEN ITS CHECKS CHANGE IT
+
+Date: 2026-12-23
+AI harness: Claude Code 2.1.357
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred, on a MacBook5,1: "the menu redraws twice instead of just draws
+  once". Then: "yes, fix the double draw".
+
+CAUSE
+
+  Every opening runs the background checks that decide which rows show. The
+  answers rebuilt and redrew the menu about a second later even when they
+  were the same as before. tam-atom W43 has the other cause.
+
+DONE, 0.4.39
+
+  - src/menu-runtime.c: the same answers, or the same provider rows, no
+    longer rebuild the menu.
+  - tests/menu-model.c: the same answers are no change; a new one is.
+
+VERIFIED
+
+  The new check fails with the old code. make test passes with
+  tam-atom 0.6.8. Off screen on the MacBook5,1, second and later openings:
+
+    before  4 full draws, the last after 1.2 s
+    after   1 full draw, then the search box alone
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  The first opening after the dock starts can still redraw once when the
+  first answers arrive. Needs tam-atom 0.6.8 for the full effect. Fred has
+  not yet tried it.

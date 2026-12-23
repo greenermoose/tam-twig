@@ -98,3 +98,5 @@ the dock's helpers before removing their folder.
 
 2026-12-22: Claude Code `2.1.356` (Claude Opus 5.6) gave the monitor widget a
 test mode (0.4.38). [W88](work/W88-monitor-test-mode).
+2026-12-23: Claude Code `2.1.357` (Claude Opus 5.6) stopped an open menu from
+redrawing when nothing changed (0.4.39). [W89](work/W89-quiet-menu-checks).
