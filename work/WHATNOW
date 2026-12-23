@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-23, with W89
+Updated: 2026-12-23, with W90
 
 STATE
+
+  0.4.40 on dev (W90): the session starts IBus with
+  --emoji-extension=disable, which Void needs. No image or typing test.
 
   0.4.39 on dev (W89): an open menu redraws only when its background checks
   change it. Best with tam-atom 0.6.8. Fred, on a MacBook5,1:

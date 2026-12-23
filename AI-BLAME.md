@@ -100,3 +100,5 @@ the dock's helpers before removing their folder.
 test mode (0.4.38). [W88](work/W88-monitor-test-mode).
 2026-12-23: Claude Code `2.1.357` (Claude Opus 5.6) stopped an open menu from
 redrawing when nothing changed (0.4.39). [W89](work/W89-quiet-menu-checks).
+2026-12-23: Claude Code `2.1.357` (Claude Sonnet 5.6) started IBus without the
+GTK emoji extension (0.4.40). [W90](work/W90-ibus-no-emoji).

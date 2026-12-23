@@ -119,6 +119,9 @@ tp = {
   home = "",
   config_dir = "",
   read_file = function(path)
+    -- arg[2] selects the GTK-free profile with that input method.
+    if arg[2] and path == "/usr/share/chromium-tamlinux/profile" then return "native\n" end
+    if arg[2] and path == "/etc/tamlinux/input-method" then return arg[2] .. "\n" end
     local f, err = real_open(path, "rb")
     if not f then return nil, err end
     local data = f:read("*a"); f:close(); return data
@@ -137,7 +140,7 @@ tp = {
   mouse_bind = function(k, a) print("MOUSE\t" .. k .. "=" .. tostring(a)) end,
   bind = function(k, a) print("BIND\t" .. k .. "=" .. tostring(a)) end,
   on = function(ev, fn) hooks[ev] = fn end,
-  spawn = function(cmd) print("SPAWN\t" .. cmd) end,
+  spawn = function(cmd) print("SPAWN\t" .. (type(cmd) == "table" and table.concat(cmd, " ") or cmd)) end,
   capture = function(cmd)
     if type(cmd) == "table" then print("CAPTURE\t" .. table.concat(cmd, " "))
     else print("CAPTURE\t" .. tostring(cmd)) end
@@ -159,4 +162,10 @@ if hooks.startup then hooks.startup() end
   H.not_nil(ci)
   H.not_nil(si)
   H.less(ci, si)
+
+  -- Void's libibus lists a GTK emoji extension that the images leave out,
+  -- and the daemon exits if it cannot start it.
+  local ibus = H.run({ LUA, harness, user_lua, "ibus" }, { timeout = 10 })
+  H.eq(ibus.code, 0, ibus.err)
+  H.contains(ibus.out, "SPAWN\t/usr/bin/ibus-daemon --panel=/usr/lib/ibus/ibus-wayland --emoji-extension=disable\n")
 end)

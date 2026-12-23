@@ -336,7 +336,10 @@ tp.on("startup", function()
     elseif input_method == "fcitx5" then
       tp.spawn{"/usr/bin/fcitx5"}
     elseif input_method == "ibus" then
-      tp.spawn{"/usr/bin/ibus-daemon", "--panel=/usr/lib/ibus/ibus-wayland"}
+      -- The GTK emoji extension is left out; where IBus still lists it, as on
+      -- Void, the daemon exits unless told not to start it.
+      tp.spawn{"/usr/bin/ibus-daemon", "--panel=/usr/lib/ibus/ibus-wayland",
+        "--emoji-extension=disable"}
     end
   end
   tp.spawn("/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")

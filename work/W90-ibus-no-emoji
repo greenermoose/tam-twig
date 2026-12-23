@@ -1,0 +1,35 @@
+W90 START IBUS WITHOUT THE GTK EMOJI EXTENSION
+
+Date: 2026-12-23
+AI harness: Claude Code 2.1.357
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "do it as a small slice", after asking what adding
+  --emoji-extension=disable to the ibus-daemon start would do.
+
+CAUSE
+
+  The GTK-free IBus packages leave the emoji extension out. Void's libibus
+  still lists it, and the daemon exits when it cannot start it.
+
+DONE, 0.4.40
+
+  - src/desktop/session/tam-pane.lua: pass --emoji-extension=disable.
+  - tests/test_session_defaults.lua: check the IBus start command.
+
+VERIFIED
+
+  The new check fails with the old line and passes with the new one. In
+  clean Void and Alpine roots without a display, the daemon run with these
+  options stayed up and selected Hangul; on Void it exited without them.
+
+FAILED
+
+  Not tried on Arch, in a Wayland session or by typing.
+
+HANDOFF
+
+  Needs packaging/void/ibus.lua in tamlinux, which puts ibus-wayland at
+  the path used here. No Tamlinux version includes 0.4.40 yet.
