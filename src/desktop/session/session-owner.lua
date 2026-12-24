@@ -58,6 +58,22 @@ M.SESSION_ENV = {
   "TAMLINUX_VERSION_NOTES", "TAMLINUX_STAY_AWAKE_FILE", "TAM_PANE_BIN",
 }
 
+-- A login can ask for software drawing, as /etc/profile.d does for a GeForce
+-- 9400M. The systemd user manager does not read the login shell, so pass these
+-- on. Only a set value is passed: Mesa takes an empty driver name literally.
+-- GRAPHICS_MARK lists what was passed, so a later login without them removes
+-- those and leaves the user's own manager settings alone.
+M.GRAPHICS_ENV = { "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER" }
+M.GRAPHICS_MARK = "TAMLINUX_GRAPHICS_ENV"
+
+local function graphics_set(getenv)
+  local names = {}
+  for _, key in ipairs(M.GRAPHICS_ENV) do
+    if (getenv(key) or "") ~= "" then names[#names + 1] = key end
+  end
+  return names
+end
+
 local function with_defaults(deps)
   local merged = {
     run = gate._run_cmd,
@@ -137,6 +153,21 @@ function M._close_signals(state)
   end
 end
 
+-- Remove what an earlier session passed and this login does not set. That
+-- happens when the earlier owner was killed before it could clean up.
+local function remove_stale_graphics(d)
+  local _, listing = d.run(systemctl("show-environment"), { timeout = 10, stdout = "capture" })
+  local mark = ("\n" .. (listing or "")):match("\n" .. M.GRAPHICS_MARK .. "=([%u%d_,]+)")
+  if not mark then return end
+  local passed = {}
+  for key in mark:gmatch("[^,]+") do passed[key] = true end
+  local argv = systemctl("unset-environment", M.GRAPHICS_MARK)
+  for _, key in ipairs(M.GRAPHICS_ENV) do
+    if passed[key] and (d.getenv(key) or "") == "" then argv[#argv + 1] = key end
+  end
+  d.run(argv, { timeout = 10 })
+end
+
 -- OpenRC and runit have no systemd user manager. The owner supervises the
 -- session's processes itself.
 local function direct(getenv)
@@ -152,6 +183,9 @@ function M.clear_environment(deps)
   for _, a in ipairs(assignments) do first[#first + 1] = a end
   local second = systemctl("unset-environment")
   for _, key in ipairs(M.SESSION_ENV) do second[#second + 1] = key end
+  local passed = graphics_set(d.getenv)
+  for _, key in ipairs(passed) do second[#second + 1] = key end
+  if #passed > 0 then second[#second + 1] = M.GRAPHICS_MARK end
   d.run(first, { timeout = 10 })
   d.run(second, { timeout = 10 })
 end
@@ -168,6 +202,14 @@ function M.ready(deps)
   if not unmanaged then update[#update + 1] = "--systemd" end
   for _, key in ipairs(M.SESSION_ENV) do
     update[#update + 1] = key .. "=" .. (env(key) or "")
+  end
+  local passed = graphics_set(env)
+  for _, key in ipairs(passed) do update[#update + 1] = key .. "=" .. env(key) end
+  if not unmanaged then
+    remove_stale_graphics(d)
+    if #passed > 0 then
+      update[#update + 1] = M.GRAPHICS_MARK .. "=" .. table.concat(passed, ",")
+    end
   end
   d.run(update, { timeout = 10, check = true })
   if unmanaged then

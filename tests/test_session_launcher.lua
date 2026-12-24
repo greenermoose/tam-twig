@@ -27,22 +27,23 @@ T("ready exports sockets before starting services", function()
     now = function() return 0 end,
     sleep = function() end,
   })
+  H.eq(calls[1], { "/usr/bin/systemctl", "--user", "show-environment" })
   local function has(value)
-    for _, v in ipairs(calls[1]) do
+    for _, v in ipairs(calls[2]) do
       if v == value then return true end
     end
     return false
   end
   H.ok(has("WAYLAND_DISPLAY=wayland-9"))
   H.ok(has("TAM_PANE_SOCKET=/tmp/pane"))
-  H.eq(calls[2], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal.service" })
-  H.eq(calls[3], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal-gtk.service" })
+  H.eq(calls[3], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal.service" })
+  H.eq(calls[4], { "/usr/bin/systemctl", "--user", "stop", "xdg-desktop-portal-gtk.service" })
   local has_portal = false
-  for _, v in ipairs(calls[4]) do
+  for _, v in ipairs(calls[5]) do
     if v == "org.freedesktop.impl.portal.desktop.tamlinux" then has_portal = true end
   end
   H.ok(has_portal)
-  H.eq(calls[5], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
+  H.eq(calls[6], { "/usr/bin/systemctl", "--user", "start", "tam-pane-session.target" })
 end)
 
 T("ready starts services when the GTK portal is not installed", function()
@@ -393,6 +394,67 @@ T("ready refuses missing socket without changing user manager", function()
     })
   end, "compositor sockets are missing")
   H.eq(calls, {})
+end)
+
+-- Run ready or clear_environment with a login environment and a manager
+-- listing, and return each call as one line.
+local function graphics_calls(action, login, listing)
+  local env = { WAYLAND_DISPLAY = "wayland-9", TAM_PANE_SOCKET = "/tmp/pane" }
+  for k, v in pairs(login) do env[k] = v end
+  local lines = {}
+  owner[action]({
+    run = function(argv)
+      lines[#lines + 1] = table.concat(argv, " ") .. " "
+      return 0, argv[3] == "show-environment" and listing or ""
+    end,
+    getenv = function(k) return env[k] end,
+    now = function() return 0 end,
+    sleep = function() end,
+  })
+  return lines
+end
+
+local function find(lines, text)
+  for _, line in ipairs(lines) do
+    if line:find(text, 1, true) then return line end
+  end
+end
+
+local DRAWING = { MESA_LOADER_DRIVER_OVERRIDE = "kms_swrast",
+  LIBGL_ALWAYS_SOFTWARE = "1", GALLIUM_DRIVER = "llvmpipe" }
+
+T("ready passes the login's software drawing settings", function()
+  local lines = graphics_calls("ready", DRAWING, "")
+  local update = find(lines, "dbus-update-activation-environment --systemd")
+  for key, value in pairs(DRAWING) do H.contains(update, " " .. key .. "=" .. value .. " ") end
+  H.contains(update, " TAMLINUX_GRAPHICS_ENV=MESA_LOADER_DRIVER_OVERRIDE,LIBGL_ALWAYS_SOFTWARE,GALLIUM_DRIVER ")
+  H.eq(find(lines, "unset-environment"), nil)
+end)
+
+T("ready passes no drawing variable that is unset or empty", function()
+  local lines = graphics_calls("ready", { GALLIUM_DRIVER = "" }, "LIBGL_ALWAYS_SOFTWARE=1\n")
+  for key in pairs(DRAWING) do H.eq(find(lines, key), nil) end
+  H.eq(find(lines, "TAMLINUX_GRAPHICS_ENV"), nil)
+  H.eq(find(lines, "unset-environment"), nil)
+end)
+
+T("ready removes only what an earlier session passed", function()
+  local listing = "LIBGL_ALWAYS_SOFTWARE=1\nGALLIUM_DRIVER=softpipe\n"
+    .. "TAMLINUX_GRAPHICS_ENV=LIBGL_ALWAYS_SOFTWARE\n"
+  local lines = graphics_calls("ready", {}, listing)
+  H.eq(find(lines, "unset-environment"),
+    "/usr/bin/systemctl --user unset-environment TAMLINUX_GRAPHICS_ENV LIBGL_ALWAYS_SOFTWARE ")
+end)
+
+T("logout removes the drawing settings the login set", function()
+  local set = graphics_calls("clear_environment", DRAWING, "")
+  local unset = find(set, "unset-environment")
+  for key in pairs(DRAWING) do H.contains(unset, " " .. key .. " ") end
+  H.contains(unset, " TAMLINUX_GRAPHICS_ENV ")
+  H.eq(find(set, "GALLIUM_DRIVER="), nil)
+  local plain = graphics_calls("clear_environment", {}, "")
+  H.eq(find(plain, "GALLIUM_DRIVER"), nil)
+  H.eq(find(plain, "TAMLINUX_GRAPHICS_ENV"), nil)
 end)
 
 T("command timeout stops a silent child", function()

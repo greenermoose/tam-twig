@@ -1,0 +1,46 @@
+W91 PASS SOFTWARE DRAWING SETTINGS TO MENU-STARTED APPS
+
+Date: 2026-12-24
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "Start the plan", after a plan to hand the login's graphics
+  settings to the systemd user manager.
+
+CAUSE
+
+  A login asks for software drawing through /etc/profile.d. tam-dock runs
+  under the systemd user manager, which does not read it, and the three
+  variables were not in the list the session owner passes on.
+
+DONE, 0.4.41
+
+  - session-owner.lua passes MESA_LOADER_DRIVER_OVERRIDE,
+    LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER when set and non-empty.
+  - TAMLINUX_GRAPHICS_ENV lists what was passed. Logout removes it, and so
+    does a later login without the settings. Settings the user puts in the
+    manager are left alone.
+  - Tests for each case in tests/test_session_launcher.lua.
+
+VERIFIED
+
+  In an Arch VM with the settings file extended to the VM's display card:
+  before the change tam-dock, the manager and a browser started from the
+  menu had none of the three; after it all had them. Logout cleared the
+  manager, and a login without the settings had none. All session Lua
+  suites pass.
+
+FAILED
+
+  - make test stops at two tam-shell Apple brightness tests. They fail the
+    same way without this change.
+  - QEMU's plain VGA card cannot run tam-pane. Use a virtio GPU.
+  - Not tried on a GeForce 9400M, or under a killed session owner.
+
+HANDOFF
+
+  Clean drawing on the MacBook still needs a look. tam-dock's application
+  buttons call /usr/bin/gtk-launch, which GTK-free systems lack; this is
+  separate and not fixed. No Tamlinux version includes 0.4.41 yet.
