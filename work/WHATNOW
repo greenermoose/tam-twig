@@ -1,8 +1,25 @@
 WHATNOW
 
-Updated: 2026-12-24, with W96
+Updated: 2026-12-24, with W97
 
 STATE
+
+  0.4.47 on dev (W97): KB10 done. Rewrote `tam-macro` in C17
+  (`src/commands/tam-macro/main.c`) linked against `libtam-actions`,
+  `libtam-keymap`, and `libtam` (no Lua, FFI, or `libxkbcommon`), and
+  removed the Lua script after verifying 28/28 CLI parity against both
+  implementations. Preserved every legacy command, message, exit status,
+  and byte-identical `tam-pane/macros.lua` generation when no user
+  `actions` file exists. Added `import [--preview]` (checking `tam-pane
+  msg actions` before live import, removing `macros.lua`, rolling back on
+  reload failure, keeping `macros.json` untouched) and `export [--output]`.
+  Once the user `actions` file exists, `tam-macro` operates on it without
+  generating `macros.lua`, legacy `replace` refuses without losing
+  anything, `session-owner.lua` skips `tam-macro sync --pane-only`, and
+  `tam-pane.lua` skips `macros.lua`. Checked with `make -C
+  src/commands/tam-macro check` (33/33) and full `make test`. Unblocks
+  KB11 in `tam-keys`; next `tam-twig` keyboard slice KB20 waits on KB17
+  in `libtam`.
 
   0.4.46 on dev (W96): KB06 done. `tam-macro` now calls `tam-pane msg
   insert-text <0xID> <length>` first (D329). On `inserted`, it returns

@@ -193,3 +193,53 @@ if hooks.startup then hooks.startup() end
   H.contains(nat_ru.out, "KB\tus,ru\t,\tcompose:menu,grp:alt_shift_toggle\n")
   H.contains(nat_ru.out, "SPAWN\t/usr/lib/tamlinux/current/bin/tam-input us,ru , compose:menu,grp:alt_shift_toggle\n")
 end)
+
+T("tam-pane.lua skips macros.lua when actions file exists", function()
+  local temp = H.tmpdir("pane-actions-skip")
+  local cfg = temp .. "/config"
+  H.mkdirp(cfg .. "/tamlinux/tam-pane")
+  H.write(cfg .. "/tamlinux/tam-pane/macros.lua", 'tp.bind("Meta+Alt+m", "legacy")\n')
+  local share_lua = SESSION .. "/tam-pane.lua"
+  local harness = temp .. "/harness.lua"
+  H.write(harness, [==[
+local real_open = io.open
+io = nil; os = nil; package = nil; debug = nil; dofile = nil; loadfile = nil
+tp = {
+  home = "",
+  config_dir = arg[2],
+  read_file = function(path)
+    local f, err = real_open(path, "rb")
+    if not f then return nil, err end
+    local data = f:read("*a"); f:close(); return data
+  end,
+  include = function(path, opt)
+    local f, err = real_open(path, "rb")
+    if not f then if opt then return false end error(err) end
+    local data = f:read("*a"); f:close()
+    assert(load(data, "@" .. path, "t"))(); return true
+  end,
+  config = function() end,
+  dsp = setmetatable({}, { __index = function(_, k) return function(v) return k .. ":" .. tostring(v or "") end end }),
+  clear_binds = function() end,
+  rule = function() end,
+  monitor = function() end,
+  mouse_bind = function() end,
+  bind = function(k, a) print("BIND\t" .. k .. "=" .. tostring(a)) end,
+  on = function() end,
+  spawn = function() end,
+  capture = function() end,
+}
+local code, err = tp.read_file(arg[1])
+assert(code, err)
+assert(load(code, "@" .. arg[1], "t"))()
+]==])
+
+  local r_before = H.run({ LUA, harness, share_lua, cfg }, { timeout = 10 })
+  H.eq(r_before.code, 0, r_before.err)
+  H.contains(r_before.out, "BIND\tMeta+Alt+m=legacy\n")
+
+  H.write(cfg .. "/tamlinux/actions", "version 1\n")
+  local r_after = H.run({ LUA, harness, share_lua, cfg }, { timeout = 10 })
+  H.eq(r_after.code, 0, r_after.err)
+  H.ok(not r_after.out:find("BIND\tMeta+Alt+m=legacy", 1, true), "macros.lua should not be included when actions exists")
+end)

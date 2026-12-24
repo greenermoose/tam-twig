@@ -366,5 +366,7 @@ end
 if tp.config_dir and tp.config_dir ~= "" then
   tp.include(tp.config_dir .. "/tamlinux/tam-pane/monitors.lua", true)
   tp.include(tp.config_dir .. "/tam-pane/init.lua", true)
-  tp.include(tp.config_dir .. "/tamlinux/tam-pane/macros.lua", true)
+  if not tp.read_file(tp.config_dir .. "/tamlinux/actions") then
+    tp.include(tp.config_dir .. "/tamlinux/tam-pane/macros.lua", true)
+  end
 end

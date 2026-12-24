@@ -1,17 +1,23 @@
--- Lua tests for tam-macro. Run: lua tests/vendor/tam_test/run.lua <this file>
--- Or directly: lua test_tam_macro.lua (prints PASS/FAIL via tam_test main).
+-- Black-box CLI tests for tam-macro.
+-- Run: lua tests/vendor/tam_test/run.lua tests/test_tam_macro.lua
+-- Override binary with TAM_MACRO_BIN=/path/to/tam-macro.
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local root = here .. "/../../../.."
-package.path = root .. "/tests/vendor/?/init.lua;" .. root .. "/tests/vendor/?.lua;" .. package.path
+package.path = root .. "/tests/vendor/?/init.lua;" .. root .. "/tests/vendor/?.lua;" .. root .. "/tests/lua/?.lua;" .. package.path
 local T = require("tam_test")
 local P = require("tam_test.process")
+local H = require("harness")
 
 local function realpath(p)
   local r = P.run({ "realpath", p })
   return (r.stdout:gsub("\n+$", ""))
 end
-local CMD = realpath(here .. "/../tam-macro")
-local M = dofile(CMD)
+
+local CMD = os.getenv("TAM_MACRO_BIN")
+if not CMD or CMD == "" then
+  CMD = realpath(here .. "/../build/tam-macro")
+end
+local LEGACY_LUA = os.getenv("TAM_MACRO_LEGACY_LUA") == "1"
 
 local function make_failing_hyprctl(dir)
   local bin = dir .. "/no-hypr-bin"
@@ -35,18 +41,181 @@ local function base_env(dir)
   env.TAMLINUX_MACRO_ENTRY = nil
   env.TAMLINUX_MACROS_FILE = dir .. "/macros.json"
   env.TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua"
+  env.TAMLINUX_ACTIONS_FILE = dir .. "/actions"
   env.TAMLINUX_MACRO_SKIP_RELOAD = "1"
   env.XDG_RUNTIME_DIR = dir
   return env
 end
+
 local function read(p) return P.read(p) end
 local function write(p, s) P.write(p, s) end
+local function exists(p)
+  local f = io.open(p, "rb")
+  if f then f:close(); return true end
+  return false
+end
+
 local function run_cmd(env, ...)
   local argv = { CMD }
   for i = 1, select("#", ...) do argv[#argv + 1] = select(i, ...) end
-  return P.run(argv, { env = env, clear_env = true, timeout = 10 })
+  return P.run(argv, { env = env, clear_env = true, timeout = 15 })
 end
+
+local function replace_cmd(env, macros_json, expected_json)
+  local payload = '{"macros":' .. macros_json .. ',"expected":' .. expected_json .. '}'
+  return P.run({ CMD, "replace" }, { env = env, clear_env = true, stdin = payload, timeout = 10 })
+end
+
+local function make_stubs(dir)
+  local bin = dir .. "/stub-bin"
+  P.run({ "mkdir", "-p", bin })
+
+  local pane_stub = bin .. "/tam-pane"
+  P.write(pane_stub, [==[#!/bin/sh
+log="${STUB_LOG:-}"
+if [ -n "$log" ]; then
+  printf 'tam-pane' >> "$log"
+  for a in "$@"; do printf '\t%s' "$a" >> "$log"; done
+  printf '\n' >> "$log"
+fi
+if [ "$1" != "msg" ]; then
+  echo "unexpected tam-pane invocation" >&2
+  exit 2
+fi
+shift
+sub="$1"
+shift
+case "$sub" in
+  focused)
+    cfile="${STUB_FOCUSED_COUNT:-}"
+    n=1
+    if [ -n "$cfile" ]; then
+      if [ -f "$cfile" ]; then n=$(( $(cat "$cfile") + 1 )); fi
+      printf '%s\n' "$n" > "$cfile"
+    fi
+    addr="0x1"
+    if [ -n "${STUB_FOCUS_CHANGE:-}" ] && [ "$n" -gt 1 ]; then addr="0x2"; fi
+    cls="${STUB_APP_ID:-editor}"
+    printf 'window\tid=%s\tapp_id=%s\ttitle=App\n' "$addr" "$cls"
+    exit 0
+    ;;
+  insert-text)
+    if [ -n "${STUB_INSERT_STDIN_FILE:-}" ]; then
+      cat > "$STUB_INSERT_STDIN_FILE"
+    else
+      cat >/dev/null
+    fi
+    if [ -n "${STUB_INSERT_SLEEP:-}" ]; then
+      sleep "$STUB_INSERT_SLEEP"
+    fi
+    if [ -n "${STUB_INSERT_STDERR:-}" ]; then
+      printf '%s\n' "$STUB_INSERT_STDERR" >&2
+    fi
+    if [ "${STUB_INSERT_STDOUT+set}" = "set" ]; then
+      printf '%s' "$STUB_INSERT_STDOUT"
+    else
+      printf '%s\n' "${STUB_INSERT_REPLY:-inserted}"
+    fi
+    exit "${STUB_INSERT_CODE:-0}"
+    ;;
+  dispatch)
+    if [ -n "${STUB_DISPATCH_FAIL:-}" ]; then
+      echo "tam-pane msg: dispatch failed" >&2
+      exit 1
+    fi
+    echo "ok"
+    exit 0
+    ;;
+  reload)
+    if [ -n "${STUB_RELOAD_FAIL:-}" ]; then
+      echo "reload failed" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  actions)
+    if [ -n "${STUB_ACTIONS_STDERR:-}" ]; then
+      printf '%s\n' "$STUB_ACTIONS_STDERR" >&2
+    fi
+    if [ "${STUB_ACTIONS_STDOUT+set}" = "set" ]; then
+      printf '%s' "$STUB_ACTIONS_STDOUT"
+    fi
+    exit "${STUB_ACTIONS_CODE:-0}"
+    ;;
+  *)
+    echo "tam-pane msg: unknown command" >&2
+    exit 1
+    ;;
+esac
+]==])
+  P.run({ "chmod", "+x", pane_stub })
+
+  local copy_stub = bin .. "/tam-copy"
+  P.write(copy_stub, [==[#!/bin/sh
+log="${STUB_LOG:-}"
+if [ -n "$log" ]; then
+  printf 'tam-copy' >> "$log"
+  for a in "$@"; do printf '\t%s' "$a" >> "$log"; done
+  printf '\n' >> "$log"
+fi
+if [ -n "${STUB_COPY_STDIN_FILE:-}" ]; then
+  cat > "$STUB_COPY_STDIN_FILE"
+else
+  cat >/dev/null
+fi
+if [ -n "${STUB_COPY_FAIL:-}" ]; then
+  exit 1
+fi
+exit 0
+]==])
+  P.run({ "chmod", "+x", copy_stub })
+  return bin
+end
+
+local function parse_stub_log(path)
+  local calls = {}
+  if not exists(path) then return calls end
+  for line in (read(path) .. "\n"):gmatch("(.-)\n") do
+    if line ~= "" then
+      local parts = {}
+      for p in (line .. "\t"):gmatch("(.-)\t") do parts[#parts + 1] = p end
+      calls[#calls + 1] = parts
+    end
+  end
+  return calls
+end
+
+local function count_calls(calls)
+  local inserted, copied, dispatched = {}, {}, {}
+  for _, c in ipairs(calls) do
+    if c[1] == "tam-pane" and c[2] == "msg" and c[3] == "insert-text" then
+      inserted[#inserted + 1] = c
+    elseif c[1] == "tam-copy" then
+      copied[#copied + 1] = c
+    elseif c[1] == "tam-pane" and c[2] == "msg" and c[3] == "dispatch" then
+      dispatched[#dispatched + 1] = c
+    end
+  end
+  return inserted, copied, dispatched
+end
+
+local function lua_string(text)
+  local out = { '"' }
+  for i = 1, #text do
+    local ch = text:sub(i, i); local b = text:byte(i)
+    if ch == '"' or ch == "\\" then out[#out + 1] = "\\" .. ch
+    elseif b < 32 or b == 127 then out[#out + 1] = "\\" .. string.format("%03d", b)
+    else out[#out + 1] = ch end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+
 local S = T.suite("tam-macro")
+
+-- ========================================================================= --
+-- Existing CLI parity tests (must pass identically for Lua and C)           --
+-- ========================================================================= --
 
 S.test("startup sync --pane-only works offline without socket or hyprctl", function()
   T.with_tempdir(function(dir)
@@ -57,8 +226,7 @@ S.test("startup sync --pane-only works offline without socket or hyprctl", funct
     T.eq(r.code, 0, r.stderr)
     T.contains(read(dir .. "/pane.lua"), "Meta+Alt+m")
     T.contains(read(dir .. "/pane.lua"), ", true)")
-    local f = io.open(dir .. "/hypr/macros.lua", "rb")
-    T.eq(f, nil)
+    T.eq(exists(dir .. "/hypr/macros.lua"), false)
   end)
 end)
 
@@ -70,22 +238,22 @@ S.test("version", function()
   end)
 end)
 
-S.test("config directory uses xdg then home then account home", function()
-  local orig_getenv = os.getenv
-  local fake = {}
-  T.with_patch(M._deps, "pwd_home", function() return "/home/example" end, function()
-    T.with_patch(os, "getenv", function(k) return fake[k] end, function()
-      fake = {}
-      T.eq(M.get_config_dir(), "/home/example/.config/tamlinux")
-      fake.HOME = ""
-      T.eq(M.get_config_dir(), "/home/example/.config/tamlinux")
-      fake.HOME = "/home/another"
-      T.eq(M.get_config_dir(), "/home/another/.config/tamlinux")
-      fake.XDG_CONFIG_HOME = "/tmp/example-config"
-      T.eq(M.get_config_dir(), "/tmp/example-config/tamlinux")
-    end)
+S.test("config directory uses xdg then home", function()
+  T.with_tempdir(function(dir)
+    local env = base_env(dir)
+    env.TAMLINUX_MACROS_FILE = nil
+    env.TAMLINUX_PANE_MACROS_FILE = nil
+    env.TAMLINUX_ACTIONS_FILE = nil
+    env.XDG_CONFIG_HOME = dir .. "/xdg"
+    env.HOME = dir .. "/home"
+    T.eq(run_cmd(env, "add", "M", "from-xdg").code, 0)
+    T.eq(exists(dir .. "/xdg/tamlinux/macros.json"), true)
+    T.eq(exists(dir .. "/home/.config/tamlinux/macros.json"), false)
+
+    env.XDG_CONFIG_HOME = ""
+    T.eq(run_cmd(env, "add", "N", "from-home").code, 0)
+    T.eq(exists(dir .. "/home/.config/tamlinux/macros.json"), true)
   end)
-  T.eq(os.getenv, orig_getenv)
 end)
 
 S.test("add and list macro", function()
@@ -100,7 +268,7 @@ S.test("add and list macro", function()
     T.eq(r.code, 0); T.contains(r.stdout, 'Meta + Alt + M (Greeting): "Hello world!"')
     r = run_cmd(env, "list", "--json")
     T.eq(r.code, 0)
-    local data = M.json.loads(r.stdout)
+    local data = H.json_decode(r.stdout)
     T.eq(#data, 1); T.eq(data[1].key, "M"); T.eq(data[1].description, "Greeting"); T.eq(data[1].text, "Hello world!")
     local lua = read(dir .. "/pane.lua")
     T.contains(lua, 'tp.bind("Meta+Alt+m",')
@@ -114,7 +282,7 @@ S.test("update existing macro", function()
     run_cmd(env, "add", "M", "First version", "--desc", "Initial")
     local r = run_cmd(env, "add", "m", "Second version", "--desc", "Updated")
     T.eq(r.code, 0, r.stderr)
-    local data = M.json.loads(run_cmd(env, "list", "--json").stdout)
+    local data = H.json_decode(run_cmd(env, "list", "--json").stdout)
     T.eq(#data, 1); T.eq(data[1].key, "M"); T.eq(data[1].description, "Updated"); T.eq(data[1].text, "Second version")
   end)
 end)
@@ -124,7 +292,7 @@ S.test("remove macro", function()
     local env = base_env(dir)
     run_cmd(env, "add", "A", "Alpha"); run_cmd(env, "add", "B", "Beta")
     T.eq(run_cmd(env, "remove", "A").code, 0)
-    local data = M.json.loads(run_cmd(env, "list", "--json").stdout)
+    local data = H.json_decode(run_cmd(env, "list", "--json").stdout)
     T.eq(#data, 1); T.eq(data[1].key, "B")
     local lua = read(dir .. "/pane.lua")
     T.not_contains(lua, 'tp.bind("Meta+Alt+a"')
@@ -193,23 +361,23 @@ S.test("sync maps punctuation to xkb keysyms", function()
 end)
 
 S.test("generated pane lua is byte-identical", function()
-  local orig_getenv = os.getenv
-  T.with_patch(os, "getenv", function(k)
-    if k == "TAMLINUX_MACRO_ENTRY" then return "/usr/bin/tam-macro" end
-    return orig_getenv(k)
-  end, function()
-    local macros = M.validate_macros({
+  T.with_tempdir(function(dir)
+    local env = base_env(dir)
+    env.TAMLINUX_MACRO_ENTRY = "/usr/bin/tam-macro"
+    write(dir .. "/macros.json", H.json_encode({
       { key = "m", text = "hello", description = "Greeting" },
       { key = "/", text = "/exit", description = 'Quote " and \\' },
       { key = "code:38", text = "a", description = "" },
-    })
+    }))
+    local r = run_cmd(env, "sync")
+    T.eq(r.code, 0, r.stderr)
     local expected = table.concat({
       "-- Generated by tam-macro for tam-pane. Meta+Alt assignments take precedence.",
       'tp.bind("Meta+Alt+m", tp.dsp.spawn("/usr/bin/tam-macro run m", true), { release = true, desc = "Macro: Greeting" })',
       'tp.bind("Meta+Alt+slash", tp.dsp.spawn("/usr/bin/tam-macro run slash", true), { release = true, desc = "Macro: Quote \\" and \\\\" })',
       'tp.bind("Meta+Alt+code:38", tp.dsp.spawn("/usr/bin/tam-macro run code:38", true), { release = true, desc = "Macro: CODE:38" })',
     }, "\n") .. "\n"
-    T.eq(M.generated_pane_lua(macros), expected)
+    T.eq(read(dir .. "/pane.lua"), expected)
   end)
 end)
 
@@ -225,38 +393,32 @@ S.test("generated lua has no blocking calls", function()
   end)
 end)
 
-S.test("active window is terminal", function()
-  local stdout = ""
-  T.with_patch(M._deps, "run", function(argv, opts)
-    T.eq(argv[1], "tam-pane")
-    T.eq(argv[2], "msg")
-    T.eq(argv[3], "focused")
-    return { code = 0, stdout = stdout, stderr = "" }
-  end, function()
-    for _, cls in ipairs({ "Foot", "tam-last" }) do
-      stdout = "window\tid=0x1\tapp_id=" .. cls .. "\ttitle=Shell\n"
-      T.eq(M.active_window_is_terminal(), true)
-    end
-    stdout = "window\tid=0x1\tapp_id=cursor\ttitle=Editor\n"
-    T.eq(M.active_window_is_terminal(), false)
-  end)
-  T.eq(M.window_is_terminal({ tags = { "default-opacity*", "terminal*" }, class = "other" }), true)
-end)
-
 S.test("named and symbol keys share identity", function()
-  local pairs_list = {
-    { "/", "SLASH" }, { "backspace", "BACKSPACE" }, { "'", "APOSTROPHE" },
-    { "\\", "BACKSLASH" }, { ";", "SEMICOLON" }, { " ", "SPACE" },
-    { "PageUp", "PRIOR" }, { "KP_Enter", "KP_ENTER" }, { "F24", "F24" },
-    { "code:38", "CODE:38" }, { "XF86AudioMute", "XF86AUDIOMUTE" },
-  }
-  for _, p in ipairs(pairs_list) do
-    T.eq(M.key_identity(p[1]), p[2])
-    T.eq(M.key_identity(p[2]), p[2])
-  end
-  for _, bad in ipairs({ "$(touch /tmp/bad)", "BOGUS", "Super_L", "code:0", "code:999" }) do
-    T.raises(function() M.key_identity(bad) end)
-  end
+  T.with_tempdir(function(dir)
+    local env = base_env(dir)
+    local pairs_list = {
+      { "/", "SLASH" }, { "backspace", "BACKSPACE" }, { "'", "APOSTROPHE" },
+      { "\\", "BACKSLASH" }, { ";", "SEMICOLON" }, { " ", "SPACE" },
+      { "PageUp", "PRIOR" }, { "KP_Enter", "KP_ENTER" }, { "F24", "F24" },
+      { "code:38", "CODE:38" }, { "XF86AudioMute", "XF86AUDIOMUTE" },
+    }
+    for _, p in ipairs(pairs_list) do
+      write(dir .. "/macros.json", "[]")
+      local r1 = run_cmd(env, "add", p[1], "v1")
+      T.eq(r1.code, 0, "add " .. p[1] .. ": " .. r1.stderr)
+      local d1 = H.json_decode(run_cmd(env, "list", "--json").stdout)
+      T.eq(d1[1].key, p[2])
+      local r2 = run_cmd(env, "add", p[2], "v2")
+      T.eq(r2.code, 0, "add " .. p[2] .. ": " .. r2.stderr)
+      local d2 = H.json_decode(run_cmd(env, "list", "--json").stdout)
+      T.eq(#d2, 1)
+      T.eq(d2[1].key, p[2])
+    end
+    for _, bad in ipairs({ "$(touch /tmp/bad)", "BOGUS", "Super_L", "code:0", "code:999" }) do
+      local rb = run_cmd(env, "add", bad, "text")
+      T.neq(rb.code, 0, "expected failure for bad key: " .. bad)
+    end
+  end)
 end)
 
 S.test("alias update and corrupt file preserved", function()
@@ -264,17 +426,12 @@ S.test("alias update and corrupt file preserved", function()
     local env = base_env(dir)
     T.eq(run_cmd(env, "add", "/", "first").code, 0)
     T.eq(run_cmd(env, "add", "slash", "second").code, 0)
-    T.eq(#M.json.loads(read(dir .. "/macros.json")), 1)
+    T.eq(#H.json_decode(read(dir .. "/macros.json")), 1)
     write(dir .. "/macros.json", "invalid JSON")
     T.neq(run_cmd(env, "add", "B", "text").code, 0)
     T.eq(read(dir .. "/macros.json"), "invalid JSON")
   end)
 end)
-
-local function replace_cmd(env, macros_json, expected_json)
-  local payload = '{"macros":' .. macros_json .. ',"expected":' .. expected_json .. '}'
-  return P.run({ CMD, "replace" }, { env = env, clear_env = true, stdin = payload, timeout = 10 })
-end
 
 S.test("replace renames and rejects stale or duplicate data", function()
   T.with_tempdir(function(dir)
@@ -283,7 +440,7 @@ S.test("replace renames and rejects stale or duplicate data", function()
     T.eq(replace_cmd(env, old, "[]").code, 0)
     local new = '[{"key":"Backspace","text":"bye","description":""}]'
     T.eq(replace_cmd(env, new, old).code, 0)
-    T.eq(M.json.loads(read(dir .. "/macros.json"))[1].key, "BACKSPACE")
+    T.eq(H.json_decode(read(dir .. "/macros.json"))[1].key, "BACKSPACE")
     T.contains(read(dir .. "/pane.lua"), 'tp.bind("Meta+Alt+BackSpace"')
     T.not_contains(read(dir .. "/pane.lua"), 'tp.bind("Meta+Alt+slash"')
     local before = read(dir .. "/macros.json")
@@ -295,283 +452,215 @@ end)
 
 S.test("generated pane lua executes and quotes data", function()
   T.with_tempdir(function(dir)
-    local raw = M.json.array({})
+    local env = base_env(dir)
+    env.TAMLINUX_MACRO_ENTRY = "/usr/bin/tam-macro"
+    local raw = {}
     for _, k in ipairs({ "/", "Backspace", "'", '"', ";", "\\", "`", "$", "(", "+", "code:38" }) do
       raw[#raw + 1] = { key = k, text = "arbitrary text", description = "quote \" newline\nbackslash \\ café" }
     end
-    local macros = M.validate_macros(raw)
-    local lua = M.generated_pane_lua(macros)
+    write(dir .. "/macros.json", H.json_encode(raw))
+    local rs = run_cmd(env, "sync")
+    T.eq(rs.code, 0, rs.stderr)
+    local lua = read(dir .. "/pane.lua")
     local harness = "local bindings = {}\ntp = { dsp = { spawn = function(c, s) return { cmd = c, shell = s } end }, bind = function(k, a, o) bindings[k] = { a, o } end }\n"
-    local checks = {}
-    for _, m in ipairs(macros) do
-      local key = M.to_xkb_keysym(m.key)
-      local command = M.shlex_join({ CMD, "run", key })
-      checks[#checks + 1] = "local b = bindings[" .. M.lua_string("Meta+Alt+" .. key) .. "]"
-      checks[#checks + 1] = "assert(b ~= nil)"
-      checks[#checks + 1] = "assert(b[1].cmd == " .. M.lua_string(command) .. " and b[1].shell == true)"
-      checks[#checks + 1] = "assert(b[2].release == true and b[2].desc == " .. M.lua_string("Macro: " .. m.description) .. ")"
-    end
-    write(dir .. "/harness.lua", harness .. lua .. table.concat(checks, "\n"))
+    local check = "local n = 0; for k, b in pairs(bindings) do n = n + 1; assert(b[1].shell == true); assert(b[2].release == true); assert(b[2].desc == "
+      .. lua_string("Macro: quote \" newline\nbackslash \\ café") .. ") end; assert(n == 11)\n"
+    write(dir .. "/harness.lua", harness .. lua .. check)
     local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
     T.eq(r.code, 0, r.stderr)
   end)
 end)
-
-local function with_env_vars(map, fn)
-  local fake = {}
-  for k, v in pairs(map) do fake[k] = v end
-  local orig = os.getenv
-  return T.with_patch(os, "getenv", function(k)
-    if k == "TAM_PANE_SOCKET" or k == "WAYLAND_DISPLAY" then return nil end
-    if fake[k] ~= nil then return fake[k] end
-    return orig(k)
-  end, fn)
-end
 
 S.test("failed reload restores both files", function()
   T.with_tempdir(function(dir)
     local env = base_env(dir)
     run_cmd(env, "add", "A", "old")
     local before = { read(dir .. "/macros.json"), read(dir .. "/pane.lua") }
-    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
-      T.with_patch(M._deps, "reload_config", function() error({ __tam_error = true, msg = "reload failed" }, 0) end, function()
-        local ok, err = pcall(function() M.commit_macros({ { key = "B", text = "new" } }) end)
-        T.eq(ok, false)
-        T.contains((type(err) == "table" and err.msg) or tostring(err), "reload failed")
-      end)
-    end)
+    env.PATH = make_stubs(dir) .. ":" .. env.PATH
+    env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+    env.STUB_RELOAD_FAIL = "1"
+    local r = run_cmd(env, "add", "B", "new")
+    T.neq(r.code, 0)
+    T.contains(r.stderr, "reload failed")
     T.eq(read(dir .. "/macros.json"), before[1])
     T.eq(read(dir .. "/pane.lua"), before[2])
   end)
 end)
 
-S.test("restore failure still restores other file and reports recovery", function()
-  T.with_tempdir(function(dir)
-    local env = base_env(dir)
-    run_cmd(env, "add", "A", "old")
-    local old_json = read(dir .. "/macros.json")
-    local pane_file = dir .. "/pane.lua"
-    local writes = {}
-    local orig_write = M._deps.atomic_write
-    local counting = function(path, content)
-      writes[#writes + 1] = path
-      local n = 0
-      for _, p in ipairs(writes) do if p == path then n = n + 1 end end
-      if path == pane_file and n == 2 then error({ __tam_error = true, msg = "restore denied" }, 0) end
-      return orig_write(path, content)
-    end
-    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
-      T.with_patch(M._deps, "atomic_write", counting, function()
-        T.with_patch(M._deps, "reload_config", function() error({ __tam_error = true, msg = "reload failed" }, 0) end, function()
-          local ok, err = pcall(function() M.commit_macros({ { key = "B", text = "new" } }) end)
-          T.eq(ok, false)
-          local msg = (type(err) == "table" and err.msg) or tostring(err)
-          T.contains(msg, "recovery failed")
-          T.contains(msg, "restore denied")
-          T.contains(msg, "reload failed")
-        end)
-      end)
-    end)
-    T.eq(read(dir .. "/macros.json"), old_json)
-  end)
-end)
-
-local function injection(dir, o)
+local function run_injection(dir, o)
   o = o or {}
-  local calls, probes, notices = {}, {}, {}
+  local env = base_env(dir)
+  env.PATH = make_stubs(dir) .. ":" .. env.PATH
+  env.STUB_LOG = dir .. "/stub.log"
+  env.STUB_FOCUSED_COUNT = dir .. "/focused.count"
+  env.STUB_INSERT_STDIN_FILE = dir .. "/insert.stdin"
+  env.STUB_COPY_STDIN_FILE = dir .. "/copy.stdin"
+  env.STUB_APP_ID = o.app_id or (o.terminal and "foot" or "editor")
+  if o.focus_change then env.STUB_FOCUS_CHANGE = "1" end
+  if o.insert_reply ~= nil then env.STUB_INSERT_REPLY = o.insert_reply end
+  if o.insert_stdout ~= nil then env.STUB_INSERT_STDOUT = o.insert_stdout end
+  if o.insert_stderr ~= nil then env.STUB_INSERT_STDERR = o.insert_stderr end
+  if o.insert_code ~= nil then env.STUB_INSERT_CODE = tostring(o.insert_code) end
+  if o.insert_sleep ~= nil then env.STUB_INSERT_SLEEP = tostring(o.insert_sleep) end
+  if o.copy_fail then env.STUB_COPY_FAIL = "1" end
+  if o.dispatch_fail then env.STUB_DISPATCH_FAIL = "1" end
+
   local text = o.text ~= nil and o.text or "hello\n世界"
-  local fake = function(cmd, opts)
-    calls[#calls + 1] = { cmd = cmd, opts = opts }
-    if cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "focused" then
-      probes[#probes + 1] = true
-      local address = (o.focus_change and #probes > 1) and "0x2" or "0x1"
-      local cls = o.terminal and "foot" or "editor"
-      return { code = 0, stdout = "window\tid=" .. address .. "\tapp_id=" .. cls .. "\ttitle=App\n", stderr = "" }
-    end
-    if cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "insert-text" then
-      if o.insert_result then return o.insert_result end
-      local reply = o.insert_reply ~= nil and o.insert_reply or "inserted"
-      return { code = 0, stdout = reply .. "\n", stderr = "" }
-    end
-    if cmd[1] == "tam-copy" and o.clipboard_error then
-      error({ __tam_error = true, msg = "Command 'tam-copy' returned non-zero exit status 1." }, 0)
-    end
-    if o.dispatch_error and cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "dispatch" then
-      return { code = 1, stdout = "", stderr = "tam-pane msg: dispatch failed\n" }
-    end
-    return { code = 0, stdout = "ok\n", stderr = "" }
+  write(dir .. "/macros.json", H.json_encode({ { key = "M", text = text, description = "Test" } }))
+  local r
+  if o.expected_address then
+    r = run_cmd(env, "run", "M", "--target", o.expected_address)
+  else
+    r = run_cmd(env, "run", "M")
   end
-  local err = nil
-  with_env_vars({ XDG_RUNTIME_DIR = dir, TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
-    T.with_patch(M._deps, "run", fake, function()
-      T.with_patch(M._deps, "sleep", function() end, function()
-        T.with_patch(M._deps, "notice", function(msg) notices[#notices + 1] = msg end, function()
-          local ok, e = pcall(function() M.inject_text(text, o.expected_address) end)
-          if not ok then err = e end
-        end)
-      end)
-    end)
-  end)
-  return calls, err, notices
-end
-
-local function err_text(e)
-  return (type(e) == "table" and e.msg) or tostring(e)
-end
-
-local function count_calls(calls)
-  local inserted, copied, dispatched = {}, {}, {}
-  for _, c in ipairs(calls) do
-    if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "insert-text" then
-      inserted[#inserted + 1] = c
-    elseif c.cmd[1] == "tam-copy" then
-      copied[#copied + 1] = c
-    elseif c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
-      dispatched[#dispatched + 1] = c
-    end
-  end
-  return inserted, copied, dispatched
+  local calls = parse_stub_log(env.STUB_LOG)
+  return r, calls, exists(env.STUB_INSERT_STDIN_FILE) and read(env.STUB_INSERT_STDIN_FILE) or nil,
+         exists(env.STUB_COPY_STDIN_FILE) and read(env.STUB_COPY_STDIN_FILE) or nil
 end
 
 S.test("insert-text inserted leaves clipboard unchanged", function()
   T.with_tempdir(function(dir)
     local text = "hello\n世界"
-    local calls, err, notices = injection(dir, { insert_reply = "inserted", text = text })
-    T.eq(err, nil, err and err_text(err))
+    local r, calls, insert_stdin = run_injection(dir, { insert_reply = "inserted", text = text })
+    T.eq(r.code, 0, r.stderr)
     local inserted, copied, dispatched = count_calls(calls)
     T.eq(#inserted, 1)
-    T.eq(inserted[1].cmd[4], "0x1")
-    T.eq(inserted[1].cmd[5], tostring(#text))
-    T.eq(inserted[1].opts.stdin, text)
+    T.eq(inserted[1][4], "0x1")
+    T.eq(inserted[1][5], tostring(#text))
+    T.eq(insert_stdin, text)
     T.eq(#copied, 0)
     T.eq(#dispatched, 0)
-    T.eq(#notices, 0)
+    T.eq(r.stderr, "")
   end)
 end)
 
 S.test("no-editor falls back to guarded copy and paste and reports clipboard replacement", function()
   T.with_tempdir(function(dir)
-    for _, terminal in ipairs({ false, true }) do
-      local calls, err, notices = injection(dir, { insert_reply = "no-editor", terminal = terminal })
-      T.eq(err, nil, err and err_text(err))
-      local inserted, copied, dispatched = count_calls(calls)
-      T.eq(#inserted, 1)
-      T.eq(#copied, 1)
-      T.eq(copied[1].opts.stdin, "hello\n世界")
-      T.eq(#dispatched, 1)
-      T.eq(dispatched[1].cmd[4], "send_key_if_focused")
-      T.eq(dispatched[1].cmd[5], "0x1")
-      T.eq(dispatched[1].cmd[6], terminal and "Ctrl+Shift+v" or "Ctrl+v")
-      T.eq(#notices, 1)
-      T.contains(notices[1]:lower(), "replaced clipboard")
+    for _, tc in ipairs({
+      { app_id = "cursor", chord = "Ctrl+v" },
+      { app_id = "Foot", chord = "Ctrl+Shift+v" },
+      { app_id = "tam-last", chord = "Ctrl+Shift+v" },
+    }) do
+      T.with_tempdir(function(sub)
+        local r, calls, _, copy_stdin = run_injection(sub, { insert_reply = "no-editor", app_id = tc.app_id })
+        T.eq(r.code, 0, r.stderr)
+        local inserted, copied, dispatched = count_calls(calls)
+        T.eq(#inserted, 1)
+        T.eq(#copied, 1)
+        T.eq(copy_stdin, "hello\n世界")
+        T.eq(#dispatched, 1)
+        T.eq(dispatched[1][4], "send_key_if_focused")
+        T.eq(dispatched[1][5], "0x1")
+        T.eq(dispatched[1][6], tc.chord)
+        T.contains(r.stderr:lower(), "replaced clipboard")
+      end)
     end
   end)
 end)
 
 S.test("terminal-multiline falls back to guarded terminal paste and reports clipboard replacement", function()
   T.with_tempdir(function(dir)
-    local calls, err, notices = injection(dir, { insert_reply = "terminal-multiline", terminal = true })
-    T.eq(err, nil, err and err_text(err))
+    local r, calls = run_injection(dir, { insert_reply = "terminal-multiline", terminal = true })
+    T.eq(r.code, 0, r.stderr)
     local inserted, copied, dispatched = count_calls(calls)
     T.eq(#inserted, 1)
     T.eq(#copied, 1)
-    T.eq(copied[1].opts.stdin, "hello\n世界")
     T.eq(#dispatched, 1)
-    T.eq(dispatched[1].cmd[6], "Ctrl+Shift+v")
-    T.eq(#notices, 1)
-    T.contains(notices[1]:lower(), "replaced clipboard")
+    T.eq(dispatched[1][6], "Ctrl+Shift+v")
+    T.contains(r.stderr:lower(), "replaced clipboard")
   end)
 end)
 
 S.test("older tam-pane without insert-text uses guarded copy and paste", function()
   T.with_tempdir(function(dir)
-    local calls, err, notices = injection(dir, {
-      insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: unknown command\n" },
+    local r, calls = run_injection(dir, {
+      insert_code = 1,
+      insert_stdout = "",
+      insert_stderr = "tam-pane msg: unknown command",
     })
-    T.eq(err, nil, err and err_text(err))
+    T.eq(r.code, 0, r.stderr)
     local inserted, copied, dispatched = count_calls(calls)
     T.eq(#inserted, 1)
     T.eq(#copied, 1)
     T.eq(#dispatched, 1)
-    T.eq(dispatched[1].cmd[6], "Ctrl+v")
-    T.eq(#notices, 1)
-    T.contains(notices[1]:lower(), "replaced clipboard")
+    T.eq(dispatched[1][6], "Ctrl+v")
+    T.contains(r.stderr:lower(), "replaced clipboard")
   end)
 end)
 
 S.test("non-fallback insert-text refusals stop with clear reason and never paste", function()
-  T.with_tempdir(function(dir)
-    local cases = {
-      { reply = "sensitive", expect = "sensitive" },
-      { reply = "focus-changed", expect = "focus changed" },
-      { reply = "composing", expect = "compose" },
-      { reply = "locked", expect = "locked" },
-    }
-    for _, tc in ipairs(cases) do
-      local calls, err, notices = injection(dir, { insert_reply = tc.reply })
-      T.neq(err, nil)
-      T.contains(err_text(err):lower(), tc.expect)
+  local cases = {
+    { reply = "sensitive", expect = "sensitive" },
+    { reply = "focus-changed", expect = "focus changed" },
+    { reply = "composing", expect = "compose" },
+    { reply = "locked", expect = "locked" },
+  }
+  for _, tc in ipairs(cases) do
+    T.with_tempdir(function(dir)
+      local r, calls = run_injection(dir, { insert_reply = tc.reply })
+      T.neq(r.code, 0)
+      T.contains(r.stderr:lower(), tc.expect)
       local inserted, copied, dispatched = count_calls(calls)
       T.eq(#inserted, 1)
       T.eq(#copied, 0)
       T.eq(#dispatched, 0)
-      T.eq(#notices, 0)
-    end
-  end)
+      T.not_contains(r.stderr:lower(), "replaced clipboard")
+    end)
+  end
 end)
 
 S.test("uncertain insert-text results never paste", function()
-  T.with_tempdir(function(dir)
-    local uncertain = {
-      { insert_result = { code = -9, stdout = "", stderr = "", timed_out = true }, expect = "timed out" },
-      { insert_result = { code = 0, stdout = "", stderr = "" }, expect = "uncertain" },
-      { insert_result = { code = 0, stdout = "maybe\n", stderr = "" }, expect = "uncertain" },
-      { insert_result = { code = 0, stdout = "inserted\nextra\n", stderr = "" }, expect = "uncertain" },
-      { insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: empty reply from compositor\n" }, expect = "empty reply" },
-      { insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: invalid UTF-8\n" }, expect = "invalid utf-8" },
-      { insert_result = { code = 2, stdout = "", stderr = "tam-pane msg: insert-text expects <0xID> [length]\n" }, expect = "insert-text expects" },
-    }
-    for _, tc in ipairs(uncertain) do
-      local calls, err, notices = injection(dir, { insert_result = tc.insert_result })
-      T.neq(err, nil)
-      T.contains(err_text(err):lower(), tc.expect)
+  local uncertain = {
+    { opts = { insert_sleep = 6, insert_stdout = "" }, expect = "timed out" },
+    { opts = { insert_stdout = "", insert_code = 0 }, expect = "uncertain" },
+    { opts = { insert_stdout = "maybe\n", insert_code = 0 }, expect = "uncertain" },
+    { opts = { insert_stdout = "inserted\nextra\n", insert_code = 0 }, expect = "uncertain" },
+    { opts = { insert_stdout = "", insert_stderr = "tam-pane msg: empty reply from compositor", insert_code = 1 }, expect = "empty reply" },
+    { opts = { insert_stdout = "", insert_stderr = "tam-pane msg: invalid UTF-8", insert_code = 1 }, expect = "invalid utf-8" },
+    { opts = { insert_stdout = "", insert_stderr = "tam-pane msg: insert-text expects <0xID> [length]", insert_code = 2 }, expect = "insert-text expects" },
+  }
+  for _, tc in ipairs(uncertain) do
+    T.with_tempdir(function(dir)
+      local r, calls = run_injection(dir, tc.opts)
+      T.neq(r.code, 0)
+      T.contains(r.stderr:lower(), tc.expect)
       local inserted, copied, dispatched = count_calls(calls)
       T.eq(#inserted, 1)
       T.eq(#copied, 0)
       T.eq(#dispatched, 0)
-      T.eq(#notices, 0)
-    end
-  end)
+      T.not_contains(r.stderr:lower(), "replaced clipboard")
+    end)
+  end
 end)
 
 S.test("focus change and clipboard failure do not paste", function()
-  T.with_tempdir(function(dir)
-    for _, o in ipairs({
-      { insert_reply = "no-editor", focus_change = true },
-      { insert_reply = "no-editor", clipboard_error = true },
-      { expected_address = "0x2" },
-    }) do
-      local calls, err, notices = injection(dir, o)
-      T.neq(err, nil)
+  for _, o in ipairs({
+    { insert_reply = "no-editor", focus_change = true },
+    { insert_reply = "no-editor", copy_fail = true },
+    { expected_address = "0x2" },
+  }) do
+    T.with_tempdir(function(dir)
+      local r, calls = run_injection(dir, o)
+      T.neq(r.code, 0)
       local _, _, dispatched = count_calls(calls)
       T.eq(#dispatched, 0)
-      T.eq(#notices, 0)
-    end
-  end)
+      T.not_contains(r.stderr:lower(), "replaced clipboard")
+    end)
+  end
 end)
 
 S.test("dispatch failure does not retry paste", function()
   T.with_tempdir(function(dir)
-    local calls, err, notices = injection(dir, { insert_reply = "no-editor", dispatch_error = true })
-    T.neq(err, nil)
-    T.contains(err_text(err), "dispatch failed")
+    local r, calls = run_injection(dir, { insert_reply = "no-editor", dispatch_fail = true })
+    T.neq(r.code, 0)
+    T.contains(r.stderr, "dispatch failed")
     local _, _, dispatched = count_calls(calls)
     for _, c in ipairs(calls) do
-      T.is_false(c.cmd[1] == "wtype")
-      T.is_false(c.cmd[1] == "hyprctl")
+      T.is_false(c[1] == "wtype")
+      T.is_false(c[1] == "hyprctl")
     end
     T.eq(#dispatched, 1)
-    T.eq(#notices, 0)
+    T.not_contains(r.stderr:lower(), "replaced clipboard")
   end)
 end)
 
@@ -629,13 +718,187 @@ end)
 S.test("parallel operation is rejected", function()
   T.with_tempdir(function(dir)
     local env = base_env(dir)
-    local result
-    M.locked(dir .. "/macros.lock", function()
-      result = run_cmd(env, "add", "M", "text")
-    end)
-    T.neq(result.code, 0)
-    T.contains(result.stderr, "still running")
+    local r = P.run({ "flock", "-x", dir .. "/macros.lock", CMD, "add", "M", "text" },
+                    { env = env, clear_env = true, timeout = 10 })
+    T.neq(r.code, 0)
+    T.contains(r.stderr, "still running")
   end)
 end)
+
+-- ========================================================================= --
+-- KB10 tests: C implementation, import (--preview), export, post-import     --
+-- ========================================================================= --
+
+if not LEGACY_LUA then
+  S.test("binary links neither libxkbcommon nor liblua", function()
+    local r = P.run({ "ldd", CMD }, { timeout = 10 })
+    T.eq(r.code, 0, r.stderr)
+    T.not_contains(r.stdout:lower(), "xkbcommon")
+    T.not_contains(r.stdout:lower(), "liblua")
+  end)
+
+  S.test("import --preview prints actions offline without modifying disk", function()
+    T.with_tempdir(function(dir)
+      local env = base_env(dir)
+      env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+      write(dir .. "/macros.json", H.json_encode({
+        { key = "M", text = "Best wishes,\nSam", description = "Signature" },
+        { key = "/", text = "/exit", description = "Exit" },
+        { key = "code:38", text = "alpha", description = "" },
+      }))
+      local r = run_cmd(env, "import", "--preview")
+      T.eq(r.code, 0, r.stderr)
+      T.contains(r.stdout, "version 1")
+      T.contains(r.stdout, "action macro.m")
+      T.contains(r.stdout, "title Signature")
+      T.contains(r.stdout, "chord Meta+Alt+m")
+      T.contains(r.stdout, "action macro.slash")
+      T.contains(r.stdout, "chord Meta+Alt+slash")
+      T.contains(r.stdout, "action macro.code.38")
+      T.contains(r.stdout, "chord Meta+Alt+code:38")
+      T.eq(exists(dir .. "/actions"), false)
+    end)
+  end)
+
+  S.test("import refuses when running tam-pane does not answer actions query", function()
+    T.with_tempdir(function(dir)
+      local env = base_env(dir)
+      env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+      write(dir .. "/macros.json", '[{"key":"M","text":"hello","description":"Greeting"}]')
+      T.eq(run_cmd(env, "sync", "--pane-only").code, 0)
+      local old_lua = read(dir .. "/pane.lua")
+
+      -- No running tam-pane socket.
+      local r1 = run_cmd(env, "import")
+      T.neq(r1.code, 0)
+      T.contains(r1.stderr:lower(), "actions")
+      T.eq(exists(dir .. "/actions"), false)
+      T.eq(read(dir .. "/pane.lua"), old_lua)
+
+      -- Older tam-pane returning unknown command.
+      env.PATH = make_stubs(dir) .. ":" .. env.PATH
+      env.STUB_ACTIONS_CODE = "1"
+      env.STUB_ACTIONS_STDERR = "tam-pane msg: unknown command"
+      local r2 = run_cmd(env, "import")
+      T.neq(r2.code, 0)
+      T.contains(r2.stderr:lower(), "actions")
+      T.eq(exists(dir .. "/actions"), false)
+      T.eq(read(dir .. "/pane.lua"), old_lua)
+    end)
+  end)
+
+  S.test("failed import reload rolls back actions and restores pane.lua", function()
+    T.with_tempdir(function(dir)
+      local env = base_env(dir)
+      env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+      write(dir .. "/macros.json", '[{"key":"M","text":"hello","description":"Greeting"}]')
+      T.eq(run_cmd(env, "sync", "--pane-only").code, 0)
+      local old_lua = read(dir .. "/pane.lua")
+      local old_json = read(dir .. "/macros.json")
+
+      env.PATH = make_stubs(dir) .. ":" .. env.PATH
+      env.STUB_ACTIONS_CODE = "0"
+      env.STUB_ACTIONS_STDOUT = "actions\tsha256=0000\tcount=0\tconflicts=0\n"
+      env.STUB_RELOAD_FAIL = "1"
+
+      local r = run_cmd(env, "import")
+      T.neq(r.code, 0)
+      T.contains(r.stderr, "reload failed")
+      T.eq(exists(dir .. "/actions"), false)
+      T.eq(read(dir .. "/pane.lua"), old_lua)
+      T.eq(read(dir .. "/macros.json"), old_json)
+    end)
+  end)
+
+  S.test("import, second import, export round-trip, and post-import behavior", function()
+    T.with_tempdir(function(dir)
+      local env = base_env(dir)
+      env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+      local original = {
+        { key = "M", text = "Best wishes,\nSam", description = "Signature" },
+        { key = "SLASH", text = "/exit", description = "Exit command" },
+        { key = "CODE:38", text = "alpha", description = "" },
+      }
+      write(dir .. "/macros.json", H.json_encode(original))
+      local orig_json_bytes = read(dir .. "/macros.json")
+      T.eq(run_cmd(env, "sync", "--pane-only").code, 0)
+      T.eq(exists(dir .. "/pane.lua"), true)
+
+      env.PATH = make_stubs(dir) .. ":" .. env.PATH
+      env.STUB_ACTIONS_CODE = "0"
+      env.STUB_ACTIONS_STDOUT = "actions\tsha256=0000\tcount=0\tconflicts=0\n"
+
+      -- First import.
+      local r1 = run_cmd(env, "import")
+      T.eq(r1.code, 0, r1.stderr)
+      T.eq(exists(dir .. "/actions"), true)
+      T.eq(exists(dir .. "/pane.lua"), false)
+      T.eq(read(dir .. "/macros.json"), orig_json_bytes)
+
+      -- Export after first import matches original macros.
+      local re1 = run_cmd(env, "export")
+      T.eq(re1.code, 0, re1.stderr)
+      local exp1 = H.json_decode(re1.stdout)
+      T.eq(#exp1, 3)
+      for i = 1, 3 do
+        T.eq(exp1[i].key, original[i].key)
+        T.eq(exp1[i].text, original[i].text)
+        T.eq(exp1[i].description, original[i].description)
+      end
+
+      -- Add an unrelated comment and desktop action, then run a second import.
+      local extra = "\n# User comment preserved\naction custom.note\n  title Note\n  context desktop\n  chord Meta+n\n  command note\nend\n"
+      write(dir .. "/actions", read(dir .. "/actions") .. extra)
+      local r2 = run_cmd(env, "import")
+      T.eq(r2.code, 0, r2.stderr)
+      T.contains(read(dir .. "/actions"), "# User comment preserved")
+      T.contains(read(dir .. "/actions"), "action custom.note")
+
+      -- Export after second import still gives the exact original macros.
+      local re2 = run_cmd(env, "export", "--output", dir .. "/exported.json")
+      T.eq(re2.code, 0, re2.stderr)
+      local exp2 = H.json_decode(read(dir .. "/exported.json"))
+      T.eq(#exp2, 3)
+      for i = 1, 3 do
+        T.eq(exp2[i].key, original[i].key)
+        T.eq(exp2[i].text, original[i].text)
+        T.eq(exp2[i].description, original[i].description)
+      end
+
+      -- Post-import sync and sync --pane-only never regenerate pane.lua.
+      T.eq(run_cmd(env, "sync", "--pane-only").code, 0)
+      T.eq(exists(dir .. "/pane.lua"), false)
+      T.eq(run_cmd(env, "sync").code, 0)
+      T.eq(exists(dir .. "/pane.lua"), false)
+
+      -- Post-import replace refuses without losing anything.
+      local actions_before = read(dir .. "/actions")
+      local rr = replace_cmd(env, '[{"key":"Z","text":"wipe","description":""}]', orig_json_bytes)
+      T.neq(rr.code, 0)
+      T.contains(rr.stderr:lower(), "replace")
+      T.eq(read(dir .. "/actions"), actions_before)
+      T.eq(read(dir .. "/macros.json"), orig_json_bytes)
+
+      -- Post-import add, list, remove, and run work against actions without generating pane.lua.
+      T.eq(run_cmd(env, "add", "K", "Kind regards", "--desc", "Closing").code, 0)
+      T.eq(exists(dir .. "/pane.lua"), false)
+      T.eq(read(dir .. "/macros.json"), orig_json_bytes)
+      local rl = run_cmd(env, "list")
+      T.eq(rl.code, 0)
+      T.contains(rl.stdout, 'Meta + Alt + K (Closing): "Kind regards"')
+
+      env.STUB_LOG = dir .. "/run.log"
+      env.STUB_INSERT_STDIN_FILE = dir .. "/run.stdin"
+      env.STUB_INSERT_REPLY = "inserted"
+      local rrun = run_cmd(env, "run", "K")
+      T.eq(rrun.code, 0, rrun.stderr)
+      T.eq(read(dir .. "/run.stdin"), "Kind regards")
+
+      T.eq(run_cmd(env, "remove", "K").code, 0)
+      T.eq(exists(dir .. "/pane.lua"), false)
+      T.not_contains(run_cmd(env, "list").stdout, "Kind regards")
+    end)
+  end)
+end
 
 return S

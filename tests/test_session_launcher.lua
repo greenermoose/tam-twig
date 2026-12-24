@@ -663,3 +663,29 @@ T("dock start ignores legacy owner and preserves existing settings", function()
   H.eq(H.read(settings), preserved)
   H.eq(H.read(owner_file), "quickshell\n")
 end)
+
+T("initialize skips tam-macro sync once an actions file exists", function()
+  local tmp = H.tmpdir("init-actions")
+  local cfg = tmp .. "/config"
+  H.mkdirp(cfg .. "/tamlinux")
+
+  local calls_without = {}
+  local env = { TAMLINUX_BIN = "/bin", XDG_CONFIG_HOME = cfg }
+  owner.initialize({
+    getenv = function(k) return env[k] end,
+    run = recording_run(calls_without, 0),
+  })
+  H.eq(#calls_without, 3)
+  H.eq(calls_without[3], { "/bin/tam-macro", "sync", "--pane-only" })
+
+  H.write(cfg .. "/tamlinux/actions", "version 1\n")
+  local calls_with = {}
+  owner.initialize({
+    getenv = function(k) return env[k] end,
+    run = recording_run(calls_with, 0),
+  })
+  H.eq(#calls_with, 2)
+  for _, c in ipairs(calls_with) do
+    H.ne(c[1], "/bin/tam-macro")
+  end
+end)

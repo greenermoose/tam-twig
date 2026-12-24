@@ -237,15 +237,33 @@ function M.ready(deps)
   d.run(systemctl("start", M.TARGET), { timeout = 15, check = true })
 end
 
+local function user_actions_file(d)
+  local override = d.getenv("TAMLINUX_ACTIONS_FILE")
+  if override and override ~= "" then return override end
+  local xdg = d.getenv("XDG_CONFIG_HOME")
+  if xdg and xdg ~= "" then return xdg .. "/tamlinux/actions" end
+  local home = d.getenv("HOME")
+  if home and home ~= "" then return home .. "/.config/tamlinux/actions" end
+  return nil
+end
+
 function M.initialize(deps)
   local d = with_defaults(deps)
   local bin = d.getenv("TAMLINUX_BIN")
   if not bin then key_error("TAMLINUX_BIN") end
   d.run({ bin .. "/tam-theme-init" }, { check = true })
   d.run({ bin .. "/tam-session-init" }, { check = true, stdout = "devnull" })
-  local ok = pcall(d.run, { bin .. "/tam-macro", "sync", "--pane-only" }, { check = true })
-  if not ok then
-    io.stderr:write("Tamlinux could not refresh tam-pane macros; using existing bindings.\n")
+  local af = user_actions_file(d)
+  local has_actions = false
+  if af then
+    local f = io.open(af, "rb")
+    if f then f:close(); has_actions = true end
+  end
+  if not has_actions then
+    local ok = pcall(d.run, { bin .. "/tam-macro", "sync", "--pane-only" }, { check = true })
+    if not ok then
+      io.stderr:write("Tamlinux could not refresh tam-pane macros; using existing bindings.\n")
+    end
   end
 end
 

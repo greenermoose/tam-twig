@@ -45,6 +45,7 @@ all:
 _all:
 	@$(RUN_STAGE) "Build tam-dock" $(MAKE) --no-print-directory build/tam-dock
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) --no-print-directory clipboard
+	@$(RUN_STAGE) "Build tam-macro" $(MAKE) --no-print-directory -C src/commands/tam-macro all LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
 
 WAYLAND_SCANNER ?= wayland-scanner
 CLIP_XML = protocols/ext-data-control-v1.xml
@@ -268,7 +269,7 @@ _install-session:
 
 _install-session-run:
 	@set -e; for dir in $(SESSION_COMMANDS); do \
-	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)"; \
+	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"; \
 	done
 	set -e; for tree in $(SESSION_TREES); do \
 	  mkdir -p "$(DESTDIR)$(PREFIX)/share/tamlinux/$$tree"; \
@@ -321,7 +322,7 @@ _uninstall-run:
 check-session:
 	@set -e; for dir in $(SESSION_COMMANDS); do \
 	  if grep -q -E '^check:|script\.mk' "$$dir/Makefile"; then \
-	    TAM_CHECK_ALL=1 $(MAKE) -s -C "$$dir" check; \
+	    TAM_CHECK_ALL=1 $(MAKE) -s -C "$$dir" check LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"; \
 	  fi; \
 	done
 
@@ -336,4 +337,4 @@ clean:
 	+@$(RUN_SESSION) "tam-twig: clean" $(MAKE) --no-print-directory _clean
 
 _clean:
-	@$(RUN_STAGE) "Remove build output" rm -rf build
+	@$(RUN_STAGE) "Remove build output" rm -rf build src/commands/tam-macro/build

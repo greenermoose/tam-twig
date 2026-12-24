@@ -17,9 +17,11 @@ function M.dirs()
   return { H.ROOT .. "/src/commands", M.stem() .. "/src/commands" }
 end
 
--- The source script of a command, from tam-twig first, then tam-stem.
+-- The source script or compiled binary of a command, from tam-twig first, then tam-stem.
 function M.path(name)
   for _, dir in ipairs(M.dirs()) do
+    local built = dir .. "/" .. name .. "/build/" .. name
+    if H.isfile(built) then return built end
     local exe = dir .. "/" .. name .. "/" .. name
     if H.isfile(exe) then return exe end
   end
@@ -41,7 +43,8 @@ function M.scan()
   for _, dir in ipairs(M.dirs()) do
     if H.isdir(dir) then
       for _, name in ipairs(H.listdir(dir)) do
-        local exe = dir .. "/" .. name .. "/" .. name
+        local built = dir .. "/" .. name .. "/build/" .. name
+        local exe = H.isfile(built) and built or (dir .. "/" .. name .. "/" .. name)
         if not seen[name] and H.isfile(exe) then
           seen[name] = true
           out[#out + 1] = { name = name, exe = exe }

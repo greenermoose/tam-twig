@@ -1,21 +1,36 @@
 TEXT MACROS
 
-tam-macro assigns Meta + Alt + a key to text. The explorer provides the
-editor; add, remove, list, replace (JSON on stdin), and sync provide the same
-backend for command-line clients.
+tam-macro is a standalone C command (linked against libtam-actions,
+libtam-keymap, and libtam, with no Lua, FFI, or libxkbcommon dependency)
+that assigns Meta + Alt + a key to text. `add`, `remove`, `list`,
+`replace` (JSON on stdin), `sync`, `import [--preview]`, and `export
+[--output <path>]` provide the CLI backend.
 
-Keys are validated by libxkbcommon. Punctuation and aliases are normalized: /
-and slash identify one assignment; Backspace, Return, F24, KP_Enter, and
-XF86AudioMute are supported. code:38 selects a physical XKB keycode. Record
-key captures a key under compositor shortcut inhibition; shifted/keypad keys
-use physical codes. Generated commands use canonical names and shell quoting.
-Macro text never becomes executable code.
+Keys are validated by libtam-actions. Punctuation and aliases are
+normalized: `/` and `slash` identify one assignment; `Backspace`,
+`Return`, `F24`, `KP_Enter`, and `XF86AudioMute` are supported; `code:38`
+selects a physical XKB keycode. Macro text never becomes executable code.
 
-Saving validates the complete list, rejects stale editor snapshots, locks
-against concurrent writes, writes `tam-pane/macros.lua` and `macros.json`
-atomically, and reloads `tam-pane` via `tam-pane msg reload`. A failed save
-restores the previous files. `sync --pane-only` regenerates `tam-pane/macros.lua`
+Without a user actions file (`$TAMLINUX_ACTIONS_FILE` or
+`$XDG_CONFIG_HOME/tamlinux/actions`), tam-macro continues to read and
+write `macros.json`, generates `tam-pane/macros.lua` atomically, and
+reloads `tam-pane` via `tam-pane msg reload`. A failed save restores the
+previous files. `sync --pane-only` regenerates `tam-pane/macros.lua`
 offline for session startup before a compositor socket exists.
+
+`tam-macro import --preview` prints the validated merged actions file
+without touching disk. `tam-macro import` checks that the running
+`tam-pane` answers `tam-pane msg actions`, merges `macros.json` into the
+user actions file as `editor` text actions (`macro.<norm>`), removes
+`tam-pane/macros.lua`, reloads `tam-pane` (rolling back on failure), and
+leaves `macros.json` untouched as the way back. `tam-macro export` writes
+the macro entries from the actions file back to `macros.json` format (on
+stdout, or atomically to `--output <path>`).
+
+Once the user actions file exists, `list`, `add`, `remove`, `run`, and
+`sync` operate directly on the actions file without generating
+`tam-pane/macros.lua`, and legacy `replace` refuses without modifying
+either file.
 
 The runner queries `tam-pane msg focused` and asks `tam-pane msg insert-text`
 to deliver the UTF-8 text directly to the focused text input without touching
@@ -29,20 +44,14 @@ are rejected rather than queued into a potentially different target.
 Every other refusal (`sensitive`, `focus-changed`, `composing`, `locked`) and
 every uncertain result (timeout, protocol error, or unexpected reply) stops
 with one clear message and never falls back to paste, so no reply can cause
-two insertions. When clipboard fallback is used, the macro leaves its text on
-the clipboard without a timed restoration race, and a short post-dispatch
-grace period reduces clipboard contention.
+two insertions.
 
 
 VERIFICATION
 
 Run `make check` in `src/commands/tam-macro`.
-The Lua tests execute generated `tam-pane` bindings with a fake `tp` table and
-stubbed `tam-pane` IPC replies. Injection tests never send real keyboard input.
-
-Physical acceptance requires an ordinary editor, a browser text field and a
-terminal editor: Backspace, slash, other punctuation, keypad and function
-keys; short and held chords; rapid invocations; focus changes; Unicode and
-multiline text; edit, rename, delete and reload. Verify exact text and no
-unexpected window or monitor actions. Do not test multiline macros at a shell
-prompt.
+The tests exercise the compiled C binary with stubbed `tam-pane` and
+`tam-copy` commands on `PATH`, covering legacy `macros.json`, generated
+`tam-pane/macros.lua`, direct `insert-text`, `import --preview`, live
+`import` and rollback, idempotent second `import`, `export`, post-import
+`replace` refusal, and `ldd` linkage verification.

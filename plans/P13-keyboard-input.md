@@ -1,6 +1,6 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — In progress, 0.4.46+. Next: KB10 (waits on KB09 in tam-pane). Tamlinux P40 owns the
+**Status** — In progress, 0.4.47+. Next: KB20 (waits on KB17 in libtam). Tamlinux P40 owns the
 order across repositories.
 
 ## Goal
@@ -81,9 +81,9 @@ next free one and keep the KB number.
   unchanged. Each refusal shows one clear message. No reply can cause two
   insertions.
 
-### KB10 — Rewrite tam-macro in C and add import (0.4.36)
+### KB10 — Rewrite tam-macro in C and add import (0.4.47)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.47
 - **Who:** agent
 - **Needs:** KB06, KB08, KB09
 - **Claim:** src/commands/tam-macro/, src/desktop/session/session-owner.lua,
