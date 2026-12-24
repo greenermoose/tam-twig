@@ -193,7 +193,8 @@ S.test("invalid apple brightness stops before native authorization", function()
     T.eq(r.code, 2)
     local body = read(H.command_dir("tam-brightness-display-apple") .. "/tam-brightness-display-apple")
     T.eq(body:find("sudo ", 1, true) ~= nil, false)
-    T.contains(body, "/usr/bin/pkexec /usr/lib/tamlinux/asdcontrol")
+    T.contains(body, '"$pkexec_helper" /usr/lib/tamlinux/asdcontrol')
+    T.contains(body, "/tam-pkexec")
   end)
 end)
 
@@ -244,6 +245,10 @@ S.test("apple denial and failed retry in disposable instrumented body", function
     body = prepl(body, "-c $cached", "-f $cached")
     body = prepl(body, "-c $device", "-f $device")
     body = prepl(body, "awk -F: '/^\\/dev\\/(usb\\/)?hiddev/{ print $1; exit }'", "awk -F: '{ print $1; exit }'")
+    -- The command runs the tam-pkexec beside it; stand in one that keeps
+    -- pkexec as its child and passes the arguments through.
+    write(c.root .. "/tam-pkexec", "#!/bin/sh\n" .. c.bin .. "/pkexec \"$@\"\n")
+    P.run({ "chmod", "755", c.root .. "/tam-pkexec" })
     local script = c.root .. "/apple"
     write(script, body); P.run({ "chmod", "755", script })
     P.run({ "rm", "-f", c.bin .. "/asdcontrol" })
