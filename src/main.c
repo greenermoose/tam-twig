@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "agents-widget.h"
+#include "app-launch.h"
 #include "bar-widgets.h"
 #include "clock-widget.h"
 #include "calendar-widget.h"
@@ -294,11 +295,8 @@ static void close_action(atom_widget *widget, void *data)
 
 static void desktop_launch(atom_widget *widget, void *data)
 {
-	(void)widget;
-	const bool in_session = g_getenv("TAM_PANE_SOCKET") != NULL;
-	const char *argv[] = {"tam-app", "--", "/usr/bin/gtk-launch", data, NULL};
-	if (tam_spawn_detached(in_session ? argv : argv + 2) != 0)
-		perror("tam-dock: launch");
+	if (!app_launch(data, g_getenv("TAM_PANE_SOCKET") != NULL))
+		g_printerr("tam-dock: launch: cannot start %s\n", (const char *)data);
 	if (open_menu && atom_window(widget) == open_menu->menu)
 		close_menu();
 }

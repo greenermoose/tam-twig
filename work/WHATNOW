@@ -1,15 +1,16 @@
 WHATNOW
 
-Updated: 2026-12-24, with W91
+Updated: 2026-12-24, with W92
 
 STATE
+
+  0.4.42 on dev (W92): application buttons start with gio launch, and
+  terminal programs through tam-launch-terminal. Checked in VMs on Arch,
+  Alpine, Void and Gentoo.
 
   0.4.41 on dev (W91): the session passes a login's software drawing
   settings to systemd, so tam-dock and apps started from the menu get
   them. Checked in an Arch VM, not on a GeForce 9400M.
-
-  Open: tam-dock's application buttons call /usr/bin/gtk-launch, which
-  GTK-free systems do not have.
 
   0.4.40 on dev (W90): the session starts IBus with
   --emoji-extension=disable, which Void needs. No image or typing test.

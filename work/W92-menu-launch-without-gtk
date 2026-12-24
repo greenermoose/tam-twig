@@ -1,0 +1,44 @@
+W92 START MENU APPS WITHOUT GTK
+
+Date: 2026-12-24
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "Start the plan", after a plan for Tamlinux Plan 78 row 36d.
+
+CAUSE
+
+  tam-dock started application buttons with /usr/bin/gtk-launch, which
+  GTK-free systems do not have. The click closed the menu and nothing
+  started. GLib also knows no Tamlinux terminal, so a Terminal=true entry
+  such as tam-edit cannot be started by GIO alone.
+
+DONE, 0.4.42
+
+  - src/app-launch.c: entries start with gio launch through tam-app.
+  - Terminal=true entries go to tam-launch-terminal, with Path as the
+    directory and field codes dropped.
+  - tests/app-launch.c covers both routes and an unknown entry.
+
+VERIFIED
+
+  In VMs from the Arch, Alpine, Void and Gentoo images, with tam-dock built
+  in each: a pinned button and the Chromium, tam-edit, tam-math and terminal
+  entries opened. Before the change, on Arch, Chromium did not start. On
+  Arch the software drawing settings reached tam-dock, tam-math and
+  tam-edit. Session Lua suites pass.
+
+FAILED
+
+  - make test stops at two tam-shell Apple brightness tests, as before.
+  - The headless Go input smoke test failed once ("could not open menu
+    prompt") and then passed four times.
+  - Not tried: Gentoo's Manage Printing entry beyond opening a browser,
+    entries that take files, real hardware.
+
+HANDOFF
+
+  Images predate this; row 40 rebuilds them. No Tamlinux version includes
+  0.4.42 yet.

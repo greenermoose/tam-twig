@@ -105,3 +105,5 @@ GTK emoji extension (0.4.40). [W90](work/W90-ibus-no-emoji).
 2026-12-24: Claude Code `2.1.358` (Claude Sonnet 5.6) passed the software
 drawing settings to menu-started apps (0.4.41).
 [W91](work/W91-software-drawing-env).
+2026-12-24: Claude Code `2.1.358` (Claude Sonnet 5.6) started menu and pinned
+applications without GTK (0.4.42). [W92](work/W92-menu-launch-without-gtk).

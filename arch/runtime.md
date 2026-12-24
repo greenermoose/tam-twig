@@ -29,5 +29,6 @@ catalog and keeps the last valid one on read or validation failure.
 libtam runs guard and provider queries with deadlines and output caps
 while tam-atom continues handling input. Catalog changes discard jobs
 and results from the previous version. GIO discovers desktop entries. Application
-launches go through uwsm-app and gtk-launch. Catalog actions keep the
+launches go through tam-app and gio launch, so they need no GTK; terminal
+programs go through tam-launch-terminal. Catalog actions keep the
 product's shell action format and run in the graphical application slice.
