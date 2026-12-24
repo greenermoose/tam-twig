@@ -34,6 +34,8 @@ local function setup()
     if d == S.runtime or d == S.config or d == S.state then H.chmod("700", d) end
   end
   H.symlink(TAM_PANE_BIN, S.bin .. "/tam-pane")
+  H.write(S.bin .. "/hyprctl", "#!/bin/sh\necho 'hyprctl must not be called' >&2\nexit 99\n")
+  H.chmod("755", S.bin .. "/hyprctl")
   for _, command in ipairs(C.each()) do
     if H.executable(command.exe) then
       H.symlink(command.exe, S.bin .. "/" .. command.name)
@@ -53,7 +55,6 @@ local function setup()
   S.env = H.full_env({
     HOME = tmp, XDG_RUNTIME_DIR = S.runtime, XDG_CONFIG_HOME = S.config,
     XDG_STATE_HOME = S.state, TAMLINUX_SCREENSHOT_DIR = S.pictures,
-    TAMLINUX_MACRO_SKIP_RELOAD = "1",
     PATH = S.bin .. ":" .. (os.getenv("PATH") or ""),
     WLR_BACKENDS = "headless", WLR_HEADLESS_OUTPUTS = "2",
     WLR_RENDERER = "pixman",
@@ -61,18 +62,18 @@ local function setup()
   S.env.HYPRLAND_INSTANCE_SIGNATURE = nil
   S.env.WAYLAND_DISPLAY = nil
   S.env.TAM_PANE_SOCKET = nil
-  -- Generate tam-pane macros.lua before starting compositor
-  local r = H.run({ S.bin .. "/tam-macro", "sync" }, { env = S.env, timeout = 60 })
+  -- Generate tam-pane macros.lua offline before starting compositor
+  local r = H.run({ S.bin .. "/tam-macro", "sync", "--pane-only" }, { env = S.env, timeout = 60 })
   H.eq(r.code, 0, r.err)
   local pane_macros = S.config .. "/tamlinux/tam-pane/macros.lua"
   H.ok(H.isfile(pane_macros))
+  H.ok(not H.isfile(S.config .. "/tamlinux/hypr/macros.lua"))
   H.contains(H.read(pane_macros):lower(), "meta+alt+m")
   -- Start headless two-output tam-pane with the packaged tam-pane.lua
   S.proc = H.spawn({ TAM_PANE_BIN, "-c", TAM_PANE_LUA }, { env = S.env })
   local sock = wait_for_socket()
   S.env.TAM_PANE_SOCKET = tostring(sock)
   S.env.WAYLAND_DISPLAY = tostring(sock):match("([^/]*)$"):gsub("%.sock$", "")
-  S.env.TAMLINUX_MACRO_SKIP_RELOAD = nil
   msg("dispatch", "monitor", "focus", "HEADLESS-1")
 end
 

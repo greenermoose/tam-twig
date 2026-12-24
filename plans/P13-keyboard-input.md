@@ -1,6 +1,6 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — In progress, 0.4.44+. Next: KB02. Tamlinux P40 owns the
+**Status** — In progress, 0.4.45+. Next: KB06 (waits on KB04, KB05). Tamlinux P40 owns the
 order across repositories.
 
 ## Goal
@@ -48,9 +48,9 @@ next free one and keep the KB number.
   Caps then ' e, / s, / Shift s, Shift ' u and Shift ' Shift u give é ß
   ẞ ü Ü once each in the headless test, with one layout and with two.
 
-### KB02 — Remove Hyprland from tam-macro (0.4.34)
+### KB02 — Remove Hyprland from tam-macro (0.4.45)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.45
 - **Who:** agent
 - **Needs:** none
 - **Claim:** src/commands/tam-macro/, tests/test_tam_pane_controls.lua

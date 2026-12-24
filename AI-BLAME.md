@@ -111,3 +111,5 @@ applications without GTK (0.4.42). [W92](work/W92-menu-launch-without-gtk).
 brightness tests (0.4.43). [W93](work/W93-apple-brightness-tests).
 2026-12-24: Antigravity (agy) `1.6.4` (Gemini Neon Medium) completed KB01,
 using Menu as Compose everywhere (0.4.44). [W94](work/W94-compose-menu.md).
+2026-12-24: Antigravity (agy) `1.6.4` (Gemini Neon Medium) completed KB02,
+removing Hyprland from `tam-macro` (0.4.45). [W95](work/W95-remove-hyprland-tam-macro.md).

@@ -12,18 +12,14 @@ use physical codes. Generated commands use canonical names and shell quoting.
 Macro text never becomes executable code.
 
 Saving validates the complete list, rejects stale editor snapshots, locks
-against concurrent writes, writes atomically and checks Hyprland reload and
-configuration errors. A failed save restores the previous files. Assigned
-macro chords replace existing actions on those chords; the editor shows which
-action will be replaced. Retired macro chords remain in the generated cleanup
-list, so editing/deleting does not leave old bindings active.
+against concurrent writes, writes `tam-pane/macros.lua` and `macros.json`
+atomically, and reloads `tam-pane` via `tam-pane msg reload`. A failed save
+restores the previous files. `sync --pane-only` regenerates `tam-pane/macros.lua`
+offline for session startup before a compositor socket exists.
 
-The release handler waits up to two seconds for Meta, Alt, Control and Shift
-to be released, without blocking Hyprland. The triggering window identity is
-carried into the runner; a focus change cancels delivery, including during
-process startup. The runner copies UTF-8 text and uses native Hyprland key
-dispatch with explicit modifiers (Ctrl+V, or Shift+Insert in a terminal) and a
-paired release to the same application window. Concurrent invocations are
+The runner queries `tam-pane msg focused`, copies UTF-8 text via `tam-copy`,
+re-checks focus, and dispatches `tam-pane msg dispatch send_key_if_focused`
+with `Ctrl+v` (or `Ctrl+Shift+v` in a terminal). Concurrent invocations are
 rejected rather than queued into a potentially different target. A failed
 dispatch is never retried through another backend, because that can duplicate
 text.
@@ -40,14 +36,9 @@ interpretation belongs to the target application.
 
 VERIFICATION
 
-Run make check in commands/tam-macro from the repository root.
-The Lua tests execute generated bindings with a fake
-compositor, including held modifiers and focus changes. Injection tests never
-send real keyboard input.
-
-desktop/shell/services/keybindings/proof-macro-save loads an invisible Wayland
-editor and saves Backspace into temporary configuration. It never reloads
-Hyprland or injects text.
+Run `make check` in `src/commands/tam-macro`.
+The Lua tests execute generated `tam-pane` bindings with a fake `tp` table and
+stubbed `tam-pane` IPC replies. Injection tests never send real keyboard input.
 
 Physical acceptance requires an ordinary editor, a browser text field and a
 terminal editor: Backspace, slash, other punctuation, keypad and function

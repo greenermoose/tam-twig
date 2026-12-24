@@ -1,5 +1,5 @@
--- Lua port of test_tam_macro.py. Run: tam-moon tests/vendor/tam_test/run.lua <this file>
--- Or directly: tam-moon test_tam_macro.lua (prints PASS/FAIL via tam_test main).
+-- Lua tests for tam-macro. Run: lua tests/vendor/tam_test/run.lua <this file>
+-- Or directly: lua test_tam_macro.lua (prints PASS/FAIL via tam_test main).
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]+$") or "."
 local root = here .. "/../../../.."
 package.path = root .. "/tests/vendor/?/init.lua;" .. root .. "/tests/vendor/?.lua;" .. package.path
@@ -13,6 +13,15 @@ end
 local CMD = realpath(here .. "/../tam-macro")
 local M = dofile(CMD)
 
+local function make_failing_hyprctl(dir)
+  local bin = dir .. "/no-hypr-bin"
+  P.run({ "mkdir", "-p", bin })
+  local stub = bin .. "/hyprctl"
+  P.write(stub, "#!/bin/sh\necho 'hyprctl must not be called' >&2\nexit 99\n")
+  P.run({ "chmod", "+x", stub })
+  return bin
+end
+
 local function base_env(dir)
   local env = {}
   local r = P.run({ "env", "-0" })
@@ -20,11 +29,11 @@ local function base_env(dir)
     local k, v = entry:match("^([^=]+)=(.*)$")
     if k then env[k] = v end
   end
+  env.PATH = make_failing_hyprctl(dir) .. ":" .. (env.PATH or "")
   env.TAM_PANE_SOCKET = nil
-  env.HYPRLAND_INSTANCE_SIGNATURE = nil
+  env.WAYLAND_DISPLAY = nil
   env.TAMLINUX_MACRO_ENTRY = nil
   env.TAMLINUX_MACROS_FILE = dir .. "/macros.json"
-  env.TAMLINUX_HYPR_MACROS_FILE = dir .. "/macros.lua"
   env.TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua"
   env.TAMLINUX_MACRO_SKIP_RELOAD = "1"
   env.XDG_RUNTIME_DIR = dir
@@ -39,18 +48,17 @@ local function run_cmd(env, ...)
 end
 local S = T.suite("tam-macro")
 
-S.test("startup sync regenerates only pane bindings", function()
+S.test("startup sync --pane-only works offline without socket or hyprctl", function()
   T.with_tempdir(function(dir)
     local env = base_env(dir)
-    write(dir .. "/macros.json", M.json.encode({ M.json.array({ { key = "m", text = "hello", description = "Greeting" } })[1] }))
-    -- write explicit JSON instead (array marking above is awkward)
+    env.TAMLINUX_MACRO_SKIP_RELOAD = nil
     write(dir .. "/macros.json", '[{"key":"m","text":"hello","description":"Greeting"}]')
-    write(dir .. "/macros.lua", "existing Hyprland bindings")
     local r = run_cmd(env, "sync", "--pane-only")
     T.eq(r.code, 0, r.stderr)
     T.contains(read(dir .. "/pane.lua"), "Meta+Alt+m")
     T.contains(read(dir .. "/pane.lua"), ", true)")
-    T.eq(read(dir .. "/macros.lua"), "existing Hyprland bindings")
+    local f = io.open(dir .. "/hypr/macros.lua", "rb")
+    T.eq(f, nil)
   end)
 end)
 
@@ -87,15 +95,16 @@ S.test("add and list macro", function()
     T.eq(r.code, 0); T.contains(r.stdout, "No macros configured")
     r = run_cmd(env, "add", "M", "Hello world!", "--desc", "Greeting")
     T.eq(r.code, 0, r.stderr)
+    env.TAMLINUX_MACRO_SKIP_RELOAD = nil
     r = run_cmd(env, "list")
     T.eq(r.code, 0); T.contains(r.stdout, 'Meta + Alt + M (Greeting): "Hello world!"')
     r = run_cmd(env, "list", "--json")
     T.eq(r.code, 0)
     local data = M.json.loads(r.stdout)
     T.eq(#data, 1); T.eq(data[1].key, "M"); T.eq(data[1].description, "Greeting"); T.eq(data[1].text, "Hello world!")
-    local lua = read(dir .. "/macros.lua")
-    T.contains(lua, 'hl.bind("META + ALT + m",')
-    T.contains(lua, 'description = "Macro: Greeting"')
+    local lua = read(dir .. "/pane.lua")
+    T.contains(lua, 'tp.bind("Meta+Alt+m",')
+    T.contains(lua, 'desc = "Macro: Greeting"')
   end)
 end)
 
@@ -117,10 +126,9 @@ S.test("remove macro", function()
     T.eq(run_cmd(env, "remove", "A").code, 0)
     local data = M.json.loads(run_cmd(env, "list", "--json").stdout)
     T.eq(#data, 1); T.eq(data[1].key, "B")
-    local lua = read(dir .. "/macros.lua")
-    T.not_contains(lua, 'hl.bind("META + ALT + a"')
-    T.contains(lua, 'hl.unbind("SUPER + ALT + a")')
-    T.contains(lua, 'hl.bind("META + ALT + b"')
+    local lua = read(dir .. "/pane.lua")
+    T.not_contains(lua, 'tp.bind("Meta+Alt+a"')
+    T.contains(lua, 'tp.bind("Meta+Alt+b"')
   end)
 end)
 
@@ -138,7 +146,7 @@ S.test("sync command", function()
     write(dir .. "/macros.json", '[{"key":"T","description":"Test","text":"Test sync"}]')
     local r = run_cmd(env, "sync")
     T.eq(r.code, 0, r.stderr)
-    T.contains(read(dir .. "/macros.lua"), 'hl.bind("META + ALT + t"')
+    T.contains(read(dir .. "/pane.lua"), 'tp.bind("Meta+Alt+t"')
   end)
 end)
 
@@ -149,7 +157,7 @@ S.test("generated binding preserves packaged wrapper path", function()
     env.TAMLINUX_MACRO_ENTRY = "/home/example/.local/bin/tam-macro"
     local r = run_cmd(env, "sync")
     T.eq(r.code, 0, r.stderr)
-    T.contains(read(dir .. "/macros.lua"), "/home/example/.local/bin/tam-macro run t")
+    T.contains(read(dir .. "/pane.lua"), "/home/example/.local/bin/tam-macro run t")
   end)
 end)
 
@@ -164,7 +172,7 @@ S.test("generated binding preserves symlinked entry path", function()
     local stable_cmd = dir .. "/tamlinux/tam-macro"
     local r = P.run({ stable_cmd, "sync" }, { env = env, clear_env = true, timeout = 10 })
     T.eq(r.code, 0, r.stderr)
-    local content = read(dir .. "/macros.lua")
+    local content = read(dir .. "/pane.lua")
     T.contains(content, stable_cmd .. " run t")
     T.not_contains(content, "versions/abc123")
   end)
@@ -175,12 +183,33 @@ S.test("sync maps punctuation to xkb keysyms", function()
     local env = base_env(dir)
     write(dir .. "/macros.json", '[{"key":"/","description":"Exit command","text":"/exit"},{"key":".","description":"Dot","text":"..."}]')
     T.eq(run_cmd(env, "sync").code, 0)
-    local c = read(dir .. "/macros.lua")
-    T.contains(c, 'hl.bind("META + ALT + slash"')
+    local c = read(dir .. "/pane.lua")
+    T.contains(c, 'tp.bind("Meta+Alt+slash"')
     T.contains(c, "run slash")
-    T.contains(c, 'hl.bind("META + ALT + period"')
-    T.not_contains(c, "META + ALT + /")
-    T.not_contains(c, "META + ALT + .")
+    T.contains(c, 'tp.bind("Meta+Alt+period"')
+    T.not_contains(c, "Meta+Alt+/")
+    T.not_contains(c, "Meta+Alt+.")
+  end)
+end)
+
+S.test("generated pane lua is byte-identical", function()
+  local orig_getenv = os.getenv
+  T.with_patch(os, "getenv", function(k)
+    if k == "TAMLINUX_MACRO_ENTRY" then return "/usr/bin/tam-macro" end
+    return orig_getenv(k)
+  end, function()
+    local macros = M.validate_macros({
+      { key = "m", text = "hello", description = "Greeting" },
+      { key = "/", text = "/exit", description = 'Quote " and \\' },
+      { key = "code:38", text = "a", description = "" },
+    })
+    local expected = table.concat({
+      "-- Generated by tam-macro for tam-pane. Meta+Alt assignments take precedence.",
+      'tp.bind("Meta+Alt+m", tp.dsp.spawn("/usr/bin/tam-macro run m", true), { release = true, desc = "Macro: Greeting" })',
+      'tp.bind("Meta+Alt+slash", tp.dsp.spawn("/usr/bin/tam-macro run slash", true), { release = true, desc = "Macro: Quote \\" and \\\\" })',
+      'tp.bind("Meta+Alt+code:38", tp.dsp.spawn("/usr/bin/tam-macro run code:38", true), { release = true, desc = "Macro: CODE:38" })',
+    }, "\n") .. "\n"
+    T.eq(M.generated_pane_lua(macros), expected)
   end)
 end)
 
@@ -189,7 +218,7 @@ S.test("generated lua has no blocking calls", function()
     local env = base_env(dir)
     write(dir .. "/macros.json", '[{"key":"C","description":"Continue","text":"continue"}]')
     T.eq(run_cmd(env, "sync").code, 0)
-    local c = read(dir .. "/macros.lua")
+    local c = read(dir .. "/pane.lua")
     T.not_contains(c, "io.popen"); T.not_contains(c, "os.execute")
     T.not_contains(c, ":close()"); T.not_contains(c, ":read()")
     T.contains(c, "{ release = true,")
@@ -198,18 +227,20 @@ end)
 
 S.test("active window is terminal", function()
   local stdout = ""
-  T.with_patch(M._deps, "run", function(argv, opts) return { code = 0, stdout = stdout, stderr = "" } end, function()
-  T.with_patch(M, "using_tam_pane", function() return false end, function()
-    stdout = '{"tags":["default-opacity*","terminal*"],"class":"other"}'
-    T.eq(M.active_window_is_terminal(), true)
+  T.with_patch(M._deps, "run", function(argv, opts)
+    T.eq(argv[1], "tam-pane")
+    T.eq(argv[2], "msg")
+    T.eq(argv[3], "focused")
+    return { code = 0, stdout = stdout, stderr = "" }
+  end, function()
     for _, cls in ipairs({ "Foot", "tam-last" }) do
-      stdout = M.json.encode({ tags = M.json.array({}), class = cls })
+      stdout = "window\tid=0x1\tapp_id=" .. cls .. "\ttitle=Shell\n"
       T.eq(M.active_window_is_terminal(), true)
     end
-    stdout = '{"tags":[],"class":"cursor"}'
+    stdout = "window\tid=0x1\tapp_id=cursor\ttitle=Editor\n"
     T.eq(M.active_window_is_terminal(), false)
   end)
-  end)
+  T.eq(M.window_is_terminal({ tags = { "default-opacity*", "terminal*" }, class = "other" }), true)
 end)
 
 S.test("named and symbol keys share identity", function()
@@ -253,8 +284,8 @@ S.test("replace renames and rejects stale or duplicate data", function()
     local new = '[{"key":"Backspace","text":"bye","description":""}]'
     T.eq(replace_cmd(env, new, old).code, 0)
     T.eq(M.json.loads(read(dir .. "/macros.json"))[1].key, "BACKSPACE")
-    T.contains(read(dir .. "/macros.lua"), 'hl.unbind("SUPER + ALT + slash")')
-    T.not_contains(read(dir .. "/macros.lua"), 'hl.bind("META + ALT + slash"')
+    T.contains(read(dir .. "/pane.lua"), 'tp.bind("Meta+Alt+BackSpace"')
+    T.not_contains(read(dir .. "/pane.lua"), 'tp.bind("Meta+Alt+slash"')
     local before = read(dir .. "/macros.json")
     T.neq(replace_cmd(env, old, old).code, 0)
     T.neq(replace_cmd(env, '[{"key":"/","text":"hello","description":""},{"key":"SLASH","text":"duplicate"}]', new).code, 0)
@@ -262,22 +293,23 @@ S.test("replace renames and rejects stale or duplicate data", function()
   end)
 end)
 
-S.test("generated lua executes and quotes data", function()
+S.test("generated pane lua executes and quotes data", function()
   T.with_tempdir(function(dir)
     local raw = M.json.array({})
     for _, k in ipairs({ "/", "Backspace", "'", '"', ";", "\\", "`", "$", "(", "+", "code:38" }) do
       raw[#raw + 1] = { key = k, text = "arbitrary text", description = "quote \" newline\nbackslash \\ café" }
     end
     local macros = M.validate_macros(raw)
-    local lua = M.generated_lua(macros)
-    local harness = "local bindings = {}\nlocal dispatched = nil\nhl = { get_active_window = function() return {address='0x1'} end, is_key_down = function() return false end, exec_cmd = function(c) dispatched = c end, unbind = function(k) bindings[k] = nil end, bind = function(k,c,o) bindings[k] = {c,o} end }\n"
+    local lua = M.generated_pane_lua(macros)
+    local harness = "local bindings = {}\ntp = { dsp = { spawn = function(c, s) return { cmd = c, shell = s } end }, bind = function(k, a, o) bindings[k] = { a, o } end }\n"
     local checks = {}
     for _, m in ipairs(macros) do
       local key = M.to_xkb_keysym(m.key)
-      local command = M.shlex_join({ CMD, "run", key }) .. " --target 0x1"
-      checks[#checks + 1] = "bindings[" .. M.lua_string("META + ALT + " .. key) .. "][1]()"
-      checks[#checks + 1] = "assert(dispatched == " .. M.lua_string(command) .. ")"
-      checks[#checks + 1] = "assert(bindings[" .. M.lua_string("META + ALT + " .. key) .. "][2].description == " .. M.lua_string("Macro: " .. m.description) .. ")"
+      local command = M.shlex_join({ CMD, "run", key })
+      checks[#checks + 1] = "local b = bindings[" .. M.lua_string("Meta+Alt+" .. key) .. "]"
+      checks[#checks + 1] = "assert(b ~= nil)"
+      checks[#checks + 1] = "assert(b[1].cmd == " .. M.lua_string(command) .. " and b[1].shell == true)"
+      checks[#checks + 1] = "assert(b[2].release == true and b[2].desc == " .. M.lua_string("Macro: " .. m.description) .. ")"
     end
     write(dir .. "/harness.lua", harness .. lua .. table.concat(checks, "\n"))
     local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
@@ -285,44 +317,12 @@ S.test("generated lua executes and quotes data", function()
   end)
 end)
 
-S.test("binding waits for modifiers and cancels on focus change", function()
-  T.with_tempdir(function(dir)
-    local lua = M.generated_lua({ { key = "BACKSPACE", text = "hi", description = "" } })
-    local harness = [[local callback, timer
-local held, address, sent, notices = true, '0x1', 0, 0
-hl = {
-  get_active_window = function() return {address=address} end,
-  is_key_down = function() return held end,
-  exec_cmd = function(c) if c:match('^notify%-send ') then notices=notices+1 else sent=sent+1 end end,
-  timer = function(f, opts) assert(opts.timeout == 20); timer=f end,
-  unbind = function() end,
-  bind = function(k, f, opts) callback=f end
-}
-]]
-    local checks = [[
-callback(); assert(sent == 0 and timer ~= nil)
-held=false; timer(); assert(sent == 1)
-held=true; callback(); address='0x2'; held=false; timer(); assert(sent == 1 and notices == 1)
-address='0x1'; held=true; callback(); for i=1,99 do timer() end
-assert(sent == 1 and notices == 2)
-]]
-    write(dir .. "/harness.lua", harness .. lua .. checks)
-    local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
-    T.eq(r.code, 0, r.stderr)
-  end)
-end)
-
 local function with_env_vars(map, fn)
-  local saved = {}
-  for k, v in pairs(map) do saved[k] = { had = os.getenv(k) ~= nil, val = os.getenv(k) }; end
-  -- os.getenv is read-only from Lua; instead M functions read env via os.getenv,
-  -- so patch it.
   local fake = {}
-  for k in pairs(map) do fake[k] = map[k] end
-  fake.TAM_PANE_SOCKET = nil; fake.HYPRLAND_INSTANCE_SIGNATURE = nil
+  for k, v in pairs(map) do fake[k] = v end
   local orig = os.getenv
   return T.with_patch(os, "getenv", function(k)
-    if k == "TAM_PANE_SOCKET" or k == "HYPRLAND_INSTANCE_SIGNATURE" then return nil end
+    if k == "TAM_PANE_SOCKET" or k == "WAYLAND_DISPLAY" then return nil end
     if fake[k] ~= nil then return fake[k] end
     return orig(k)
   end, fn)
@@ -332,8 +332,8 @@ S.test("failed reload restores both files", function()
   T.with_tempdir(function(dir)
     local env = base_env(dir)
     run_cmd(env, "add", "A", "old")
-    local before = { read(dir .. "/macros.json"), read(dir .. "/macros.lua") }
-    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_HYPR_MACROS_FILE = dir .. "/macros.lua", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
+    local before = { read(dir .. "/macros.json"), read(dir .. "/pane.lua") }
+    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
       T.with_patch(M._deps, "reload_config", function() error({ __tam_error = true, msg = "reload failed" }, 0) end, function()
         local ok, err = pcall(function() M.commit_macros({ { key = "B", text = "new" } }) end)
         T.eq(ok, false)
@@ -341,7 +341,7 @@ S.test("failed reload restores both files", function()
       end)
     end)
     T.eq(read(dir .. "/macros.json"), before[1])
-    T.eq(read(dir .. "/macros.lua"), before[2])
+    T.eq(read(dir .. "/pane.lua"), before[2])
   end)
 end)
 
@@ -350,17 +350,17 @@ S.test("restore failure still restores other file and reports recovery", functio
     local env = base_env(dir)
     run_cmd(env, "add", "A", "old")
     local old_json = read(dir .. "/macros.json")
-    local hypr_file = dir .. "/macros.lua"
+    local pane_file = dir .. "/pane.lua"
     local writes = {}
     local orig_write = M._deps.atomic_write
     local counting = function(path, content)
       writes[#writes + 1] = path
       local n = 0
       for _, p in ipairs(writes) do if p == path then n = n + 1 end end
-      if path == hypr_file and n == 2 then error({ __tam_error = true, msg = "restore denied" }, 0) end
+      if path == pane_file and n == 2 then error({ __tam_error = true, msg = "restore denied" }, 0) end
       return orig_write(path, content)
     end
-    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_HYPR_MACROS_FILE = dir .. "/macros.lua", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
+    with_env_vars({ TAMLINUX_MACROS_FILE = dir .. "/macros.json", TAMLINUX_PANE_MACROS_FILE = dir .. "/pane.lua", TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
       T.with_patch(M._deps, "atomic_write", counting, function()
         T.with_patch(M._deps, "reload_config", function() error({ __tam_error = true, msg = "reload failed" }, 0) end, function()
           local ok, err = pcall(function() M.commit_macros({ { key = "B", text = "new" } }) end)
@@ -376,45 +376,22 @@ S.test("restore failure still restores other file and reports recovery", functio
   end)
 end)
 
-S.test("failed key release is reported after dispatch failure", function()
-  T.with_tempdir(function(dir)
-    with_env_vars({ XDG_RUNTIME_DIR = dir, TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
-      local fake = function(cmd, opts)
-        if cmd[1] == "hyprctl" and cmd[2] == "activewindow" then
-          return { code = 0, stdout = '{"address":"0x1","class":"editor"}', stderr = "" }
-        end
-        if cmd[1] == "hyprctl" and cmd[2] == "dispatch" then
-          error({ __tam_error = true, msg = "timed out after 5 seconds" }, 0)
-        end
-        return { code = 0, stdout = "ok", stderr = "" }
-      end
-      T.with_patch(M._deps, "run", fake, function()
-        T.with_patch(M._deps, "sleep", function() end, function()
-          local ok, err = pcall(function() M.inject_text("private text", "0x1") end)
-          T.eq(ok, false)
-          T.contains((type(err) == "table" and err.msg) or tostring(err), "key release also failed")
-        end)
-      end)
-    end)
-  end)
-end)
-
 local function injection(dir, o)
   o = o or {}
   local calls, probes = {}, {}
   local fake = function(cmd, opts)
     calls[#calls + 1] = { cmd = cmd, opts = opts }
-    if cmd[1] == "hyprctl" and cmd[2] == "activewindow" then
+    if cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "focused" then
       probes[#probes + 1] = true
       local address = (o.focus_change and #probes > 1) and "0x2" or "0x1"
       local cls = o.terminal and "foot" or "editor"
-      return { code = 0, stdout = '{"address":"' .. address .. '","class":"' .. cls .. '"}', stderr = "" }
+      return { code = 0, stdout = "window\tid=" .. address .. "\tapp_id=" .. cls .. "\ttitle=App\n", stderr = "" }
     end
     if cmd[1] == "tam-copy" and o.clipboard_error then
       error({ __tam_error = true, msg = "Command 'tam-copy' returned non-zero exit status 1." }, 0)
     end
-    if o.down_error and cmd[1] == "hyprctl" and cmd[2] == "dispatch" and cmd[3]:find('"down"', 1, true) then
-      error({ __tam_error = true, msg = "timed out" }, 0)
+    if o.dispatch_error and cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "dispatch" then
+      return { code = 1, stdout = "", stderr = "tam-pane msg: dispatch failed\n" }
     end
     return { code = 0, stdout = "ok\n", stderr = "" }
   end
@@ -430,7 +407,7 @@ local function injection(dir, o)
   return calls, err
 end
 
-S.test("inject gui and terminal balance keys and preserve text", function()
+S.test("inject gui and terminal dispatch send_key_if_focused and preserve text", function()
   T.with_tempdir(function(dir)
     for _, terminal in ipairs({ false, true }) do
       local calls, err = injection(dir, { terminal = terminal })
@@ -439,16 +416,15 @@ S.test("inject gui and terminal balance keys and preserve text", function()
       local dispatches = {}
       for _, c in ipairs(calls) do
         if c.cmd[1] == "tam-copy" then copied = c end
-        if c.cmd[1] == "hyprctl" and c.cmd[2] == "dispatch" then dispatches[#dispatches + 1] = c.cmd[3] end
+        if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
+          dispatches[#dispatches + 1] = c.cmd
+        end
       end
       T.eq(copied.opts.stdin, "hello\n世界")
-      T.eq(#dispatches, 2)
-      T.contains(dispatches[1], '"down"'); T.contains(dispatches[2], '"up"')
-      for _, d in ipairs(dispatches) do
-        T.contains(d, '"address:0x1"')
-        T.contains(d, terminal and '"CTRL SHIFT"' or '"CTRL"')
-        T.contains(d, '"V"')
-      end
+      T.eq(#dispatches, 1)
+      T.eq(dispatches[1][4], "send_key_if_focused")
+      T.eq(dispatches[1][5], "0x1")
+      T.eq(dispatches[1][6], terminal and "Ctrl+Shift+v" or "Ctrl+v")
     end
   end)
 end)
@@ -459,23 +435,77 @@ S.test("focus change and clipboard failure do not paste", function()
       local calls, err = injection(dir, o)
       T.neq(err, nil)
       for _, c in ipairs(calls) do
-        T.is_false(c.cmd[1] == "hyprctl" and c.cmd[2] == "dispatch")
+        T.is_false(c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch")
       end
     end
   end)
 end)
 
-S.test("timeout still releases without retrying paste", function()
+S.test("dispatch failure does not retry paste", function()
   T.with_tempdir(function(dir)
-    local calls, err = injection(dir, { down_error = true })
+    local calls, err = injection(dir, { dispatch_error = true })
     T.neq(err, nil)
-    local dispatches = {}
+    T.contains((type(err) == "table" and err.msg) or tostring(err), "dispatch failed")
+    local dispatches = 0
     for _, c in ipairs(calls) do
-      if c.cmd[1] == "hyprctl" and c.cmd[2] == "dispatch" then dispatches[#dispatches + 1] = c.cmd[3] end
+      if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
+        dispatches = dispatches + 1
+      end
       T.is_false(c.cmd[1] == "wtype")
+      T.is_false(c.cmd[1] == "hyprctl")
     end
-    T.eq(#dispatches, 2)
-    T.contains(dispatches[#dispatches], '"up"')
+    T.eq(dispatches, 1)
+  end)
+end)
+
+S.test("live commands without a session name the missing tam-pane socket", function()
+  T.with_tempdir(function(dir)
+    local env = base_env(dir)
+    env.TAMLINUX_MACRO_SKIP_RELOAD = nil
+    write(dir .. "/macros.json", '[{"key":"M","text":"hello","description":"Greeting"}]')
+
+    local r_list = run_cmd(env, "list")
+    T.eq(r_list.code, 0, r_list.stderr)
+    T.contains(r_list.stdout, 'Meta + Alt + M (Greeting): "hello"')
+
+    local r_sync_offline = run_cmd(env, "sync", "--pane-only")
+    T.eq(r_sync_offline.code, 0, r_sync_offline.stderr)
+
+    local r_sync = run_cmd(env, "sync")
+    T.neq(r_sync.code, 0)
+    T.contains(r_sync.stderr, "tam-pane")
+    T.contains(r_sync.stderr:lower(), "socket")
+    T.not_contains(r_sync.stderr, "hyprctl")
+
+    local r_add = run_cmd(env, "add", "N", "next")
+    T.neq(r_add.code, 0)
+    T.contains(r_add.stderr, "tam-pane")
+    T.contains(r_add.stderr:lower(), "socket")
+    T.not_contains(r_add.stderr, "hyprctl")
+
+    local r_remove = run_cmd(env, "remove", "M")
+    T.neq(r_remove.code, 0)
+    T.contains(r_remove.stderr, "tam-pane")
+    T.contains(r_remove.stderr:lower(), "socket")
+    T.not_contains(r_remove.stderr, "hyprctl")
+
+    local r_replace = replace_cmd(env, '[{"key":"N","text":"next","description":""}]', '[{"key":"M","text":"hello","description":"Greeting"}]')
+    T.neq(r_replace.code, 0)
+    T.contains(r_replace.stderr, "tam-pane")
+    T.contains(r_replace.stderr:lower(), "socket")
+    T.not_contains(r_replace.stderr, "hyprctl")
+
+    local r_run = run_cmd(env, "run", "M")
+    T.neq(r_run.code, 0)
+    T.contains(r_run.stderr, "tam-pane")
+    T.contains(r_run.stderr:lower(), "socket")
+    T.not_contains(r_run.stderr, "hyprctl")
+
+    env.XDG_RUNTIME_DIR = nil
+    local r_run_no_runtime = run_cmd(env, "run", "M")
+    T.neq(r_run_no_runtime.code, 0)
+    T.contains(r_run_no_runtime.stderr, "tam-pane")
+    T.contains(r_run_no_runtime.stderr:lower(), "socket")
   end)
 end)
 

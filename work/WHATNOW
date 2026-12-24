@@ -1,8 +1,18 @@
 WHATNOW
 
-Updated: 2026-12-24, with W94
+Updated: 2026-12-24, with W95
 
 STATE
+
+  0.4.45 on dev (W95): KB02 done. Removed all Hyprland generation, reload,
+  cleanup, active-window and dispatch code from tam-macro (D328). Kept
+  byte-identical tam-pane/macros.lua generation, locking, stale-edit refusal,
+  validation, atomic writes, rollback, offline list and sync --pane-only, and
+  propagated tam-pane msg stderr so live commands without a session name the
+  missing tam-pane socket. Checked with src/commands/tam-macro make check
+  (with a failing hyprctl first on PATH) and full make test. KT1 is now ready
+  (KB01, KB02, KB03 done); next tam-twig keyboard slice KB06 waits on KB04
+  and KB05.
 
   0.4.44 on dev (W94): KB01 done. Both kb_options branches in tam-pane.lua
   and the bare tam-input default use compose:menu, keeping
