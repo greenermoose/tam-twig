@@ -11,8 +11,11 @@ menus already get editing behavior from their widgets. Running
 
 The clean Arch profile starts the native engine by default. It uses
 libtam-keymap for symbols and for Compose and dead-key sequences.
-Caps Lock acts as Compose. Press it, then apostrophe, then e to type é.
-No language dictionary or candidate window is needed for this engine.
+The session and `tam-input` both use `compose:menu` (no physical Menu
+key is required), leaving Caps Lock for the one-handed chord composer,
+which forwards Compose for accented marks. Press Caps Lock, then
+apostrophe, then e to type é. No language dictionary or candidate
+window is needed for this engine.
 
 The client listens to input-method-v2 and grabs the keyboard for an
 active editor. It checks the advertised keymap against the session

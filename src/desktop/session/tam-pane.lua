@@ -30,7 +30,7 @@ local native_browser = tp.read_file("/usr/share/chromium-tamlinux/profile") == "
 local input_method = (tp.read_file("/etc/tamlinux/input-method") or "native"):match("^%s*(%S+)")
 local kb_layout = vconsole.XKBLAYOUT or "us"
 local kb_variant = vconsole.XKBVARIANT or ""
-local kb_options = native_browser and "compose:caps" or "compose:menu,shift:both_capslock_cancel"
+local kb_options = native_browser and "compose:menu" or "compose:menu,shift:both_capslock_cancel"
 local lead_layout = kb_layout:match("^[^,]*") or ""
 if lead_layout ~= "" and non_latin_layouts:find(" " .. lead_layout .. " ", 1, true) then
   kb_layout = "us," .. kb_layout

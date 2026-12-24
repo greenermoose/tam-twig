@@ -1,7 +1,7 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — Planned, 0.4.33 to 0.4.39. Next: KB01, then KB02. They are
-independent. Tamlinux P40 owns the order across repositories.
+**Status** — In progress, 0.4.44+. Next: KB02. Tamlinux P40 owns the
+order across repositories.
 
 ## Goal
 
@@ -32,9 +32,9 @@ order](https://github.com/greenermoose/tamlinux/blob/dev/plans/P40-keyboard-acti
 covers the other repositories. If other work has taken a version, use the
 next free one and keep the KB number.
 
-### KB01 — Use Menu as Compose everywhere (0.4.33)
+### KB01 — Use Menu as Compose everywhere (0.4.44)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.44
 - **Who:** agent
 - **Needs:** none
 - **Claim:** src/desktop/session/tam-pane.lua, src/desktop/input/,

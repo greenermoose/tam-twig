@@ -109,3 +109,5 @@ drawing settings to menu-started apps (0.4.41).
 applications without GTK (0.4.42). [W92](work/W92-menu-launch-without-gtk).
 2026-12-24: Claude Code `2.1.358` (Claude Sonnet 5.6) fixed the stale Apple
 brightness tests (0.4.43). [W93](work/W93-apple-brightness-tests).
+2026-12-24: Antigravity (agy) `1.6.4` (Gemini Neon Medium) completed KB01,
+using Menu as Compose everywhere (0.4.44). [W94](work/W94-compose-menu.md).

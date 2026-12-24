@@ -119,9 +119,11 @@ tp = {
   home = "",
   config_dir = "",
   read_file = function(path)
-    -- arg[2] selects the GTK-free profile with that input method.
-    if arg[2] and path == "/usr/share/chromium-tamlinux/profile" then return "native\n" end
-    if arg[2] and path == "/etc/tamlinux/input-method" then return arg[2] .. "\n" end
+    -- arg[2] selects the GTK-free profile with that input method (or "default").
+    -- arg[3] optionally overrides /etc/vconsole.conf XKBLAYOUT.
+    if arg[2] and arg[2] ~= "default" and path == "/usr/share/chromium-tamlinux/profile" then return "native\n" end
+    if arg[2] and arg[2] ~= "default" and path == "/etc/tamlinux/input-method" then return arg[2] .. "\n" end
+    if arg[3] and path == "/etc/vconsole.conf" then return "XKBLAYOUT=" .. arg[3] .. "\n" end
     local f, err = real_open(path, "rb")
     if not f then return nil, err end
     local data = f:read("*a"); f:close(); return data
@@ -132,7 +134,10 @@ tp = {
     local data = f:read("*a"); f:close()
     assert(load(data, "@" .. path, "t"))(); return true
   end,
-  config = function(t) print("CONFIG\t" .. tostring(t.terminal or "") .. "\t" .. tostring(t.cursor_theme or "")) end,
+  config = function(t)
+    print("CONFIG\t" .. tostring(t.terminal or "") .. "\t" .. tostring(t.cursor_theme or ""))
+    print("KB\t" .. tostring(t.kb_layout or "") .. "\t" .. tostring(t.kb_variant or "") .. "\t" .. tostring(t.kb_options or ""))
+  end,
   dsp = setmetatable({}, { __index = function(_, k) return function(v) return k .. ":" .. tostring(v or "") end end }),
   clear_binds = function() end,
   rule = function() end,
@@ -168,4 +173,23 @@ if hooks.startup then hooks.startup() end
   local ibus = H.run({ LUA, harness, user_lua, "ibus" }, { timeout = 10 })
   H.eq(ibus.code, 0, ibus.err)
   H.contains(ibus.out, "SPAWN\t/usr/bin/ibus-daemon --panel=/usr/lib/ibus/ibus-wayland --emoji-extension=disable\n")
+
+  -- KB01: both session branches use compose:menu, preserving shift cancel and group toggles.
+  local std_us = H.run({ LUA, harness, user_lua, "default", "us" }, { timeout = 10 })
+  H.eq(std_us.code, 0, std_us.err)
+  H.contains(std_us.out, "KB\tus\t\tcompose:menu,shift:both_capslock_cancel\n")
+
+  local std_ru = H.run({ LUA, harness, user_lua, "default", "ru" }, { timeout = 10 })
+  H.eq(std_ru.code, 0, std_ru.err)
+  H.contains(std_ru.out, "KB\tus,ru\t,\tcompose:menu,shift:both_capslock_cancel,grp:alts_toggle\n")
+
+  local nat_us = H.run({ LUA, harness, user_lua, "native", "us" }, { timeout = 10 })
+  H.eq(nat_us.code, 0, nat_us.err)
+  H.contains(nat_us.out, "KB\tus\t\tcompose:menu\n")
+  H.contains(nat_us.out, "SPAWN\t/usr/lib/tamlinux/current/bin/tam-input us  compose:menu\n")
+
+  local nat_ru = H.run({ LUA, harness, user_lua, "native", "ru" }, { timeout = 10 })
+  H.eq(nat_ru.code, 0, nat_ru.err)
+  H.contains(nat_ru.out, "KB\tus,ru\t,\tcompose:menu,grp:alt_shift_toggle\n")
+  H.contains(nat_ru.out, "SPAWN\t/usr/lib/tamlinux/current/bin/tam-input us,ru , compose:menu,grp:alt_shift_toggle\n")
 end)

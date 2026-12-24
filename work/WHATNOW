@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-24, with W92
+Updated: 2026-12-24, with W94
 
 STATE
+
+  0.4.44 on dev (W94): KB01 done. Both kb_options branches in tam-pane.lua
+  and the bare tam-input default use compose:menu, keeping
+  shift:both_capslock_cancel and the group toggles. Checked with
+  src/desktop/input make check, make test, and tam-pane make test-input
+  with TAM_TEST_INPUT. Next keyboard slice: KB02.
 
   0.4.42 on dev (W92): application buttons start with gio launch, and
   terminal programs through tam-launch-terminal. Checked in VMs on Arch,

@@ -146,10 +146,42 @@ static void global(void *d, struct wl_registry *r, uint32_t name,
 }
 static void removed(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener registry_events = {global, removed};
+static bool test_compose_spec(const struct tam_keymap_spec *spec) {
+  if (tam_keymap_compile(&map, spec, NULL) != TAM_KEYMAP_OK)
+    return false;
+  tam_keymap_state_init(&state);
+  tam_compose_init(&compose);
+  if (tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE) !=
+      TAM_KEYSYM_Multi_key)
+    return false;
+  if (tam_keymap_state_key_sym(&state, &map, KEY_CAPSLOCK) ==
+      TAM_KEYSYM_Multi_key)
+    return false;
+  static const struct {
+    uint32_t cp;
+    tam_keysym_t first;
+    tam_keysym_t second;
+  } cases[] = {
+      {0x00e9, '\'', 'e'},
+      {0x00df, '/', 's'},
+      {0x1e9e, '/', 'S'},
+      {0x00fc, '"', 'u'},
+      {0x00dc, '"', 'U'},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    uint32_t cp = 0;
+    tam_compose_reset(&compose);
+    if (!feed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), &cp) || cp ||
+        !feed(cases[i].first, &cp) || cp || !feed(cases[i].second, &cp) ||
+        cp != cases[i].cp)
+      return false;
+  }
+  return true;
+}
 static int test(void) {
   uint32_t cp;
   if (feed('x', &cp) ||
-      !feed(tam_keymap_state_key_sym(&state, &map, KEY_CAPSLOCK), &cp) ||
+      !feed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), &cp) ||
       !feed('\'', &cp) || !feed('e', &cp) || cp != 0xe9)
     return 1;
   if (!feed(TAM_KEYSYM_dead_tilde, &cp) || !feed('n', &cp) || cp != 0xf1)
@@ -160,6 +192,15 @@ static int test(void) {
   tam_keymap_state_set_mask(&state, &map, TAM_KEYMAP_MOD_CTRL, 0, 0, 0);
   if (feed(TAM_KEYSYM_Multi_key, &cp))
     return 4;
+  static const struct tam_keymap_spec specs[] = {
+      {"us", "", "compose:menu"},
+      {"us,de", "", "compose:menu,grp:alt_shift_toggle"},
+      {"us,de", "", "compose:menu,shift:both_capslock_cancel,grp:alt_shift_toggle"},
+  };
+  for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+    if (!test_compose_spec(&specs[i]))
+      return 6 + (int)i;
+  }
   puts("Compose, dead keys, cancellation and shortcut passthrough passed");
   return 0;
 }
@@ -168,7 +209,7 @@ int main(int argc, char **argv) {
   if (!testing && argc != 1 && argc != 4)
     return 2;
   struct tam_keymap_spec spec = {"us", "",
-                                 "compose:caps"};
+                                 "compose:menu"};
   if (argc == 4)
     spec = (struct tam_keymap_spec){argv[1], argv[2], argv[3]};
   if (tam_keymap_compile(&map, &spec, NULL) != TAM_KEYMAP_OK)
