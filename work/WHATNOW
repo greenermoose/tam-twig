@@ -1,8 +1,21 @@
 WHATNOW
 
-Updated: 2026-12-24, with W95
+Updated: 2026-12-24, with W96
 
 STATE
+
+  0.4.46 on dev (W96): KB06 done. `tam-macro` now calls `tam-pane msg
+  insert-text <0xID> <length>` first (D329). On `inserted`, it returns
+  without touching the clipboard. Only `no-editor`, `terminal-multiline`,
+  and an older `tam-pane` replying `unknown command` fall back to guarded
+  copy-and-paste, emitting a notice on stderr that the clipboard was
+  replaced. Every other refusal (`sensitive`, `focus-changed`, `composing`,
+  `locked`) and every uncertain result (timeout, unexpected stdout, or
+  other non-zero exit) stops with one clear message and never pastes.
+  Checked with `make -C src/commands/tam-macro check` (30/30) and full
+  `make test`. KT2 is now ready for Fred's desktop trial; next tam-twig
+  keyboard slice KB10 waits on KB09 in tam-pane (KB08 is done in libtam
+  0.35.0).
 
   0.4.45 on dev (W95): KB02 done. Removed all Hyprland generation, reload,
   cleanup, active-window and dispatch code from tam-macro (D328). Kept

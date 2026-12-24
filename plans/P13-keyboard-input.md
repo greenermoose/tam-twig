@@ -1,6 +1,6 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — In progress, 0.4.45+. Next: KB06 (waits on KB04, KB05). Tamlinux P40 owns the
+**Status** — In progress, 0.4.46+. Next: KB10 (waits on KB09 in tam-pane). Tamlinux P40 owns the
 order across repositories.
 
 ## Goal
@@ -64,9 +64,9 @@ next free one and keep the KB number.
   input and path. Live commands without a session name the missing tam-pane
   socket. List works offline.
 
-### KB06 — Deliver macros without the clipboard (0.4.35)
+### KB06 — Deliver macros without the clipboard (0.4.46)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.46
 - **Who:** agent
 - **Needs:** KB02, KB04, KB05
 - **Claim:** src/commands/tam-macro/

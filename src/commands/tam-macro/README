@@ -17,21 +17,21 @@ atomically, and reloads `tam-pane` via `tam-pane msg reload`. A failed save
 restores the previous files. `sync --pane-only` regenerates `tam-pane/macros.lua`
 offline for session startup before a compositor socket exists.
 
-The runner queries `tam-pane msg focused`, copies UTF-8 text via `tam-copy`,
-re-checks focus, and dispatches `tam-pane msg dispatch send_key_if_focused`
-with `Ctrl+v` (or `Ctrl+Shift+v` in a terminal). Concurrent invocations are
-rejected rather than queued into a potentially different target. A failed
-dispatch is never retried through another backend, because that can duplicate
-text.
+The runner queries `tam-pane msg focused` and asks `tam-pane msg insert-text`
+to deliver the UTF-8 text directly to the focused text input without touching
+the clipboard. Only `no-editor`, `terminal-multiline`, or an older `tam-pane`
+that does not know `insert-text` falls back to guarded copy-and-paste: it
+copies UTF-8 text via `tam-copy`, re-checks focus, dispatches `tam-pane msg
+dispatch send_key_if_focused` with `Ctrl+v` (or `Ctrl+Shift+v` in a terminal),
+and reports on `stderr` that it replaced the clipboard. Concurrent invocations
+are rejected rather than queued into a potentially different target.
 
-The macro replaces the clipboard and leaves its text available there. There is
-no timed restoration that could race the application. A short post-dispatch
-grace period reduces clipboard contention; arbitrary slow applications and
-external clipboard writers cannot be acknowledged by this protocol. Targets
-must accept paste. Focused layer-shell inputs and applications with custom
-paste bindings still need dedicated integration; application-window tests do
-not establish those cases. Text containing newlines is pasted verbatim, so its
-interpretation belongs to the target application.
+Every other refusal (`sensitive`, `focus-changed`, `composing`, `locked`) and
+every uncertain result (timeout, protocol error, or unexpected reply) stops
+with one clear message and never falls back to paste, so no reply can cause
+two insertions. When clipboard fallback is used, the macro leaves its text on
+the clipboard without a timed restoration race, and a short post-dispatch
+grace period reduces clipboard contention.
 
 
 VERIFICATION

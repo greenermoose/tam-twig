@@ -378,7 +378,8 @@ end)
 
 local function injection(dir, o)
   o = o or {}
-  local calls, probes = {}, {}
+  local calls, probes, notices = {}, {}, {}
+  local text = o.text ~= nil and o.text or "hello\n世界"
   local fake = function(cmd, opts)
     calls[#calls + 1] = { cmd = cmd, opts = opts }
     if cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "focused" then
@@ -386,6 +387,11 @@ local function injection(dir, o)
       local address = (o.focus_change and #probes > 1) and "0x2" or "0x1"
       local cls = o.terminal and "foot" or "editor"
       return { code = 0, stdout = "window\tid=" .. address .. "\tapp_id=" .. cls .. "\ttitle=App\n", stderr = "" }
+    end
+    if cmd[1] == "tam-pane" and cmd[2] == "msg" and cmd[3] == "insert-text" then
+      if o.insert_result then return o.insert_result end
+      local reply = o.insert_reply ~= nil and o.insert_reply or "inserted"
+      return { code = 0, stdout = reply .. "\n", stderr = "" }
     end
     if cmd[1] == "tam-copy" and o.clipboard_error then
       error({ __tam_error = true, msg = "Command 'tam-copy' returned non-zero exit status 1." }, 0)
@@ -399,62 +405,173 @@ local function injection(dir, o)
   with_env_vars({ XDG_RUNTIME_DIR = dir, TAMLINUX_MACRO_SKIP_RELOAD = "1" }, function()
     T.with_patch(M._deps, "run", fake, function()
       T.with_patch(M._deps, "sleep", function() end, function()
-        local ok, e = pcall(function() M.inject_text("hello\n世界", o.expected_address) end)
-        if not ok then err = e end
+        T.with_patch(M._deps, "notice", function(msg) notices[#notices + 1] = msg end, function()
+          local ok, e = pcall(function() M.inject_text(text, o.expected_address) end)
+          if not ok then err = e end
+        end)
       end)
     end)
   end)
-  return calls, err
+  return calls, err, notices
 end
 
-S.test("inject gui and terminal dispatch send_key_if_focused and preserve text", function()
+local function err_text(e)
+  return (type(e) == "table" and e.msg) or tostring(e)
+end
+
+local function count_calls(calls)
+  local inserted, copied, dispatched = {}, {}, {}
+  for _, c in ipairs(calls) do
+    if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "insert-text" then
+      inserted[#inserted + 1] = c
+    elseif c.cmd[1] == "tam-copy" then
+      copied[#copied + 1] = c
+    elseif c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
+      dispatched[#dispatched + 1] = c
+    end
+  end
+  return inserted, copied, dispatched
+end
+
+S.test("insert-text inserted leaves clipboard unchanged", function()
+  T.with_tempdir(function(dir)
+    local text = "hello\n世界"
+    local calls, err, notices = injection(dir, { insert_reply = "inserted", text = text })
+    T.eq(err, nil, err and err_text(err))
+    local inserted, copied, dispatched = count_calls(calls)
+    T.eq(#inserted, 1)
+    T.eq(inserted[1].cmd[4], "0x1")
+    T.eq(inserted[1].cmd[5], tostring(#text))
+    T.eq(inserted[1].opts.stdin, text)
+    T.eq(#copied, 0)
+    T.eq(#dispatched, 0)
+    T.eq(#notices, 0)
+  end)
+end)
+
+S.test("no-editor falls back to guarded copy and paste and reports clipboard replacement", function()
   T.with_tempdir(function(dir)
     for _, terminal in ipairs({ false, true }) do
-      local calls, err = injection(dir, { terminal = terminal })
-      T.eq(err, nil, err and ((type(err) == "table" and err.msg) or tostring(err)))
-      local copied
-      local dispatches = {}
-      for _, c in ipairs(calls) do
-        if c.cmd[1] == "tam-copy" then copied = c end
-        if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
-          dispatches[#dispatches + 1] = c.cmd
-        end
-      end
-      T.eq(copied.opts.stdin, "hello\n世界")
-      T.eq(#dispatches, 1)
-      T.eq(dispatches[1][4], "send_key_if_focused")
-      T.eq(dispatches[1][5], "0x1")
-      T.eq(dispatches[1][6], terminal and "Ctrl+Shift+v" or "Ctrl+v")
+      local calls, err, notices = injection(dir, { insert_reply = "no-editor", terminal = terminal })
+      T.eq(err, nil, err and err_text(err))
+      local inserted, copied, dispatched = count_calls(calls)
+      T.eq(#inserted, 1)
+      T.eq(#copied, 1)
+      T.eq(copied[1].opts.stdin, "hello\n世界")
+      T.eq(#dispatched, 1)
+      T.eq(dispatched[1].cmd[4], "send_key_if_focused")
+      T.eq(dispatched[1].cmd[5], "0x1")
+      T.eq(dispatched[1].cmd[6], terminal and "Ctrl+Shift+v" or "Ctrl+v")
+      T.eq(#notices, 1)
+      T.contains(notices[1]:lower(), "replaced clipboard")
+    end
+  end)
+end)
+
+S.test("terminal-multiline falls back to guarded terminal paste and reports clipboard replacement", function()
+  T.with_tempdir(function(dir)
+    local calls, err, notices = injection(dir, { insert_reply = "terminal-multiline", terminal = true })
+    T.eq(err, nil, err and err_text(err))
+    local inserted, copied, dispatched = count_calls(calls)
+    T.eq(#inserted, 1)
+    T.eq(#copied, 1)
+    T.eq(copied[1].opts.stdin, "hello\n世界")
+    T.eq(#dispatched, 1)
+    T.eq(dispatched[1].cmd[6], "Ctrl+Shift+v")
+    T.eq(#notices, 1)
+    T.contains(notices[1]:lower(), "replaced clipboard")
+  end)
+end)
+
+S.test("older tam-pane without insert-text uses guarded copy and paste", function()
+  T.with_tempdir(function(dir)
+    local calls, err, notices = injection(dir, {
+      insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: unknown command\n" },
+    })
+    T.eq(err, nil, err and err_text(err))
+    local inserted, copied, dispatched = count_calls(calls)
+    T.eq(#inserted, 1)
+    T.eq(#copied, 1)
+    T.eq(#dispatched, 1)
+    T.eq(dispatched[1].cmd[6], "Ctrl+v")
+    T.eq(#notices, 1)
+    T.contains(notices[1]:lower(), "replaced clipboard")
+  end)
+end)
+
+S.test("non-fallback insert-text refusals stop with clear reason and never paste", function()
+  T.with_tempdir(function(dir)
+    local cases = {
+      { reply = "sensitive", expect = "sensitive" },
+      { reply = "focus-changed", expect = "focus changed" },
+      { reply = "composing", expect = "compose" },
+      { reply = "locked", expect = "locked" },
+    }
+    for _, tc in ipairs(cases) do
+      local calls, err, notices = injection(dir, { insert_reply = tc.reply })
+      T.neq(err, nil)
+      T.contains(err_text(err):lower(), tc.expect)
+      local inserted, copied, dispatched = count_calls(calls)
+      T.eq(#inserted, 1)
+      T.eq(#copied, 0)
+      T.eq(#dispatched, 0)
+      T.eq(#notices, 0)
+    end
+  end)
+end)
+
+S.test("uncertain insert-text results never paste", function()
+  T.with_tempdir(function(dir)
+    local uncertain = {
+      { insert_result = { code = -9, stdout = "", stderr = "", timed_out = true }, expect = "timed out" },
+      { insert_result = { code = 0, stdout = "", stderr = "" }, expect = "uncertain" },
+      { insert_result = { code = 0, stdout = "maybe\n", stderr = "" }, expect = "uncertain" },
+      { insert_result = { code = 0, stdout = "inserted\nextra\n", stderr = "" }, expect = "uncertain" },
+      { insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: empty reply from compositor\n" }, expect = "empty reply" },
+      { insert_result = { code = 1, stdout = "", stderr = "tam-pane msg: invalid UTF-8\n" }, expect = "invalid utf-8" },
+      { insert_result = { code = 2, stdout = "", stderr = "tam-pane msg: insert-text expects <0xID> [length]\n" }, expect = "insert-text expects" },
+    }
+    for _, tc in ipairs(uncertain) do
+      local calls, err, notices = injection(dir, { insert_result = tc.insert_result })
+      T.neq(err, nil)
+      T.contains(err_text(err):lower(), tc.expect)
+      local inserted, copied, dispatched = count_calls(calls)
+      T.eq(#inserted, 1)
+      T.eq(#copied, 0)
+      T.eq(#dispatched, 0)
+      T.eq(#notices, 0)
     end
   end)
 end)
 
 S.test("focus change and clipboard failure do not paste", function()
   T.with_tempdir(function(dir)
-    for _, o in ipairs({ { focus_change = true }, { clipboard_error = true }, { expected_address = "0x2" } }) do
-      local calls, err = injection(dir, o)
+    for _, o in ipairs({
+      { insert_reply = "no-editor", focus_change = true },
+      { insert_reply = "no-editor", clipboard_error = true },
+      { expected_address = "0x2" },
+    }) do
+      local calls, err, notices = injection(dir, o)
       T.neq(err, nil)
-      for _, c in ipairs(calls) do
-        T.is_false(c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch")
-      end
+      local _, _, dispatched = count_calls(calls)
+      T.eq(#dispatched, 0)
+      T.eq(#notices, 0)
     end
   end)
 end)
 
 S.test("dispatch failure does not retry paste", function()
   T.with_tempdir(function(dir)
-    local calls, err = injection(dir, { dispatch_error = true })
+    local calls, err, notices = injection(dir, { insert_reply = "no-editor", dispatch_error = true })
     T.neq(err, nil)
-    T.contains((type(err) == "table" and err.msg) or tostring(err), "dispatch failed")
-    local dispatches = 0
+    T.contains(err_text(err), "dispatch failed")
+    local _, _, dispatched = count_calls(calls)
     for _, c in ipairs(calls) do
-      if c.cmd[1] == "tam-pane" and c.cmd[2] == "msg" and c.cmd[3] == "dispatch" then
-        dispatches = dispatches + 1
-      end
       T.is_false(c.cmd[1] == "wtype")
       T.is_false(c.cmd[1] == "hyprctl")
     end
-    T.eq(dispatches, 1)
+    T.eq(#dispatched, 1)
+    T.eq(#notices, 0)
   end)
 end)
 

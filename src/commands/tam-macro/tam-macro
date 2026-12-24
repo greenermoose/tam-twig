@@ -374,6 +374,7 @@ M._run_capture = run_capture
 M._deps = {
   run = function(argv, opts) return run_capture(argv, opts) end,
   sleep = sleep,
+  notice = function(msg) io.stderr:write("tam-macro: " .. msg .. "\n") end,
   pwd_home = function()
     local uid = tonumber(C.getuid())
     local f = io.open("/etc/passwd", "r")
@@ -705,6 +706,32 @@ function M.window_is_terminal(window)
   return false
 end
 function M.active_window_is_terminal() return M.window_is_terminal(M.active_window()) end
+local function insert_text_via_pane(address, text)
+  local argv = { "tam-pane", "msg", "insert-text", address, tostring(#text) }
+  local res = deps_run(argv, { stdin = text, timeout = 5 })
+  if res.timed_out then
+    raise("insert-text timed out after 5 seconds; not pasting to avoid duplicate insertion")
+  end
+  if res.code ~= 0 then
+    local err = strip(res.stderr)
+    local out = strip(res.stdout)
+    if res.code == 1 and out == "" and err:lower():find("unknown command", 1, true) then
+      return "unsupported"
+    end
+    if err ~= "" then raise(err) end
+    raise("Command " .. cmd_repr(argv) .. " returned non-zero exit status " .. tostring(res.code) .. ".")
+  end
+  return strip(res.stdout)
+end
+local function fallback_paste(text, target, address, reason)
+  deps_run({ "tam-copy", "--type", "text/plain;charset=utf-8" }, { stdin = text, check = true, timeout = 3 })
+  local after = M.active_window()
+  if (after.address or "") ~= address then raise("Focus changed; macro was copied but not pasted") end
+  local chord = M.window_is_terminal(target) and "Ctrl+Shift+v" or "Ctrl+v"
+  M.checked_pane("dispatch", "send_key_if_focused", address, chord)
+  M._deps.sleep(0.2)
+  M._deps.notice("Pasted via clipboard (replaced clipboard): " .. reason)
+end
 function M.inject_text(text, expected_address)
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   if not runtime or runtime == "" then
@@ -717,14 +744,29 @@ function M.inject_text(text, expected_address)
       raise("Focus an application text field before running a macro")
     end
     if expected_address ~= nil and address ~= expected_address then
-      raise("Focus changed before the macro started; nothing pasted")
+      raise("Focus changed before the macro started; nothing inserted")
     end
-    deps_run({ "tam-copy", "--type", "text/plain;charset=utf-8" }, { stdin = text, check = true, timeout = 3 })
-    local after = M.active_window()
-    if (after.address or "") ~= address then raise("Focus changed; macro was copied but not pasted") end
-    local chord = M.window_is_terminal(target) and "Ctrl+Shift+v" or "Ctrl+v"
-    M.checked_pane("dispatch", "send_key_if_focused", address, chord)
-    M._deps.sleep(0.2)
+    local status = insert_text_via_pane(address, text)
+    if status == "inserted" then
+      return
+    elseif status == "no-editor" then
+      fallback_paste(text, target, address, "focused window has no text-input editor")
+    elseif status == "terminal-multiline" then
+      fallback_paste(text, target, address, "multiline text in terminal")
+    elseif status == "unsupported" then
+      fallback_paste(text, target, address, "tam-pane does not support insert-text")
+    elseif status == "sensitive" then
+      raise("Refused: focused field is sensitive (password or hidden text); nothing inserted")
+    elseif status == "focus-changed" then
+      raise("Focus changed before the macro could be inserted; nothing inserted")
+    elseif status == "composing" then
+      raise("Refused: active Compose sequence in progress; nothing inserted")
+    elseif status == "locked" then
+      raise("Refused: session is locked; nothing inserted")
+    else
+      local label = status ~= "" and status or "empty"
+      raise("Uncertain insert-text reply (" .. label .. "); not pasting to avoid duplicate insertion")
+    end
   end)
 end
 local HELP_TOP = [[usage: tam-macro [-h] [--version] {run,replace,sync,list,add,remove} ...

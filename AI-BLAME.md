@@ -113,3 +113,6 @@ brightness tests (0.4.43). [W93](work/W93-apple-brightness-tests).
 using Menu as Compose everywhere (0.4.44). [W94](work/W94-compose-menu.md).
 2026-12-24: Antigravity (agy) `1.6.4` (Gemini Neon Medium) completed KB02,
 removing Hyprland from `tam-macro` (0.4.45). [W95](work/W95-remove-hyprland-tam-macro.md).
+2026-12-24: Antigravity (agy) `1.6.4` (Gemini Neon Medium) completed KB06,
+delivering macros without the clipboard via `tam-pane msg insert-text`
+(0.4.46). [W96](work/W96-macro-direct-insert.md).
