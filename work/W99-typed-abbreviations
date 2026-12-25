@@ -1,0 +1,32 @@
+W99 EXPAND TYPED ABBREVIATIONS (KB22)
+
+Date: 2026-12-24
+AI harness: Claude Code
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "Plan: do the next work slice for tam-twig", then "Start the plan".
+  The plan proposed treating a short text before the cursor as the start of
+  the document; Fred started it unchanged.
+
+DONE, 0.4.49
+
+  - src/desktop/input/expand.c keeps the typed word and the editor's text.
+    Space after a token deletes it and commits the expansion and a space.
+  - Keyboard typing reaches the protocol as an "other" change, the same as
+    a click, so the change cause cannot show cursor movement. New text that
+    ends with no start of the typed word forgets it instead.
+  - tam-pane tests/test_wire_ime.c: a token and Space through the built
+    engine. Its Compose step had failed with the engine since KB20, which
+    added a preedit the test did not accept.
+
+VERIFIED
+
+  make check in src/desktop/input; make test; tam-pane test_wire_ime with
+  and without TAM_TEST_INPUT; tam-pane make test-input with it set.
+
+NOT VERIFIED
+
+  Not installed or tried on a desktop, so it is not known which
+  applications send surrounding text often enough to expand.

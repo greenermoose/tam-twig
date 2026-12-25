@@ -12,10 +12,10 @@ build/%.h: %.xml
 build/%.c: %.xml
 	mkdir -p build
 	wayland-scanner private-code $< $@
-build/tam-input: input.c $(SOURCES) $(HEADERS) $(LIBS)
+build/tam-input: input.c expand.c expand.h $(SOURCES) $(HEADERS) $(LIBS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Werror -Wno-unused-parameter \
 	  -Ibuild -I$(LIBTAM_PREFIX)/include $$(pkg-config --cflags wayland-client) \
-	  input.c $(SOURCES) $(LDFLAGS) $(LIBS) $$(pkg-config --libs wayland-client) -lm -o $@
+	  input.c expand.c $(SOURCES) $(LDFLAGS) $(LIBS) $$(pkg-config --libs wayland-client) -lm -o $@
 check: build/tam-input
 	$< --self-test
 install: build/tam-input

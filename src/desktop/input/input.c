@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _POSIX_C_SOURCE 200809L
+#include "expand.h"
 #include "input-method-unstable-v2.h"
 #include "virtual-keyboard-unstable-v1.h"
 #include <dirent.h>
@@ -32,7 +33,8 @@ static struct zwp_virtual_keyboard_v1 *keyboard;
 static struct zwp_input_method_v2 *method;
 static struct zwp_input_method_keyboard_grab_v2 *grab;
 static uint32_t serial;
-static bool active, sensitive, consumed[KEY_CNT];
+static bool active, sensitive, terminal, consumed[KEY_CNT];
+static struct expansion expansion;
 static bool foreign, warned;
 /* The preedit the editor has, so an unchanged one is not sent again. */
 static char shown[64];
@@ -124,6 +126,71 @@ static bool feed(tam_keysym_t sym, const char **text, size_t *len) {
   if (status == TAM_COMPOSE_PENDING && key_count < TAM_COMPOSE_TEXT_SEQ_MAX)
     keys_typed[key_count++] = sym;
   return status == TAM_COMPOSE_PENDING || status == TAM_COMPOSE_COMPLETED;
+}
+
+static bool modifier(tam_keysym_t sym) {
+  return (sym >= TAM_KEYSYM_Shift_L && sym <= 0xffee) || sym == 0xff7e ||
+         sym == 0xff7f || sym == TAM_KEYSYM_ISO_Level3_Shift;
+}
+
+/* Keep the typed word in step with what the editor receives. */
+static void track(tam_keysym_t sym, bool taken, const char *text, size_t len) {
+  if (modifier(sym))
+    return;
+  if (taken) {
+    if (len)
+      expand_typed(text, len);
+    return;
+  }
+  uint32_t cp = tam_keysym_to_utf32(sym);
+  char utf8[4];
+  if (tam_keymap_state_effective_mods(&state) &
+      (TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 | TAM_KEYMAP_MOD_MOD4))
+    expand_break();
+  else if (sym == TAM_KEYSYM_BackSpace)
+    expand_erase();
+  else if (cp > 0x20 && cp != 0x7f)
+    expand_typed(utf8, (size_t)tam_utf8_encode(cp, utf8));
+  else
+    expand_break();
+}
+
+/* A plain Space after a token replaces it, in one update to the editor. */
+static bool expand(tam_keysym_t sym) {
+  if (sym != ' ' || sensitive || tam_compose_text_active(&compose) ||
+      (tam_keymap_state_effective_mods(&state) &
+       (TAM_KEYMAP_MOD_SHIFT | TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 |
+        TAM_KEYMAP_MOD_MOD4)) ||
+      !expand_match(actions, terminal, &expansion))
+    return false;
+  if (method) {
+    zwp_input_method_v2_delete_surrounding_text(method, expansion.remove, 0);
+    zwp_input_method_v2_commit_string(method, expansion.text);
+    zwp_input_method_v2_commit(method, serial);
+  }
+  return true;
+}
+
+/* Handle a pressed key; true if the application must not get it. */
+static bool press(tam_keysym_t sym) {
+  if (expand(sym))
+    return true;
+  const char *text;
+  size_t len;
+  bool taken = feed(sym, &text, &len);
+  /* A user rule's text is not NUL-terminated. */
+  static char result[COMMIT_MAX + 1];
+  if (len > COMMIT_MAX) {
+    fprintf(stderr, "tam-input: a %zu byte result is too long to send\n", len);
+    len = 0;
+  }
+  if (len) {
+    memcpy(result, text, len);
+    result[len] = '\0';
+  }
+  track(sym, taken, result, len);
+  send(len ? result : NULL);
+  return taken;
 }
 
 static uint64_t hash(uint64_t h, const void *data, size_t n) {
@@ -242,6 +309,7 @@ static void release_grab(void) {
   zwp_input_method_keyboard_grab_v2_release(grab);
   grab = NULL;
   clear_pending();
+  expand_forget();
   memset(consumed, 0, sizeof consumed);
 }
 
@@ -267,24 +335,8 @@ static void key(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
                 uint32_t down) {
   if (!active || g != grab || code >= KEY_CNT)
     return;
-  if (down) {
-    const char *text;
-    size_t len;
-    consumed[code] =
-        feed(tam_keymap_state_key_sym(&state, &map, code), &text, &len);
-    /* A user rule's text is not NUL-terminated. */
-    static char result[COMMIT_MAX + 1];
-    if (len > COMMIT_MAX) {
-      fprintf(stderr, "tam-input: a %zu byte result is too long to send\n",
-              len);
-      len = 0;
-    }
-    if (len) {
-      memcpy(result, text, len);
-      result[len] = '\0';
-    }
-    send(len ? result : NULL);
-  }
+  if (down)
+    consumed[code] = press(tam_keymap_state_key_sym(&state, &map, code));
   if (!consumed[code])
     zwp_virtual_keyboard_v1_key(keyboard, time, code, down);
   if (!down)
@@ -312,22 +364,29 @@ static void activate(void *d, struct zwp_input_method_v2 *im) {
   shown[0] = '\0';
   load_actions();
   tam_compose_text_reset(&compose);
+  terminal = false;
+  expand_forget();
 }
 static void deactivate(void *d, struct zwp_input_method_v2 *im) {
   /* The compositor drops the preedit with the context. */
   active = false;
   shown[0] = '\0';
   tam_compose_text_reset(&compose);
+  expand_forget();
 }
 static void surrounding(void *d, struct zwp_input_method_v2 *im, const char *s,
-                        uint32_t cursor, uint32_t anchor) {}
+                        uint32_t cursor, uint32_t anchor) {
+  expand_surrounding(s, cursor, anchor);
+}
 static void cause(void *d, struct zwp_input_method_v2 *im, uint32_t reason) {}
 static void content(void *d, struct zwp_input_method_v2 *im, uint32_t hint,
                     uint32_t purpose) {
   sensitive = (hint & (64U | 128U)) || purpose == 8 || purpose == 9;
+  terminal = purpose == 13;
 }
 static void done(void *d, struct zwp_input_method_v2 *im) {
   ++serial;
+  expand_done();
   if (active && !sensitive && !foreign && !grab) {
     grab = zwp_input_method_v2_grab_keyboard(im);
     zwp_input_method_keyboard_grab_v2_add_listener(grab, &keys, NULL);
@@ -439,6 +498,125 @@ static int test_user_rules(void) {
   unlink(path);
   return status;
 }
+/* The editor reports `text` with the cursor at its end. */
+static void editor(const char *text) {
+  uint32_t n = (uint32_t)strlen(text);
+  surrounding(NULL, NULL, text, n, n);
+  expand_done();
+}
+/* Type ASCII into an editor already holding `held`, reporting each key. */
+static void write_keys(const char *held, const char *keys) {
+  char text[128];
+  size_t n = (size_t)snprintf(text, sizeof text, "%s", held);
+  activate(NULL, NULL);
+  editor(text);
+  for (; *keys; keys++) {
+    press((tam_keysym_t)(unsigned char)*keys);
+    text[n++] = *keys;
+    text[n] = '\0';
+    editor(text);
+  }
+}
+static bool gives(uint32_t remove, const char *text) {
+  expansion.remove = 0;
+  return press(' ') && expansion.remove == remove &&
+         !strcmp(expansion.text, text);
+}
+static bool stays(void) { return !press(' '); }
+static int test_tokens(void) {
+  char path[] = "/tmp/tam-input-test-XXXXXX";
+  int fd = mkstemp(path);
+  static const char rules[] =
+      "version 1\n\n"
+      "action t-sig\n  title Sig\n  context editor\n  token :sig\n"
+      "  text Kind regards, Sam\nend\n\n"
+      "action t-two\n  title Two\n  context editor\n  token :two\n"
+      "  text <<END\none\ntwo\nEND\nend\n\n"
+      "action t-field\n  title Field\n  context editor\n  token :field\n"
+      "  template Dear ${1:name},\nend\n";
+  if (fd < 0 || write(fd, rules, sizeof rules - 1) != sizeof rules - 1)
+    return 40;
+  close(fd);
+  setenv("TAMLINUX_ACTIONS_FILE", path, 1);
+  load_actions();
+  tam_keymap_state_set_mask(&state, &map, 0, 0, 0, 0);
+  const char *sig = "Kind regards, Sam ";
+  write_keys("", ":sig");
+  if (!gives(4, sig) || !stays())
+    return 41;
+  write_keys("Bye. ", ":sig");
+  if (!gives(4, sig))
+    return 42;
+  /* Inside a word, and typed before this editor was active. */
+  write_keys("a", ":sig");
+  if (!stays())
+    return 43;
+  write_keys(":sig", "");
+  if (!stays())
+    return 44;
+  /* The editor lags one key behind, or has moved on without this one. */
+  write_keys("", ":si");
+  press('g');
+  if (!stays())
+    return 45;
+  write_keys("", ":sig");
+  press('x');
+  if (!stays())
+    return 46;
+  /* A password field, a selection and no surrounding text. */
+  write_keys("", ":sig");
+  content(NULL, NULL, 0, 8);
+  if (!stays())
+    return 47;
+  content(NULL, NULL, 0, 0);
+  write_keys("", ":sig");
+  surrounding(NULL, NULL, ":sig", 4, 0);
+  expand_done();
+  if (!stays())
+    return 48;
+  activate(NULL, NULL);
+  for (const char *c = ":sig"; *c; c++)
+    press((tam_keysym_t)*c);
+  if (!stays())
+    return 49;
+  /* The cursor moves to older text, and back to where typing was. */
+  write_keys("", ":si");
+  editor("old ");
+  editor(":sig");
+  if (!stays())
+    return 50;
+  write_keys("", ":sig");
+  press(TAM_KEYSYM_Left);
+  if (!stays())
+    return 51;
+  /* A corrected typo still counts; Shift+Space does not expand. */
+  write_keys("", ":sx");
+  press(TAM_KEYSYM_BackSpace);
+  editor(":s");
+  press('i');
+  editor(":si");
+  press('g');
+  editor(":sig");
+  tam_keymap_state_set_mask(&state, &map, TAM_KEYMAP_MOD_SHIFT, 0, 0, 0);
+  if (!stays())
+    return 52;
+  write_keys("", ":sig");
+  tam_keymap_state_set_mask(&state, &map, 0, 0, 0, 0);
+  if (!gives(4, sig))
+    return 53;
+  write_keys("", ":two");
+  if (!gives(4, "one\ntwo "))
+    return 54;
+  write_keys("", ":two");
+  content(NULL, NULL, 0, 13);
+  if (!stays())
+    return 55;
+  write_keys("", ":field");
+  if (!stays())
+    return 56;
+  unlink(path);
+  return 0;
+}
 static bool test_compose_spec(const struct tam_keymap_spec *spec) {
   if (tam_keymap_compile(&map, spec, NULL) != TAM_KEYMAP_OK)
     return false;
@@ -491,9 +669,11 @@ static int test(void) {
   int status = test_changes();
   if (!status)
     status = test_user_rules();
+  if (!status)
+    status = test_tokens();
   if (status)
     return status;
-  puts("Compose, dead keys, preedit, keymap changes and user rules passed");
+  puts("Compose, dead keys, preedit, keymap changes, user rules and tokens passed");
   return 0;
 }
 int main(int argc, char **argv) {

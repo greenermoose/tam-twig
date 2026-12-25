@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-24, with W97
+Updated: 2026-12-24, with W99
 
 STATE
+
+  0.4.49 on dev (W99): KB22 done. tam-input replaces a typed abbreviation
+  with its text when Space follows. Not installed. Next: KB23, template
+  fields; KT6 waits for it.
 
   0.4.48 on dev (W98): KB20 done. tam-input reads new keymaps and carries
   on, shows pending Compose keys as preedit, loads user Compose sequences

@@ -35,6 +35,21 @@ strings. Changed files are read when an editor activates. A refused file
 keeps the last good rules. A result over 4000 bytes, the most one Wayland
 string holds, is not committed.
 
+A plain Space after an abbreviation from the actions files replaces it
+with the text and one space, in a single update to the editor. No
+Backspace is sent and typed text is never logged. The editor's
+surrounding text must end with the abbreviation, and `tam-input` must
+have just passed those keys on. An editor that reports no surrounding
+text gets no expansion, nor does a password field or a selection.
+
+The protocol does not say whether the surrounding text starts at the
+beginning of the document. Text under 2000 bytes before the cursor is
+taken to, so an editor that sends a shorter window could expand an
+abbreviation in the middle of a word.
+
+A result over 4000 bytes, a multiline result in a terminal and a
+template with fields or a cursor inside the text are left as typed.
+
 ## Alternatives and shared code
 
 The experimental profile reads `/etc/tamlinux/input-method` at startup.

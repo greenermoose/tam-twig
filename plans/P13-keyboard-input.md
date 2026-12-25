@@ -121,7 +121,7 @@ next free one and keep the KB number.
 
 ### KB22 — Expand typed abbreviations (0.4.49)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.49
 - **Who:** agent
 - **Needs:** KB10, KB20, KB21
 - **Claim:** src/desktop/input/, arch/keyboard-input.md, tests/
