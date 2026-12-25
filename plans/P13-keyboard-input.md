@@ -1,7 +1,8 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — In progress, 0.4.48+. Next: KB22 (waits on KB21 in libtam). Tamlinux P40 owns the
-order across repositories.
+**Status** — Every slice here is done on `dev` (0.4.50). Fred's desktop
+trials KT1, KT2, KT3, KT5 and KT6 are open. Tamlinux P40 owns the order
+across repositories.
 
 ## Goal
 

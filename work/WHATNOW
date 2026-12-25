@@ -5,17 +5,18 @@ Updated: 2026-12-24, with W100
 STATE
 
   0.4.50 on dev (W100): KB23 done. tam-input holds a template as preedit;
-  Tab, Up, Down, Enter and Escape fill, commit or drop it. Not installed.
-  KT6 is ready for Fred's desktop trial.
+  Tab, Up, Down, Enter and Escape fill, commit or drop it.
+  KT6 is ready for Fred's desktop trial. No keyboard slice is left here.
+  tam-input and tam-macro from dev are in ~/.local/bin on bosgame since
+  2026-12-24; tam-dock and the session files there are still 0.4.37.
 
   0.4.49 on dev (W99): KB22 done. tam-input replaces a typed abbreviation
-  with its text when Space follows. Not installed. Next: KB23, template
-  fields; KT6 waits for it.
+  with its text when Space follows.
 
   0.4.48 on dev (W98): KB20 done. tam-input reads new keymaps and carries
   on, shows pending Compose keys as preedit, loads user Compose sequences
-  and hides the XCompose menu entry unless IBus or Fcitx5 is selected. Not
-  installed. KT5 waits for KB19 in tam-last. KB22 waits for KB21 in libtam.
+  and hides the XCompose menu entry unless IBus or Fcitx5 is selected. KT5
+  is ready for Fred.
 
   0.4.47 on dev (W97): KB10 done. Rewrote `tam-macro` in C17
   (`src/commands/tam-macro/main.c`) linked against `libtam-actions`,
