@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "expand.h"
 #include "input-method-unstable-v2.h"
+#include "template.h"
 #include "virtual-keyboard-unstable-v1.h"
 #include <dirent.h>
 #include <limits.h>
@@ -73,9 +74,39 @@ static size_t pending_text(char *out, size_t cap) {
   return n;
 }
 
+/* Show the open template, with any pending keys in the current field. */
+static void show(void) {
+  static char text[EXPAND_TEXT_MAX + 1];
+  char pending[64];
+  size_t begin, end;
+  pending_text(pending, sizeof pending);
+  size_t n = template_render(text, pending, &begin, &end);
+  if (!method)
+    return;
+  if (n)
+    zwp_input_method_v2_set_preedit_string(method, text, (int32_t)begin,
+                                           (int32_t)end);
+  zwp_input_method_v2_commit(method, serial);
+}
+
+/* Forget the template and take its preedit off the screen. */
+static void drop(void) {
+  if (!template_active())
+    return;
+  template_close();
+  tam_compose_text_reset(&compose);
+  shown[0] = '\0';
+  if (method && active)
+    zwp_input_method_v2_commit(method, serial);
+}
+
 /* Commit `text`, if any, and show what is still pending. A commit without a
    preedit string clears the one on screen. */
 static void send(const char *text) {
+  if (template_active()) {
+    show();
+    return;
+  }
   char pending[64];
   size_t n = pending_text(pending, sizeof pending);
   if (!text && !strcmp(pending, shown))
@@ -155,24 +186,116 @@ static void track(tam_keysym_t sym, bool taken, const char *text, size_t len) {
     expand_break();
 }
 
-/* A plain Space after a token replaces it, in one update to the editor. */
+/* Delete the token and insert `expansion.text`, in one update. */
+static void replace(void) {
+  if (!method)
+    return;
+  zwp_input_method_v2_delete_surrounding_text(method, expansion.remove, 0);
+  zwp_input_method_v2_commit_string(method, expansion.text);
+  zwp_input_method_v2_commit(method, serial);
+}
+
+/* A plain Space after a token replaces it. A template with fields is opened
+   as preedit instead, and the token stays until Enter. */
 static bool expand(tam_keysym_t sym) {
   if (sym != ' ' || sensitive || tam_compose_text_active(&compose) ||
       (tam_keymap_state_effective_mods(&state) &
        (TAM_KEYMAP_MOD_SHIFT | TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 |
-        TAM_KEYMAP_MOD_MOD4)) ||
-      !expand_match(actions, terminal, &expansion))
+        TAM_KEYMAP_MOD_MOD4)))
     return false;
-  if (method) {
-    zwp_input_method_v2_delete_surrounding_text(method, expansion.remove, 0);
-    zwp_input_method_v2_commit_string(method, expansion.text);
-    zwp_input_method_v2_commit(method, serial);
+  switch (expand_match(actions, terminal, &expansion)) {
+  case EXPAND_TEXT:
+    replace();
+    return true;
+  case EXPAND_FIELDS:
+    template_open(&expansion.fields);
+    show();
+    return true;
+  default:
+    return false;
   }
+}
+
+/* Enter: insert the filled template, unless the editor has moved on. */
+static void finish(void) {
+  if (!expand_ends(expansion.token)) {
+    drop();
+    return;
+  }
+  size_t begin, end;
+  template_render(expansion.text, "", &begin, &end);
+  template_close();
+  shown[0] = '\0';
+  replace();
+}
+
+/* A key while a template is open; true if the application must not get it. */
+static bool fill(tam_keysym_t sym) {
+  if (modifier(sym))
+    return false;
+  uint32_t mods = tam_keymap_state_effective_mods(&state);
+  if (mods &
+      (TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 | TAM_KEYMAP_MOD_MOD4)) {
+    drop();
+    return false;
+  }
+  bool composing = tam_compose_text_active(&compose);
+  if (composing &&
+      (sym == TAM_KEYSYM_Escape || sym == TAM_KEYSYM_BackSpace)) {
+    tam_compose_text_reset(&compose);
+    show();
+    return true;
+  }
+  switch (sym) {
+  case TAM_KEYSYM_Escape:
+    drop();
+    return true;
+  case TAM_KEYSYM_Return:
+  case TAM_KEYSYM_KP_Enter:
+    tam_compose_text_reset(&compose);
+    finish();
+    return true;
+  case TAM_KEYSYM_Tab:
+  case TAM_KEYSYM_ISO_Left_Tab:
+    template_move(sym == TAM_KEYSYM_ISO_Left_Tab ||
+                          (mods & TAM_KEYMAP_MOD_SHIFT)
+                      ? -1
+                      : 1);
+    break;
+  case TAM_KEYSYM_Up:
+    template_cycle(-1);
+    break;
+  case TAM_KEYSYM_Down:
+    template_cycle(1);
+    break;
+  case TAM_KEYSYM_BackSpace:
+    template_erase();
+    break;
+  default: {
+    const char *text;
+    size_t len;
+    if (feed(sym, &text, &len)) {
+      template_type(text, len);
+    } else {
+      /* Arrows and other keys without a character do nothing here. */
+      uint32_t cp = tam_keysym_to_utf32(sym);
+      char utf8[4];
+      if (cp >= 0x20 && cp != 0x7f)
+        template_type(utf8, (size_t)tam_utf8_encode(cp, utf8));
+    }
+    show();
+    return true;
+  }
+  }
+  tam_compose_text_reset(&compose);
+  show();
   return true;
 }
 
 /* Handle a pressed key; true if the application must not get it. */
 static bool press(tam_keysym_t sym) {
+  if (template_active())
+    return fill(sym);
   if (expand(sym))
     return true;
   const char *text;
@@ -308,6 +431,7 @@ static bool adopt_keymap(uint32_t format, int fd, uint32_t size) {
 static void release_grab(void) {
   zwp_input_method_keyboard_grab_v2_release(grab);
   grab = NULL;
+  drop();
   clear_pending();
   expand_forget();
   memset(consumed, 0, sizeof consumed);
@@ -363,6 +487,7 @@ static void activate(void *d, struct zwp_input_method_v2 *im) {
   sensitive = foreign = false;
   shown[0] = '\0';
   load_actions();
+  template_close();
   tam_compose_text_reset(&compose);
   terminal = false;
   expand_forget();
@@ -371,6 +496,7 @@ static void deactivate(void *d, struct zwp_input_method_v2 *im) {
   /* The compositor drops the preedit with the context. */
   active = false;
   shown[0] = '\0';
+  template_close();
   tam_compose_text_reset(&compose);
   expand_forget();
 }
@@ -387,6 +513,8 @@ static void content(void *d, struct zwp_input_method_v2 *im, uint32_t hint,
 static void done(void *d, struct zwp_input_method_v2 *im) {
   ++serial;
   expand_done();
+  if (sensitive)
+    drop();
   if (active && !sensitive && !foreign && !grab) {
     grab = zwp_input_method_v2_grab_keyboard(im);
     zwp_input_method_keyboard_grab_v2_add_listener(grab, &keys, NULL);
@@ -531,9 +659,7 @@ static int test_tokens(void) {
       "action t-sig\n  title Sig\n  context editor\n  token :sig\n"
       "  text Kind regards, Sam\nend\n\n"
       "action t-two\n  title Two\n  context editor\n  token :two\n"
-      "  text <<END\none\ntwo\nEND\nend\n\n"
-      "action t-field\n  title Field\n  context editor\n  token :field\n"
-      "  template Dear ${1:name},\nend\n";
+      "  text <<END\none\ntwo\nEND\nend\n";
   if (fd < 0 || write(fd, rules, sizeof rules - 1) != sizeof rules - 1)
     return 40;
   close(fd);
@@ -611,9 +737,127 @@ static int test_tokens(void) {
   content(NULL, NULL, 0, 13);
   if (!stays())
     return 55;
-  write_keys("", ":field");
-  if (!stays())
-    return 56;
+  unlink(path);
+  return 0;
+}
+static bool previews(const char *want, size_t want_begin, size_t want_end) {
+  char text[EXPAND_TEXT_MAX + 1], pending[64];
+  size_t begin, end;
+  pending_text(pending, sizeof pending);
+  template_render(text, pending, &begin, &end);
+  return template_active() && !strcmp(text, want) && begin == want_begin &&
+         end == want_end;
+}
+static void strokes(const char *ascii) {
+  for (; *ascii; ascii++)
+    press((tam_keysym_t)(unsigned char)*ascii);
+}
+/* Type the token and Space, which opens the template. */
+static bool opens(const char *token) {
+  write_keys("", token);
+  return press(' ') && template_active();
+}
+static int test_templates(void) {
+  char path[] = "/tmp/tam-input-test-XXXXXX";
+  int fd = mkstemp(path);
+  static const char rules[] =
+      "version 1\n\n"
+      "action t-f\n  title F\n  context editor\n  token :f\n"
+      "  template ${2|Tue,Wed|}: ${1:name}, ${1}.\nend\n\n"
+      "action t-end\n  title End\n  context editor\n  token :end\n"
+      "  template (${0})\nend\n\n"
+      "action t-m\n  title M\n  context editor\n  token :m\n"
+      "  template <<END\n${1:a}\nb\nEND\nend\n";
+  if (fd < 0 || write(fd, rules, sizeof rules - 1) != sizeof rules - 1)
+    return 60;
+  close(fd);
+  setenv("TAMLINUX_ACTIONS_FILE", path, 1);
+  load_actions();
+  tam_keymap_state_set_mask(&state, &map, 0, 0, 0, 0);
+  /* Defaults and mirrors; the first field by number is selected. */
+  if (!opens(":f") || !previews("Tue: name, name.", 5, 9))
+    return 61;
+  strokes("Al");
+  if (!previews("Tue: Al, Al.", 7, 7))
+    return 62;
+  press(TAM_KEYSYM_BackSpace);
+  press(TAM_KEYSYM_Multi_key);
+  strokes("'");
+  if (!previews("Tue: A·', A.", 9, 9))
+    return 63;
+  strokes("e");
+  if (!previews("Tue: Aé, Aé.", 8, 8))
+    return 64;
+  /* Choices cycle both ways; Tab and Shift+Tab wrap. */
+  press(TAM_KEYSYM_Tab);
+  press(TAM_KEYSYM_Down);
+  if (!previews("Wed: Aé, Aé.", 0, 3))
+    return 65;
+  press(TAM_KEYSYM_Down);
+  press(TAM_KEYSYM_Up);
+  if (!previews("Wed: Aé, Aé.", 0, 3))
+    return 66;
+  press(TAM_KEYSYM_Tab);
+  if (!previews("Wed: Aé, Aé.", 8, 8))
+    return 67;
+  press(TAM_KEYSYM_ISO_Left_Tab);
+  press(TAM_KEYSYM_Left);
+  if (!previews("Wed: Aé, Aé.", 0, 3))
+    return 68;
+  if (!press(TAM_KEYSYM_Return) || template_active() || expansion.remove != 2 ||
+      strcmp(expansion.text, "Wed: Aé, Aé."))
+    return 69;
+  /* Backspace on an untouched default empties it. */
+  if (!opens(":f"))
+    return 70;
+  press(TAM_KEYSYM_BackSpace);
+  if (!previews("Tue: , .", 5, 5))
+    return 71;
+  /* Escape, lost focus, a password field and a chord insert nothing. */
+  expansion.text[0] = '\0';
+  if (!press(TAM_KEYSYM_Escape) || template_active())
+    return 72;
+  if (!opens(":f"))
+    return 73;
+  deactivate(NULL, NULL);
+  if (template_active())
+    return 74;
+  if (!opens(":f"))
+    return 75;
+  content(NULL, NULL, 0, 8);
+  done(NULL, NULL);
+  if (template_active())
+    return 76;
+  content(NULL, NULL, 0, 0);
+  if (!opens(":f"))
+    return 77;
+  tam_keymap_state_set_mask(&state, &map, TAM_KEYMAP_MOD_CTRL, 0, 0, 0);
+  if (press('s') || template_active())
+    return 78;
+  tam_keymap_state_set_mask(&state, &map, 0, 0, 0, 0);
+  if (!opens(":f"))
+    return 79;
+  editor("elsewhere");
+  if (!press(TAM_KEYSYM_Return) || template_active() || expansion.text[0])
+    return 80;
+  /* Fields stop growing at the protocol's limit. */
+  if (!opens(":f"))
+    return 81;
+  for (int i = 0; i < 3000; i++)
+    press('x');
+  char text[EXPAND_TEXT_MAX + 1];
+  size_t begin, end, n = template_render(text, "", &begin, &end);
+  if (n > EXPAND_TEXT_MAX || n < EXPAND_TEXT_MAX - 1)
+    return 82;
+  press(TAM_KEYSYM_Escape);
+  /* Only an inner cursor: inserted at once, with the usual space. */
+  write_keys("", ":end");
+  if (!gives(4, "() ") || template_active())
+    return 83;
+  write_keys("", ":m");
+  content(NULL, NULL, 0, 13);
+  if (!stays() || template_active())
+    return 84;
   unlink(path);
   return 0;
 }
@@ -671,9 +915,11 @@ static int test(void) {
     status = test_user_rules();
   if (!status)
     status = test_tokens();
+  if (!status)
+    status = test_templates();
   if (status)
     return status;
-  puts("Compose, dead keys, preedit, keymap changes, user rules and tokens passed");
+  puts("Compose, dead keys, preedit, keymap changes, user rules, tokens and templates passed");
   return 0;
 }
 int main(int argc, char **argv) {

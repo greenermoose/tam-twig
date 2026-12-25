@@ -138,7 +138,7 @@ next free one and keep the KB number.
 
 ### KB23 — Fill in template fields (0.4.50)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.50
 - **Who:** agent
 - **Needs:** KB22
 - **Claim:** src/desktop/input/, arch/keyboard-input.md, tests/

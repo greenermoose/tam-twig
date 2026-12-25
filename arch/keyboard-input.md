@@ -47,8 +47,30 @@ beginning of the document. Text under 2000 bytes before the cursor is
 taken to, so an editor that sends a shorter window could expand an
 abbreviation in the middle of a word.
 
-A result over 4000 bytes, a multiline result in a terminal and a
-template with fields or a cursor inside the text are left as typed.
+A result over 4000 bytes and a multiline result in a terminal are left
+as typed. A terminal also refuses a template with a multiline choice.
+
+## Template fields
+
+Space after the token of a template with fields opens it as preedit,
+and nothing is inserted yet. Fields are visited in number order.
+
+- Tab and Shift+Tab move between fields, wrapping at the ends.
+- Typing replaces a field's default, and Backspace edits it. Mirrors
+  follow. Compose and dead keys work.
+- Up and Down cycle a field's choices.
+- Enter inserts the result once, with no added space. Escape drops it.
+- A Ctrl, Alt or Meta chord drops the template and reaches the
+  application. Other keys without a character do nothing.
+
+The token stays beside the preedit until Enter, so Escape, lost focus
+or a password field loses nothing. If the text before the cursor no
+longer ends with the token at Enter, nothing is inserted. An editor
+that counts its preedit as surrounding text would be refused this way.
+
+The input method protocol has no request that places the cursor in
+committed text, so the cursor lands at the end even when `${0}` is
+elsewhere. Held keys do not repeat inside a template.
 
 ## Alternatives and shared code
 

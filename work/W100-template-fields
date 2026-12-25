@@ -1,0 +1,30 @@
+W100 FILL IN TEMPLATE FIELDS (KB23)
+
+Date: 2026-12-24
+AI harness: Claude Code
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "Plan: do the next work slice for tam-twig", then "Start the plan".
+  The plan proposed keeping the typed token until Enter and refusing Enter
+  if the text no longer ends with it; Fred started it unchanged.
+
+DONE, 0.4.50
+
+  - src/desktop/input/template.c holds the fields, mirrors and choices.
+  - expand.c hands over a template with fields. A template with only an
+    inner ${0} is now inserted, with the cursor at the end.
+  - input.c drops an open template on Escape, a chord, lost focus, a
+    password field or an unknown keymap.
+
+VERIFIED
+
+  make check in src/desktop/input, also built with the address and
+  undefined behavior sanitizers; make test; tam-pane test_wire_ime with
+  TAM_TEST_INPUT set to the built engine.
+
+NOT VERIFIED
+
+  Not installed or tried on a desktop, so it is not known how
+  applications draw the preedit, above all a multiline one.

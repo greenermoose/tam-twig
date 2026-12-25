@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-24, with W99
+Updated: 2026-12-24, with W100
 
 STATE
+
+  0.4.50 on dev (W100): KB23 done. tam-input holds a template as preedit;
+  Tab, Up, Down, Enter and Escape fill, commit or drop it. Not installed.
+  KT6 is ready for Fred's desktop trial.
 
   0.4.49 on dev (W99): KB22 done. tam-input replaces a typed abbreviation
   with its text when Space follows. Not installed. Next: KB23, template
