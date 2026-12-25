@@ -150,7 +150,7 @@ slice for tam-twig" to continue.
 | **0.4.47** | Rewrite tam-macro in C and add import (KB10) | Done (2026-12-24) |
 | **0.4.48** | Follow layout changes and show pending keys (KB20). [Work record](work/W98-input-layouts-preedit) | Done (2026-12-24) |
 | **0.4.49** | Expand typed abbreviations (KB22). [Work record](work/W99-typed-abbreviations) | Done (2026-12-24) |
-| **0.4.50** | Fill in template fields (KB23) | Planned |
+| **0.4.50** | Fill in template fields (KB23). [Work record](work/W100-template-fields) | Done (2026-12-24) |
 
 ## How a milestone is done
 
