@@ -167,10 +167,14 @@ function M.suite(name)
         for _, case in ipairs(S.cases) do
             if not opts.filter or case.name:find(opts.filter, 1, true) then
                 local label = name .. "." .. case.name
+                local start = process.now()
                 local ok, result = evaluate(case.fn)
+                local took = process.now() - start
                 if ok then
                     passed = passed + 1
-                    if not opts.quiet then print(label .. " ... ok") end
+                    -- A slow test says so, even in a quiet run.
+                    if took >= 0.5 then print(("%s ... ok (%.1fs)"):format(label, took))
+                    elseif not opts.quiet then print(label .. " ... ok") end
                 elseif type(result) == "table" then
                     skipped = skipped + 1
                     print(label .. " ... skipped '" .. result.reason:gsub("\n", " ") .. "'")
@@ -186,6 +190,8 @@ function M.suite(name)
 end
 
 function M.main(argv, load_suites, after_file)
+    -- Show each result as it happens, also through a pipe.
+    io.stdout:setvbuf("line")
     local files, opts = {}, {}
     for _, a in ipairs(argv) do
         if a == "-q" or a == "--quiet" then opts.quiet = true

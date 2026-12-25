@@ -16,6 +16,9 @@ int dup2(int fd, int target);
 int close(int fd);
 int execvp(const char *path, char *const argv[]);
 void _exit(int status);
+long tam_test_syscall(long number, ...) __asm__("syscall");
+struct tam_test_pollfd { int fd; short events, revents; };
+int tam_test_poll(struct tam_test_pollfd *fds, unsigned long count, int timeout) __asm__("poll");
 ]]
 local C = ffi.C
 
@@ -129,6 +132,21 @@ function M.spawn(argv, opts)
     if pid < 0 then remove_scratch(dir); error("fork failed", 2) end
     C.setpgid(pid, pid)
     local handle = { pid = pid, out_path = output, err_path = stderr }
+    -- Sleep until the process ends or the deadline passes. Returns its code,
+    -- or nil at the deadline.
+    function handle:wait(deadline)
+        local pidfd = tonumber(C.tam_test_syscall(434, ffi.cast("int", pid), ffi.cast("int", 0)))
+        local fds = ffi.new("struct tam_test_pollfd[1]")
+        fds[0].fd, fds[0].events = pidfd, 1
+        while self:poll() == nil do
+            local left = deadline - M.now()
+            if left <= 0 then break end
+            if pidfd >= 0 then C.tam_test_poll(fds, 1, math.ceil(left * 1000))
+            else M.sleep(0.005) end
+        end
+        if pidfd >= 0 then C.close(pidfd) end
+        return self.code
+    end
     function handle:poll()
         if self.code == nil then self.code = wait(pid, 1) end
         return self.code
@@ -153,11 +171,7 @@ function M.run(argv, opts)
     opts = opts or {}
     local handle = M.spawn(argv, opts)
     local deadline = M.now() + (opts.timeout or 60)
-    local timed_out = false
-    while handle:poll() == nil do
-        if M.now() >= deadline then timed_out = true; break end
-        M.sleep(0.005)
-    end
+    local timed_out = handle:wait(deadline) == nil
     local result = handle:finish()
     result.timed_out = timed_out
     return result

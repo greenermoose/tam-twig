@@ -456,6 +456,14 @@ static tam_exec_proc_t *start_job(const char *const *argv, int timeout,
 	return tam_exec_start(loop, argv, &opts, done, data);
 }
 
+bool bar_widgets_pending(void)
+{
+	bool pending = tags_job || dispatch_job || tags_refresh;
+	for (size_t i = 0; i < INDICATOR_COUNT; i++)
+		pending |= indicators[i].job || indicators[i].action || indicators[i].refresh;
+	return pending;
+}
+
 static bool advance(void *unused)
 {
 	(void)unused;
@@ -472,7 +480,6 @@ static bool advance(void *unused)
 			bar_widgets_update();
 		}
 	}
-	bool pending = tags_job || dispatch_job || tags_refresh;
 	for (size_t i = 0; i < INDICATOR_COUNT; i++) {
 		struct indicator *indicator = &indicators[i];
 		if (indicator->refresh && !indicator->job && !indicator->action) {
@@ -483,8 +490,8 @@ static bool advance(void *unused)
 				bar_widgets_update();
 			}
 		}
-		pending |= indicator->job || indicator->action || indicator->refresh;
 	}
+	bool pending = bar_widgets_pending();
 	if (!pending)
 		timer = 0;
 	return pending;

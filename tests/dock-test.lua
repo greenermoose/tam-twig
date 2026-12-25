@@ -49,7 +49,7 @@ function M.wait_until(attempt, seconds)
     repeat
         local value = attempt()
         if value then return value end
-        P.sleep(0.05)
+        P.sleep(0.01)
     until P.now() >= deadline
 end
 

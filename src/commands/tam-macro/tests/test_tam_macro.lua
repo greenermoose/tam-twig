@@ -507,12 +507,15 @@ local function run_injection(dir, o)
 
   local text = o.text ~= nil and o.text or "hello\n世界"
   write(dir .. "/macros.json", H.json_encode({ { key = "M", text = text, description = "Test" } }))
+  -- A stuck compositor costs the test build half a second, not five.
+  if o.insert_sleep and not os.getenv("TAM_MACRO_BIN") then CMD = CMD .. "-test" end
   local r
   if o.expected_address then
     r = run_cmd(env, "run", "M", "--target", o.expected_address)
   else
     r = run_cmd(env, "run", "M")
   end
+  CMD = CMD:gsub("%-test$", "")
   local calls = parse_stub_log(env.STUB_LOG)
   return r, calls, exists(env.STUB_INSERT_STDIN_FILE) and read(env.STUB_INSERT_STDIN_FILE) or nil,
          exists(env.STUB_COPY_STDIN_FILE) and read(env.STUB_COPY_STDIN_FILE) or nil

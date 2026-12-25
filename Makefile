@@ -5,6 +5,10 @@ export TIMING
 MAKE_TIMER  := $(if $(wildcard $(CURDIR)/tools/make-timer.lua),$(LUA) $(CURDIR)/tools/make-timer.lua,)
 RUN_SESSION  = $(if $(MAKE_TIMER),$(MAKE_TIMER) session,sh -c 'shift; exec "$$@"' _)
 RUN_STAGE    = $(if $(MAKE_TIMER),$(MAKE_TIMER) run,sh -c 'shift; exec "$$@"' _)
+RUN_EACH     = $(if $(MAKE_TIMER),$(MAKE_TIMER) each,sh -c 'shift; for c; do sh -c "$$c" || exit 1; done' _)
+# Build stages use every CPU, or share the jobs of an outer "make -j".
+JOBS        ?= $(shell nproc)
+PAR          = $(if $(findstring jobserver,$(MAKEFLAGS)),,-j$(JOBS))
 
 PREFIX ?= $(HOME)/.local
 LIBTAM_DIR ?= ../libtam
@@ -27,7 +31,7 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
 LDLIBS += $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 
-.PHONY: all _all test _test _test-dock-headless check-native _check-native _check-native-run install _install uninstall _uninstall _uninstall-run clean _clean
+.PHONY: all _all test _test check-native _check-native _check-native-run install _install uninstall _uninstall _uninstall-run clean _clean
 ifeq ($(LIBTAM_DBUS_LIB),$(LIBTAM_DIR)/build/libtam-dbus.a)
 $(LIBTAM_LIB):
 	$(MAKE) -C $(LIBTAM_DIR) core
@@ -43,9 +47,9 @@ all:
 	+@$(RUN_SESSION) "tam-twig: all" $(MAKE) --no-print-directory _all
 
 _all:
-	@$(RUN_STAGE) "Build tam-dock" $(MAKE) --no-print-directory build/tam-dock
-	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) --no-print-directory clipboard
-	@$(RUN_STAGE) "Build tam-macro" $(MAKE) --no-print-directory -C src/commands/tam-macro all LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
+	@$(RUN_STAGE) "Build tam-dock" $(MAKE) $(PAR) --no-print-directory build/tam-dock
+	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
+	@$(RUN_STAGE) "Build tam-macro" $(MAKE) $(PAR) --no-print-directory -C src/commands/tam-macro all LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
 
 WAYLAND_SCANNER ?= wayland-scanner
 CLIP_XML = protocols/ext-data-control-v1.xml
@@ -77,7 +81,7 @@ test-clipboard:
 	+@$(RUN_SESSION) "tam-twig: test-clipboard" $(MAKE) --no-print-directory _test-clipboard
 
 _test-clipboard:
-	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) --no-print-directory clipboard
+	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
 JSON_OBJECT = build/dock-json.o
@@ -123,7 +127,7 @@ build/test-app-launch: tests/app-launch.c src/app-launch.c src/app-launch.h $(LI
 
 build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/menu-model.h src/menu-runtime.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
+	$(CC) $(CPPFLAGS) -DDEADLINE_MS=1000 $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
 build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
@@ -241,27 +245,21 @@ test:
 
 _test: _all _check-native
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
-	@$(RUN_STAGE) "Build native unit tests" $(MAKE) --no-print-directory build/test-native-device-bus $(UNIT_TEST_BINS)
+	@$(RUN_STAGE) "Build native unit tests" $(MAKE) $(PAR) --no-print-directory build/test-native-device-bus $(UNIT_TEST_BINS)
 	@$(RUN_STAGE) "Native device bus tests" env TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUA) tests/run-native.lua --bus
-	@$(RUN_STAGE) "Native unit tests" $(LUA) tests/run-native.lua $(UNIT_TEST_BINS)
-	@$(RUN_STAGE) "Dock headless and rehearsal tests" $(MAKE) --no-print-directory _test-dock-headless
+	@$(RUN_EACH) "Native unit tests" $(UNIT_TEST_BINS)
+	@$(RUN_EACH) "Dock headless and rehearsal tests" $(DOCK_TESTS)
 	+@$(MAKE) --no-print-directory _test-session
 
-_test-dock-headless:
-	$(LUA) tests/clipboard-panel.lua
-	$(LUA) tests/prog-rows.lua build/tam-dock
-	$(LUA) tests/bar-widgets-headless.lua build/tam-dock
-	$(LUA) tests/version-widget-headless.lua build/tam-dock
-	$(LUA) tests/clock-widget-headless.lua build/tam-dock
-	$(LUA) tests/weather-widget-headless.lua build/tam-dock
-	$(LUA) tests/tides-widget-headless.lua build/tam-dock
-	$(LUA) tests/keyboard-widget-headless.lua build/tam-dock
-	$(LUA) tests/agents-widget-headless.lua build/tam-dock
-	$(LUA) tests/sysinfo-widget-headless.lua build/tam-dock
-	$(LUA) tests/notifications-headless.lua build/tam-dock
-	$(LUA) tests/smoke.lua build/tam-dock
-	$(LUA) tests/control-routing.lua build/tam-dock
-	$(LUA) tests/rehearse.lua session build/tam-dock
+# Each line runs beside the others.
+DOCK_TESTS = \
+	"$(LUA) tests/clipboard-panel.lua" \
+	"$(LUA) tests/prog-rows.lua build/tam-dock" \
+	$(foreach t,bar-widgets version-widget clock-widget weather-widget tides-widget keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
+	$(foreach p,base height prompt widgets version clock weather tides,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
+	"$(LUA) tests/smoke.lua build/tam-dock" \
+	"$(LUA) tests/control-routing.lua build/tam-dock" \
+	"$(LUA) tests/rehearse.lua session build/tam-dock"
 
 # The graphical session (D303): session launcher and owner, shell host,
 # menus, fred.* plugin helpers, capture portal, session user units and the
@@ -348,19 +346,19 @@ _uninstall-run:
 
 # Each session command's own check, then the session Lua suites. Tests that
 # exercise tam-stem commands find them in the sibling checkout (TAM_STEM_DIR).
+# The commands with a check of their own; each runs beside the others.
+SESSION_CHECKS = $(patsubst %/Makefile,%,$(shell grep -lE '^check:|script\.mk' $(SESSION_COMMANDS:%=%/Makefile)))
+SESSION_CHECK = TAM_CHECK_ALL=1 $(MAKE) -s -C $(1) check LIBTAM_DIR='$(abspath $(LIBTAM_DIR))' LIBTAM_PREFIX='$(LIBTAM_PREFIX)'
+
 check-session:
-	@set -e; for dir in $(SESSION_COMMANDS); do \
-	  if grep -q -E '^check:|script\.mk' "$$dir/Makefile"; then \
-	    TAM_CHECK_ALL=1 $(MAKE) -s -C "$$dir" check LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"; \
-	  fi; \
-	done
+	@$(RUN_EACH) "Session command checks" $(foreach d,$(SESSION_CHECKS),"$(call SESSION_CHECK,$(d))")
 
 test-session:
 	+@$(RUN_SESSION) "tam-twig: test-session" $(MAKE) --no-print-directory _test-session
 
 _test-session:
-	@$(RUN_STAGE) "Session command checks" $(MAKE) --no-print-directory check-session
-	@$(RUN_STAGE) "Session Lua suites" $(LUA) tests/run.lua $(wildcard tests/test_*.lua)
+	@$(MAKE) --no-print-directory check-session
+	@$(RUN_EACH) "Session Lua suites" $(foreach t,$(wildcard tests/test_*.lua),"$(LUA) tests/run.lua $(t)")
 
 clean:
 	+@$(RUN_SESSION) "tam-twig: clean" $(MAKE) --no-print-directory _clean

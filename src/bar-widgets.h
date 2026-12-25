@@ -10,6 +10,8 @@ void bar_widgets_stop(void);
 void bar_widgets_settings(dock_json *settings);
 void bar_widgets_refresh(bool indicators_now);
 void bar_widgets_update(void);
+/* A workspace or indicator job is running or due. */
+bool bar_widgets_pending(void);
 bool bar_widgets_supported(const char *id);
 atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *output,
 	const bool *reveal, const bool *frozen, atom_cb recording_menu, void *data);

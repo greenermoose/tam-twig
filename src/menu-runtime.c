@@ -8,7 +8,11 @@
 
 #include <string.h>
 
-enum { CAPTURE_LIMIT = 262144, DEADLINE_MS = 5000, MAX_PROVIDER_ROWS = 2048 };
+#ifndef DEADLINE_MS /* the test build waits less */
+#define DEADLINE_MS 5000
+#endif
+
+enum { CAPTURE_LIMIT = 262144, MAX_PROVIDER_ROWS = 2048 };
 
 struct provider {
 	const char *name, *script, *setter;
@@ -268,6 +272,11 @@ static void schedule(void)
 {
 	if (process_loop && !timer)
 		timer = atom_loop_timer(atom_main_loop(), 20, advance_jobs, NULL);
+}
+
+bool menu_runtime_pending(void)
+{
+	return timer != 0;
 }
 
 void menu_runtime_catalog(dock_json *rows)

@@ -3492,6 +3492,15 @@ static bool write_bar_flag(bool hide)
 	return true;
 }
 
+/* Nothing is waiting to change the bars or an open panel. */
+static bool dock_idle(void)
+{
+	for (size_t i = 0; i < MAX_OUTPUTS; i++)
+		if (docks[i].hover_timer || docks[i].hover_open_timer || docks[i].hover_close_timer)
+			return false;
+	return !menu_runtime_pending() && !bar_widgets_pending();
+}
+
 static bool handle_shell_cmd(const char *focused, int argc,
 	const char *const *argv, char *reply, size_t reply_size)
 {
@@ -3537,6 +3546,20 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			dock_json_get_boolean(cur));
 		save_layout_field(NULL, next ? 1 : 0);
 		g_strlcpy(reply, next ? "transparent" : "opaque", reply_size);
+		return true;
+	}
+
+	/* Read the layout, settings and menu files now, without waiting for the
+	 * next check. The reply means the bars already follow them. */
+	if (strcmp(method, "reload") == 0) {
+		refresh_outputs(NULL);
+		bar_widgets_refresh(true);
+		g_strlcpy(reply, "ok", reply_size);
+		return true;
+	}
+
+	if (strcmp(method, "idle") == 0) {
+		g_strlcpy(reply, dock_idle() ? "ok" : "busy", reply_size);
 		return true;
 	}
 

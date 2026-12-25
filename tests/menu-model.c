@@ -83,9 +83,8 @@ static void changed(void)
 static int changes_after_evaluate(void)
 {
 	int before = changes;
-	uint64_t until = atom_now_ms() + 1500;
 	menu_runtime_evaluate();
-	while (atom_now_ms() < until)
+	while (menu_runtime_pending())
 		atom_loop_iterate(atom_main_loop(), 20);
 	return changes - before;
 }
@@ -108,10 +107,20 @@ static bool providers_ready(void)
 	return menu_runtime_provider_rows("fonts") && menu_runtime_provider_rows("text-sizes");
 }
 
-static bool fonts_refreshed(void)
+static bool first_font_is(const char *label)
 {
 	dock_json *rows = menu_runtime_provider_rows("fonts");
-	return rows && !strcmp(menu_string(dock_json_array_get_idx(rows, 0), "label"), "New font");
+	return rows && !strcmp(menu_string(dock_json_array_get_idx(rows, 0), "label"), label);
+}
+
+static bool fonts_refreshed(void)
+{
+	return first_font_is("New font");
+}
+
+static bool fonts_after_deadline(void)
+{
+	return first_font_is("Later font");
 }
 
 static void test_runtime(void)
@@ -161,10 +170,14 @@ static void test_runtime(void)
 	g_assert_cmpuint(atom_now_ms() - start, <, 3000);
 	g_assert_null(menu_member(menu_runtime_guards(), "stale"));
 
+	/* A check that never answers ends at the deadline (1 s in this build).
+	 * The fonts wait behind it, so their arrival shows that it ended. */
+	g_assert_true(g_setenv("BASH_FUNC_tam-font-list%%", "() { printf 'Later font\\n'; }", TRUE));
+	start = atom_now_ms();
 	menu_runtime_catalog(slow);
-	uint64_t until = atom_now_ms() + 5200;
-	while (atom_now_ms() < until)
-		atom_loop_iterate(atom_main_loop(), 20);
+	menu_runtime_provider("fonts", true);
+	wait_for(fonts_after_deadline, 5000);
+	g_assert_cmpuint(atom_now_ms() - start, >=, 1000);
 	g_assert_false(guards_ready());
 	menu_runtime_stop();
 	dock_json_put(slow);

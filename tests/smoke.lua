@@ -4,12 +4,29 @@ local T, P = D.T, D.P
 local binary = D.command({ "realpath", (assert(arg[1], "expected tam-dock binary")) })
 local S = T.suite("dock smoke")
 
+-- smoke.lua DOCK [PART]: without a part, all but the input proofs. The
+-- input proofs share nothing, so make runs each part beside the others.
+local function fixture(file) return D.command({ "realpath", here .. "/" .. file }) end
+local PROOFS = {
+    { "base" },
+    { "height", "TAM_DOCK_START_HEIGHT_PROOF", "1", "Start menu fits tall and short outputs" },
+    { "prompt", "TAM_DOCK_PROMPT_PROOF", "1", "dock select and input return results and cancel on both edges" },
+    { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
+    { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover, notes and Overflow on both edges" },
+    { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures and Overflow on both edges" },
+    { "weather", "TAM_DOCK_WEATHER_FIXTURE", fixture("weather-fixture"),
+        "dock weather hover, gestures and Overflow on both edges" },
+    { "tides", "TAM_DOCK_TIDES_FIXTURE", fixture("tides-fixture"),
+        "dock tides hover, gestures, curve keys and Overflow on both edges" },
+}
+local part = arg[2]
+
 S.test("version and invalid position", function()
     T.eq(D.command({ binary, "--version" }), "tam-dock " .. P.read("VERSION"):gsub("\n+$", ""))
     T.ok(P.run({ binary, "--position", "left" }).code ~= 0, "invalid position was accepted")
 end)
 
-S.test("headless Go input proof", function()
+local function input_proof(variable, value, line)
     local pane = D.pane()
     local test = os.getenv("TAM_PANE_INPUT_TEST") or "../tam-pane/build/tests/test_input_headless"
     local runner = os.getenv("TAM_PANE_INPUT_RUNNER") or "../tam-pane/tests/run-input-headless.sh"
@@ -21,33 +38,30 @@ S.test("headless Go input proof", function()
         env.HOME, env.XDG_CONFIG_HOME = dir .. "/home", dir .. "/config"
         local helpers = dir .. "/helpers"
         D.checked({ "mkdir", "-p", env.HOME, env.XDG_CONFIG_HOME, helpers })
-        local function path(file) return D.command({ "realpath", file }) end
         for _, name in ipairs({ "tam-shell", "tam-pane" }) do
-            D.checked({ "ln", "-s", path(here .. "/widget-helper"), helpers .. "/" .. name })
+            D.checked({ "ln", "-s", fixture("widget-helper"), helpers .. "/" .. name })
         end
-        D.checked({ "ln", "-s", path(here .. "/weather-notice"), helpers .. "/tam-notification-send" })
-        env.TAM_DOCK_WEATHER_FIXTURE = path(here .. "/weather-fixture")
-        env.TAM_DOCK_TIDES_FIXTURE = path(here .. "/tides-fixture")
-        env.TAM_DOCK_TEST_TIMEZONE = path(here .. "/clock-timezone")
-        env.TAM_DOCK_WEATHER_BIN, env.TAM_DOCK_TEST_PANE = helpers, path(pane)
+        D.checked({ "ln", "-s", fixture("weather-notice"), helpers .. "/tam-notification-send" })
+        env.TAM_DOCK_WEATHER_BIN = helpers
+        env.TAM_DOCK_TEST_PANE = D.command({ "realpath", pane })
         env.PATH = helpers .. ":" .. env.PATH
-        env.TAM_DOCK_PROMPT_PROOF, env.TAM_DOCK_WIDGET_PROOF, env.TAM_DOCK_VERSION_PROOF = "1", "1", "1"
-        env.TAM_DOCK_START_HEIGHT_PROOF = "1"
-        local result = P.run({ "sh", runner, test, "--dock", binary, path("tests/menu.jsonc"),
-            path("preview/tam-pane.lua") }, { env = env, clear_env = true, timeout = 120 })
-        io.stdout:write(result.stdout)
-        T.eq(result.code, 0, result.stderr)
-        for _, proof in ipairs({
-            "Start menu fits tall and short outputs",
-            "dock select and input return results and cancel on both edges",
-            "workspaces and indicator hover on both edges",
-            "dock version hover, notes and Overflow on both edges",
-            "dock clock gestures and Overflow on both edges",
-            "dock weather hover, gestures and Overflow on both edges",
-            "dock tides hover, gestures, curve keys and Overflow on both edges"
-        }) do T.contains(result.stdout, "headless: " .. proof) end
+        if variable then env[variable] = value end
+        local result = P.run({ "sh", runner, test, "--dock", binary, fixture("menu.jsonc"),
+            fixture("../preview/tam-pane.lua") }, { env = env, clear_env = true })
+        T.eq(result.code, 0, result.stdout .. result.stderr)
+        if line then T.contains(result.stdout, "headless: " .. line) end
     end)
-end)
+end
+
+if part then
+    for _, proof in ipairs(PROOFS) do
+        if proof[1] == part then
+            S.test("input proof: " .. part, function() input_proof(proof[2], proof[3], proof[4]) end)
+            os.exit(S.run() and 0 or 1)
+        end
+    end
+    error("unknown part: " .. part)
+end
 
 S.test("live reload, selection, visibility and output return", function()
     T.with_tempdir(function(dir)
@@ -63,17 +77,22 @@ S.test("live reload, selection, visibility and output return", function()
                 T.ok(D.wait_until(function() return work_area(target) == area end, 5),
                     ("expected %s on %s\n%s"):format(area, target, pane_msg("monitors")))
             end
+            -- The dock has read its files again and has nothing left to do.
+            local function settled()
+                T.eq(D.command({ binary, "shell", "reload" }, opts), "ok")
+                T.ok(D.wait_until(function()
+                    return D.command({ binary, "shell", "idle" }, opts) == "ok"
+                end, 5), "the dock stayed busy")
+            end
             local function stable()
-                for _ = 1, 12 do
-                    T.eq(work_area("HEADLESS-2"), "bottom", "invalid layout changed work area")
-                    P.sleep(0.1)
-                end
+                settled()
+                T.eq(work_area("HEADLESS-2"), "bottom", "invalid layout changed work area")
             end
             local config = dir .. "/layout.json"
             env.TAMLINUX_BAR_LAYOUT = config
             local function start(output, exclusive)
                 env.TAMLINUX_OUTPUT, env.TAMLINUX_BAR_EXCLUSIVE = output, exclusive
-                return spawn({ binary, "--menu", "tests/menu.jsonc" })
+                return spawn({ binary, "--menu", "tests/menu.jsonc", "--menu-control" })
             end
             P.write(config, '{"position":"top","layout":{"center":["fred.clock"]}}\n')
             local dock = start("HEADLESS-2", "1")
@@ -98,7 +117,7 @@ S.test("live reload, selection, visibility and output return", function()
             expect("HEADLESS-2", "top")
             pane_msg("dispatch", "monitor", "disable", "HEADLESS-2")
             expect("HEADLESS-2", "disabled")
-            P.sleep(1.1)
+            settled()
             T.eq(dock:poll(), nil, "dock exited when its output was disabled")
             pane_msg("dispatch", "monitor", "enable", "HEADLESS-2")
             expect("HEADLESS-2", "top")

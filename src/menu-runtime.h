@@ -9,6 +9,8 @@ void menu_runtime_start(void (*changed)(void));
 void menu_runtime_stop(void);
 void menu_runtime_catalog(dock_json *rows);
 void menu_runtime_evaluate(void);
+/* A check or list is running or waiting to run. */
+bool menu_runtime_pending(void);
 void menu_runtime_provider(const char *name, bool refresh);
 dock_json *menu_runtime_provider_rows(const char *name);
 dock_json *menu_runtime_guards(void);

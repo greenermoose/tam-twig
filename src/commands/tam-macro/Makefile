@@ -12,13 +12,14 @@ CFLAGS ?= -O2 -g
 
 all: build/tam-macro
 
-build/tam-macro: main.c $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
+build/tam-macro-test: CPPFLAGS += -DINSERT_TIMEOUT_MS=500
+build/tam-macro build/tam-macro-test: main.c $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -std=c17 -Wall -Wextra -Wpedantic -Werror \
 	  -I$(LIBTAM_INCLUDE) -o $@ main.c $(LDFLAGS) \
 	  $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
 
-check: all
+check: all build/tam-macro-test
 	$(LUA) ../../../tests/vendor/tam_test/run.lua tests/test_tam_macro.lua
 
 install: all

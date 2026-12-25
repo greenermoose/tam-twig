@@ -66,16 +66,17 @@ local function insert(...)
   insert_list({ ... })
 end
 
--- Fourteen days of minute heartbeats; the rows never change, so build once.
-local trial_rows
+-- Fourteen days of heartbeats, each just within the 180 s limit. Every test
+-- starts from a copy of the same database.
+local trial_path
 local function complete_trial()
-  if not trial_rows then
-    trial_rows = {}
-    for i = 0, 14 * 24 * 60 do
-      trial_rows[#trial_rows + 1] = entry_json(i, 1000 + i * 60)
-    end
+  if trial_path then
+    H.eq(os.execute(("cp '%s' '%s'"):format(trial_path, S.path)), true)
+    return
   end
-  insert_list(trial_rows)
+  local rows = {}
+  for i = 0, 14 * 24 * 20 do rows[#rows + 1] = entry_json(i, 1000 + i * 180) end
+  insert_list(rows)
   local events = {}
   for _, kind in ipairs(C().kinds) do
     for i = 0, 2 do
@@ -84,6 +85,8 @@ local function complete_trial()
   end
   local r = sh({ op = "insert_events", db = S.path, events = events })
   H.eq(r.ok, true, r.message)
+  trial_path = H.tmpdir("shadow-trial") .. "/evidence.sqlite3"
+  H.eq(os.execute(("cp '%s' '%s'"):format(S.path, trial_path)), true)
 end
 
 local function summarize(now)

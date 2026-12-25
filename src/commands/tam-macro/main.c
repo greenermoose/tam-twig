@@ -1419,13 +1419,17 @@ static bool str_contains_ci(const char *hay, const char *needle)
 	return false;
 }
 
+#ifndef INSERT_TIMEOUT_MS /* the test build waits less */
+#define INSERT_TIMEOUT_MS 5000
+#endif
+
 static char *insert_text_via_pane(const char *address, const char *text, size_t text_len)
 {
 	char len_str[32];
 	snprintf(len_str, sizeof(len_str), "%zu", text_len);
 	const char *argv[] = { "tam-pane", "msg", "insert-text", address, len_str, NULL };
 	tam_exec_opts_t opts = {
-		.timeout_ms = 5000,
+		.timeout_ms = INSERT_TIMEOUT_MS,
 		.input = text,
 		.input_len = text_len,
 	};
