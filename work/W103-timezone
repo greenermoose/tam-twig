@@ -1,0 +1,36 @@
+W103 SET THE TIME ZONE WITHOUT SYSTEMD
+
+Date: 2026-12-25
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "fix the time zone and clock issue on dev"
+
+DONE, 0.4.54
+
+  - New command tam-timezone, with timedatectl's own verbs list-timezones
+    and set-timezone. Under systemd timedatectl still does the work.
+  - Elsewhere it lists the files in /usr/share/zoneinfo and links
+    /etc/localtime. Only the installed copy may ask for root. An existing
+    /etc/timezone, or TIMEZONE in Void's /etc/rc.conf, gets the new name.
+  - The dock's picker and tam-menu-timezone use it.
+  - On musl the dock reads the zone again when /etc/localtime changes.
+  - Two DNS tests looked for dns_recovery.lua where tam-stem kept it before
+    0.3.18. They now look in share/tamlinux/dns.
+
+VERIFIED
+
+  - On bosgame the list from the zone files is the same as timedatectl's,
+    less the placeholder Factory.
+  - In the Alpine, Void and Gentoo images, with the command prepared as Grow
+    installs it: 597 zones listed, zones set, wrong names refused, and a
+    regular user sent to tam-pkexec. In the Arch image timedatectl did it.
+  - A C program on musl kept the old hour after a plain tzset and showed
+    the new one with the dock's way.
+
+NOT VERIFIED
+
+  - The pickers and the password window on a screen without systemd.
+  - Alpine needs the tzdata package, which Tamlinux declares separately.

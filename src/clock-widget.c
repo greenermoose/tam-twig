@@ -271,7 +271,7 @@ struct file_state {
 };
 
 static char *cache_dir, *cache_path, *feeds, *local_ics, *label, *tooltip;
-static struct file_state cache_state, feed_state, local_state;
+static struct file_state cache_state, feed_state, local_state, zone_state;
 static dock_json *cache;
 static tam_loop_t *loop;
 static tam_exec_proc_t *fetch;
@@ -467,6 +467,18 @@ void clock_refresh_on_open(void)
 	}
 }
 
+/* The rest of the dock uses localtime_r(). musl reads /etc/localtime again only
+ * after TZ has changed, so change it and put it back. */
+static void reread_zone(void)
+{
+	if (changed("/etc/localtime", &zone_state) && !g_getenv("TZ")) {
+		g_setenv("TZ", "UTC0", TRUE);
+		tzset();
+		g_unsetenv("TZ");
+	}
+	tzset();
+}
+
 bool clock_update(dock_json *entry, bool enabled)
 {
 	bool feeds_changed = changed(feeds, &feed_state);
@@ -483,7 +495,7 @@ bool clock_update(dock_json *entry, bool enabled)
 		cache = clock_read_cache(cache_dir);
 		calendar_refresh();
 	}
-	tzset();
+	reread_zone();
 	g_autoptr(GDateTime) date = g_date_time_new_now_local();
 	if (!date)
 		return false;
@@ -570,19 +582,18 @@ static bool zone_valid(const char *name)
 	return true;
 }
 
-static const char *timezone_command(void)
+static char *timezone_command(void)
 {
 	/* Previews can exercise the picker without changing the host zone. */
 	const char *fixture = g_getenv("TAM_DOCK_TEST_TIMEZONE");
 	if (fixture && g_path_is_absolute(fixture))
-		return fixture;
-	if (clock_offline())
-		return NULL;
-	return "/usr/bin/timedatectl";
+		return g_strdup(fixture);
+	return clock_offline() ? NULL : clock_tam_helper("tam-timezone");
 }
 
+/* With WAYLAND_DISPLAY, tam-pkexec leaves the password to the desktop's window. */
 static const char *const timezone_env[] = {
-	"HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG", NULL
+	"HOME", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG", NULL
 };
 
 static void timezone_set_done(tam_exec_result_t *result, void *data)
@@ -601,7 +612,7 @@ static void apply_zone(atom_widget *widget, void *data)
 	(void)widget;
 	struct timezone_picker *picker = data;
 	size_t index = atom_list_selected_get(picker->list);
-	const char *command = timezone_command();
+	g_autofree char *command = timezone_command();
 	if (picker->job || index >= picker->filtered->len || !command)
 		return;
 	const char *args[] = { command, "set-timezone", g_ptr_array_index(picker->filtered, index), NULL };
@@ -646,7 +657,7 @@ bool clock_timezone(atom_widget *parent)
 	atom_entry_placeholder_set(picker->search, "Search timezones");
 	atom_disabled_set(picker->apply, true);
 	atom_focus(picker->search);
-	const char *command = timezone_command();
+	g_autofree char *command = timezone_command();
 	if (command) {
 		const char *args[] = { command, "list-timezones", NULL };
 		picker->job = clock_run(timezone_env, args, 5000, timezone_list_done, picker);

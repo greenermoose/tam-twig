@@ -4,6 +4,9 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.54 on dev (W103): the time zone pickers in the dock and the menu work
+  without systemd, through the new tam-timezone. Not installed.
+
   0.4.53 on dev: `tam-dock shell idle` says whether the dock has work left and
   `tam-dock shell reload` reads the configuration now. The tests use them
   instead of fixed waits and take 17 seconds instead of 223. Not installed.

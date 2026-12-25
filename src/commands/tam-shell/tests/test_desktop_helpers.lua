@@ -6,7 +6,7 @@ local T = require("tam_test")
 local P = require("tam_test.process")
 local H = require("helpers")
 local S = T.suite("tam-desktop-helpers")
-local STUB_NAMES = { "qs", "tam-dock", "timedatectl", "busctl", "setsid", "tam-app",
+local STUB_NAMES = { "qs", "tam-dock", "tam-timezone", "busctl", "setsid", "tam-app",
   "tam-launch-terminal", "xdg-terminal-exec", "codex", "mise", "wpctl",
   "pactl", "pgrep", "match-machine", "systemctl" }
 local function with_ctx(fn)
@@ -57,7 +57,7 @@ S.test("selection cancel does not change timezone", function()
   with_ctx(function(c)
     local r = c.run("tam-menu-timezone", {}, { TEST_MENU_CANCEL = "1" })
     T.neq(r.code, 0)
-    T.eq(c.calls_args("timedatectl"), { { "list-timezones" } })
+    T.eq(c.calls_args("tam-timezone"), { { "list-timezones" } })
     T.eq(c.calls("busctl"), {})
   end)
 end)
@@ -80,7 +80,7 @@ S.test("timezone chain reads choices applies selection and confirms", function()
     T.eq(r.code, 0, r.stderr)
     local payload = H.json.decode(c.calls("tam-dock")[1].args[3])
     T.eq(payload.options, { "UTC", "America/New_York" })
-    T.eq(c.calls_args("timedatectl"), { { "list-timezones" }, { "set-timezone", "America/New_York" } })
+    T.eq(c.calls_args("tam-timezone"), { { "list-timezones" }, { "set-timezone", "America/New_York" } })
     local bus = c.calls("busctl")[1].args
     T.eq(bus[9], "tamlinux-action")
     T.eq(bus[12], "Timezone is now set to America/New_York")

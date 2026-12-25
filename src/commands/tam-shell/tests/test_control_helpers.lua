@@ -13,7 +13,7 @@ local NAMES = { "tam-settings-preserve", "tam-network-status", "tam-network-band
   "tam-powerprofiles-set", "tam-battery-status", "tam-system-stats", "tam-toggle-idle",
   "tam-toggle-nightlight", "tam-display-text-size", "tam-weather-location" }
 local UUID = "11111111-2222-3333-4444-555555555555"
-local STUB_NAMES = { "qs", "tam-dock", "timedatectl", "busctl", "setsid", "tam-app",
+local STUB_NAMES = { "qs", "tam-dock", "tam-timezone", "busctl", "setsid", "tam-app",
   "tam-launch-terminal", "xdg-terminal-exec", "codex", "mise", "wpctl", "pactl", "pgrep",
   "match-machine", "systemctl", "nmcli", "iw", "ip", "qrencode", "powerprofilesctl", "gsettings",
   "dconf", "pkill", "rfkill", "bluetoothctl", "hyprctl", "tam-pane", "upower", "curl", "cp" }
@@ -396,7 +396,7 @@ local function dns_fixture(c)
   source = prepl(source, "RESOLVED_CONF=/etc/systemd/resolved.conf", "RESOLVED_CONF=" .. dns_resolved)
   source = prepl(source, "export PATH=/usr/bin:/bin", "export PATH=" .. c.env.PATH)
   source = prepl(source, 'require_root "$provider"', ": # recorded root authorization boundary")
-  local helper = read(c.prefix .. "/share/tamlinux/native/dns_recovery.lua")
+  local helper = read(c.prefix .. "/share/tamlinux/dns/dns_recovery.lua")
   helper = prepl(helper, 'dir .. "/../lua/?.lua;', string.format("%q", c.prefix .. "/share/tamlinux/lua/?.lua;") .. ' .. "')
   helper = prepl(helper, 'package.cpath = "/usr/lib/lua/5.5/?.so"', 'package.cpath = ' .. string.format("%q", (os.getenv("HOME") or "") .. "/.local/lib/lua/5.5/?.so;/usr/lib/lua/5.5/?.so"))
   helper = prepl(helper, 'M.BASE = "/var/lib/tamlinux/network-recovery"', "M.BASE = " .. string.format("%q", dns_dir .. "/recovery"))
@@ -408,7 +408,7 @@ local function dns_fixture(c)
   helper = prepl(helper, '{ env = { PATH = "/usr/bin:/bin", LC_ALL = "C" }, clear_env = true, timeout = 30 }', "{ timeout = 30 }")
   local native_fixture = c.root .. "/dns-native-fixture.lua"
   write(native_fixture, helper)
-  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/native/dns_recovery.lua"', '/usr/bin/lua -E "' .. native_fixture .. '"')
+  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua -E "' .. native_fixture .. '"')
   c.env.TEST_BIN = c.bin
   mkdirp(dns_dir)
   local path = c.root .. "/dns-body"

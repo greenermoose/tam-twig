@@ -1,0 +1,92 @@
+#!/bin/bash
+
+# tam-timezone — list the time zones, or set the computer's.
+#
+#   tam-timezone list-timezones
+#   tam-timezone set-timezone ZONE
+#
+# These are timedatectl's own words, and where systemd runs timedatectl does
+# the work. Elsewhere the zones are the files in /usr/share/zoneinfo, and the
+# setting is the link /etc/localtime. Root comes from pkexec, as in tam-dns:
+# only the installed copy may run as root.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -euo pipefail
+
+zoneinfo=/usr/share/zoneinfo
+if (( EUID == 0 )); then
+  export PATH=/usr/bin:/bin
+  unset TAMLINUX_ZONEINFO
+fi
+# Tests list the zones of a folder of their own. Root never does.
+zoneinfo=${TAMLINUX_ZONEINFO:-$zoneinfo}
+
+fail() {
+  echo "tam-timezone: $*" >&2
+  exit 1
+}
+
+usage() {
+  echo "usage: tam-timezone list-timezones | set-timezone ZONE" >&2
+  exit 2
+}
+
+# posix and right hold every zone a second time. Factory, localtime and
+# posixrules are not places.
+list_zones() {
+  local zones
+  [[ -d $zoneinfo ]] || fail "no time zones are installed: $zoneinfo is missing"
+  zones=$(cd "$zoneinfo" && find -L . \( -path ./posix -o -path ./right \) -prune -o \
+    -type f ! -name Factory ! -name localtime ! -name posixrules -exec grep -l '^TZif' {} + |
+    sed 's|^\./||' | LC_ALL=C sort) || true
+  [[ -n $zones ]] || fail "no time zones are installed in $zoneinfo"
+  printf '%s\n' "$zones"
+}
+
+# No dots are allowed, so a name cannot lead out of the folder.
+check_zone() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_+/-]*$ && -f $zoneinfo/$1 ]] &&
+    grep -q '^TZif' "$zoneinfo/$1" || fail "there is no time zone $1"
+}
+
+require_root() {
+  local self helper
+  (( EUID == 0 )) && return
+  self=$(readlink -f -- "${BASH_SOURCE[0]}")
+  [[ ($self == /usr/lib/tamlinux/versions/*/bin/tam-timezone || $self == /usr/bin/tam-timezone) &&
+    $(stat -c %u -- "$self") == 0 && ! -w $self ]] ||
+    fail "refusing to run $self as root; only the installed read-only copy may."
+  # The helper installed beside this copy, never one found on PATH.
+  helper="${self%/*}/tam-pkexec"
+  [[ -x $helper ]] || fail "$helper is missing"
+  # Root does the rest.
+  exec "$helper" "$self" "$@"
+}
+
+set_zone() {
+  local zone=$1
+  check_zone "$zone"
+  require_root set-timezone "$zone"
+  # Void sets the zone again at each start when rc.conf names one.
+  if [[ -d /etc/runit && -f /etc/rc.conf ]]; then
+    sed -i "s|^[[:space:]]*TIMEZONE=.*|TIMEZONE=\"$zone\"|" /etc/rc.conf
+  fi
+  # Some programs read the name here, but not every system has the file.
+  if [[ -f /etc/timezone ]]; then printf '%s\n' "$zone" >/etc/timezone; fi
+  # Rename a new link into place, so that a zone is set at every moment.
+  ln -sfn "..$zoneinfo/$zone" /etc/localtime.tam-new
+  mv -fT /etc/localtime.tam-new /etc/localtime
+}
+
+case "${1:-}" in
+list-timezones) (( $# == 1 )) || usage ;;
+set-timezone) (( $# == 2 )) || usage ;;
+*) usage ;;
+esac
+
+if [[ -d /run/systemd/system && -z ${TAMLINUX_ZONEINFO:-} ]]; then
+  exec timedatectl "$@"
+fi
+
+if [[ $1 == list-timezones ]]; then list_zones; else set_zone "$2"; fi

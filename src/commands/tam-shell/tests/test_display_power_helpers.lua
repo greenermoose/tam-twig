@@ -11,7 +11,7 @@ local MONITORS = {
   { name = "eDP-1", focused = true, disabled = false, dpmsStatus = true, scale = 2, make = "Fixture", model = "LCD" },
   { name = "DP-2", focused = false, disabled = false, dpmsStatus = true, scale = 1, make = "Fixture", model = "LCD" },
 }
-local STUB_NAMES = { "qs", "tam-dock", "timedatectl", "busctl", "setsid", "tam-app",
+local STUB_NAMES = { "qs", "tam-dock", "tam-timezone", "busctl", "setsid", "tam-app",
   "tam-launch-terminal", "xdg-terminal-exec", "codex", "mise", "wpctl", "pactl", "pgrep",
   "tam-pane", "hyprctl", "brightnessctl", "ddcutil", "pidof", "pidwait", "pkill", "hyprlock",
   "systemctl", "logger" }

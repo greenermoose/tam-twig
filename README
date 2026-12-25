@@ -101,7 +101,8 @@ BUILD AND USE
   to open the calendar, centered under the clock. Left click opens it
   and keeps it, right click saves the next time format, and middle click
   opens the timezone picker. The Clock row in Overflow offers all
-  three actions. The clock reads
+  three actions. The picker uses tam-timezone, which works with and
+  without systemd. The clock reads
   format, formatAlt, badgeMinutes, weekStartDay, birthYear and
   lifeExpectancy in shell/settings.json, and the calendar writes the
   last three back, keeping other entries.

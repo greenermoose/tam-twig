@@ -31,6 +31,6 @@
 
 set -e
 
-timezone=$(timedatectl list-timezones | tam-menu-select "Set timezone" -- --width 520 --maxheight 520) || exit 1
-timedatectl set-timezone "$timezone"
+timezone=$(tam-timezone list-timezones | tam-menu-select "Set timezone" -- --width 520 --maxheight 520) || exit 1
+tam-timezone set-timezone "$timezone"
 tam-notification-send "Timezone is now set to $timezone"

@@ -260,7 +260,7 @@ if name == "tam-dock" then
   else
     print(os.getenv("TEST_DOCK_OUTPUT") or "pong")
   end
-elseif name == "timedatectl" then
+elseif name == "tam-timezone" then
   if #args == 1 and args[1] == "list-timezones" then print("UTC\nAmerica/New_York")
   else os.exit(tonumber(os.getenv("TEST_TIMEZONE_STATUS") or "0") or 0) end
 elseif name == "busctl" then
