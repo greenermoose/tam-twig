@@ -72,6 +72,9 @@ local function join_cmd(argv)
   return table.concat(argv, " ")
 end
 
+-- The arrays hold bare pointers into Lua strings. The caller must keep argv
+-- and the returned envlist in locals until exec, or a garbage collection can
+-- free the strings first.
 local function argv_arrays(argv)
   local cargv = ffi.new("const char *[?]", #argv + 1)
   for i, a in ipairs(argv) do cargv[i - 1] = a end
@@ -94,7 +97,7 @@ end
 -- fork + execve; on_child(fd targets) runs in the child before exec.
 -- Returns pid, exec_errno (nil on successful exec).
 local function spawn(argv, on_child)
-  local cargv, cenvp = argv_arrays(argv)
+  local cargv, cenvp, envlist = argv_arrays(argv)
   local errpipe = ffi.new("int[2]")
   if C.pipe2(errpipe, O_CLOEXEC) ~= 0 then
     error(("[Errno %d] %s"):format(ffi.errno(), ffi.string(C.strerror(ffi.errno()))), 0)
@@ -117,6 +120,7 @@ local function spawn(argv, on_child)
     C.write(errpipe[1], buf, 4)
     C._exit(127)
   end
+  local _ = envlist -- held until the child has its copy
   C.close(errpipe[1])
   local ebuf = ffi.new("int[1]")
   local n = C.read(errpipe[0], ebuf, 4)

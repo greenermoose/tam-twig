@@ -1,0 +1,45 @@
+W102 KEEP A CHILD'S ENVIRONMENT UNTIL EXEC
+
+Date: 2026-12-25
+AI harness: Claude Code
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "macpeggy was not able to run tam-desktop. Find the root cause
+  and fix."
+
+CAUSE
+
+  On Alpine with Tamlinux 0.8.11, tam-desktop returned to the console with
+
+    Tamlinux session: [Errno 14] Bad address: '/usr/bin/env'
+
+  spawn in src/desktop/session/wait-stopped.lua gives execve arrays of
+  bare pointers into Lua strings. argv_arrays also returned the table that
+  holds the environment strings, but spawn dropped it. If Lua collected
+  garbage before the exec, the strings were freed. The child then got a
+  damaged environment, or exec failed when the memory was already gone.
+  The fault dates from the Python to Lua rewrite of 2026-12-09 and can
+  happen on any host. The session owner starts everything through spawn.
+
+DONE, 0.4.52
+
+  - spawn holds the environment table until the child has its copy.
+  - A test collects garbage at every line of the runner. It fails on the
+    old code and passes on the new.
+
+VERIFIED
+
+  - On macpeggy, 300 plain runs of the installed runner gave 3 of the same
+    error. The fixed runner gave none in 600.
+  - Headless desktop starts there with 0.8.11: 2 of 19 stopped with the
+    error. With the fix, all 19 reached tam-dock.
+  - make test-session passes on bosgame.
+  - The other execve and execvp callers in tam-twig, tam-stem and libtam
+    keep their strings in scope until exec.
+
+NOT VERIFIED
+
+  - Fred has not yet started the desktop on macpeggy with the fix.
+  - The rest of make test was not run; no C source changed.

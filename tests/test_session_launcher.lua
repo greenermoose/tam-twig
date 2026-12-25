@@ -689,3 +689,35 @@ T("initialize skips tam-macro sync once an actions file exists", function()
     H.ne(c[1], "/bin/tam-macro")
   end
 end)
+
+-- The child gets bare pointers into Lua strings. A garbage collection between
+-- building them and exec must not free the environment: on Alpine that ended
+-- a real login with "[Errno 14] Bad address: '/usr/bin/env'".
+T("a child's environment survives garbage collection before exec", function()
+  local function variables(text)
+    local list = {}
+    for line in text:gmatch("[^\n]+") do
+      -- The shell in between sets these itself.
+      if not line:match("^_=") and not line:match("^SHLVL=")
+        and not line:match("^PWD=") and not line:match("^OLDPWD=") then
+        list[#list + 1] = line
+      end
+    end
+    table.sort(list)
+    return list
+  end
+  local pipe = assert(io.popen("/usr/bin/env"))
+  local expected = variables(pipe:read("a"))
+  pipe:close()
+  -- Collect and reuse freed memory at every line the runner executes.
+  debug.sethook(function()
+    collectgarbage()
+    local reuse = {}
+    for i = 1, 400 do reuse[i] = ("%05d"):format(i):rep(1 + i % 60) end
+  end, "l")
+  local ok, code, out = pcall(gate._run_cmd, { "/usr/bin/env" }, { stdout = "capture" })
+  debug.sethook()
+  H.ok(ok, tostring(code))
+  H.eq(code, 0)
+  H.eq(variables(out), expected)
+end)

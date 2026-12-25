@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-25, with W101
+Updated: 2026-12-25, with W102
 
 STATE
+
+  0.4.52 on dev (W102): fixes tam-desktop stopping with "[Errno 14] Bad
+  address", seen on macpeggy with 0.8.11. No Tamlinux version includes it
+  yet.
 
   0.4.51 on dev (W101): the Makefile compiles tam-dock file by file, so an
   edit recompiles only what it touches. No behavior change; not installed.
