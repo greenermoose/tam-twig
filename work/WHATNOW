@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-25, with W100
+Updated: 2026-12-25, with W101
 
 STATE
+
+  0.4.51 on dev (W101): the Makefile compiles tam-dock file by file, so an
+  edit recompiles only what it touches. No behavior change; not installed.
 
   0.4.50 on dev (W100): KB23 done. tam-input holds a template as preedit;
   Tab, Up, Down, Enter and Escape fill, commit or drop it.

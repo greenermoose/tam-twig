@@ -88,9 +88,34 @@ $(JSON_OBJECT): src/dock-json.c src/dock-json.h
 
 SOURCES = src/app-launch.c src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/tides-widget.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
-build/tam-dock: $(SOURCES) src/app-launch.h $(CLIP_HEADER) $(CLIP_PROTOCOL) src/forecast-io.h src/dock-util.h src/dock-data.h src/bar-widgets.h src/menu-control.h src/menu-model.h src/menu-runtime.h src/menu-prompt.h src/version-widget.h src/clock-widget.h src/calendar-widget.h src/clock-private.h src/keyboard-widget.h src/keyboard-board.h src/weather-widget.h src/tides-widget.h src/agents-widget.h src/sysinfo-widget.h src/network-widget.h src/bluetooth-widget.h src/audio-widget.h src/display-widget.h src/monitor-widget.h src/tray-widget.h src/power-widget.h src/disk-speedtest-panel.h src/clipboard-history.h src/clipboard-panel.h src/notify-server.h src/notify-toast.h src/notify-panel.h src/osd.h VERSION src/dock-bus.h src/network-bus.h src/power-profiles.h $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(JSON_OBJECT)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(CLIP_PROTOCOL) $(JSON_OBJECT) $(LDLIBS)
+# One object per source, so an edit recompiles only what it touches. The
+# compiler records each object's headers in a .d file beside it. The libraries
+# are prerequisites because their headers may change with them.
+DOCK_OBJECTS = $(SOURCES:src/%.c=build/dock/%.o) build/dock/ext-data-control-v1.o
+DOCK_COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c
+DOCK_LIBS = $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB)
+
+build/tam-dock: $(DOCK_OBJECTS) $(JSON_OBJECT) $(DOCK_LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(DOCK_OBJECTS) $(JSON_OBJECT) $(LDLIBS)
+
+$(DOCK_OBJECTS): build/dock/.flags $(DOCK_LIBS)
+
+build/dock/%.o: src/%.c | $(CLIP_HEADER)
+	$(DOCK_COMPILE) -o $@ $<
+
+build/dock/ext-data-control-v1.o: $(CLIP_PROTOCOL)
+	$(DOCK_COMPILE) -o $@ $<
+
+# Changed flags or a new VERSION recompile every object, so one dock never
+# mixes two builds.
+build/dock/.flags: FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' | cmp -s - $@ || printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' > $@
+
+.PHONY: FORCE
+FORCE:
+
+-include $(wildcard build/dock/*.d)
 
 build/test-app-launch: tests/app-launch.c src/app-launch.c src/app-launch.h $(LIBTAM_LIB)
 	mkdir -p build
@@ -294,7 +319,11 @@ _install-session-run:
 install:
 	+@$(RUN_SESSION) "tam-twig: install" $(MAKE) --no-print-directory _install
 
-_install: _install-dock _install-session
+# In turn, not as prerequisites: both build tam-macro, and under -j they
+# would write it at the same time.
+_install:
+	+@$(MAKE) --no-print-directory _install-dock
+	+@$(MAKE) --no-print-directory _install-session
 
 # Removes exactly the files install-session would place, then the dock's.
 # The listing comes from a staged install in a fresh directory under build/,
