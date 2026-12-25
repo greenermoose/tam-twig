@@ -1,6 +1,6 @@
 WHATNOW
 
-Updated: 2026-12-24, with W100
+Updated: 2026-12-25, with W100
 
 STATE
 
@@ -8,8 +8,11 @@ STATE
   Tab, Up, Down, Enter and Escape fill, commit or drop it.
   KT6 is ready for Fred's desktop trial. No keyboard slice is left here.
   tam-input and tam-macro from dev are in ~/.local/bin on bosgame since
-  2026-12-24. tam-dock there is 0.4.50 with tam-atom 0.6.16 since
-  2026-12-25 and is the running dock; the session files are still 0.4.37.
+  2026-12-24. tam-dock there is 0.4.50, rebuilt on 2026-12-25 with
+  tam-atom 0.6.20 and libtam 0.43.1 (shared font, keyboard and Wayland
+  code). Fred has not tried it yet; it runs from the next dock restart.
+  The build before it, with tam-atom 0.6.16, is
+  tam-dock-0.4.50-atom-0.6.16. The session files are still 0.4.37.
 
   0.4.49 on dev (W99): KB22 done. tam-input replaces a typed abbreviation
   with its text when Space follows.
