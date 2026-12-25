@@ -4,6 +4,11 @@ Updated: 2026-12-24, with W97
 
 STATE
 
+  0.4.48 on dev (W98): KB20 done. tam-input reads new keymaps and carries
+  on, shows pending Compose keys as preedit, loads user Compose sequences
+  and hides the XCompose menu entry unless IBus or Fcitx5 is selected. Not
+  installed. KT5 waits for KB19 in tam-last. KB22 waits for KB21 in libtam.
+
   0.4.47 on dev (W97): KB10 done. Rewrote `tam-macro` in C17
   (`src/commands/tam-macro/main.c`) linked against `libtam-actions`,
   `libtam-keymap`, and `libtam` (no Lua, FFI, or `libxkbcommon`), and

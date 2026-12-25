@@ -3,7 +3,7 @@ LIBTAM_PREFIX ?= $(HOME)/.local
 PROTOCOLS = input-method-unstable-v2 virtual-keyboard-unstable-v1
 HEADERS = $(PROTOCOLS:%=build/%.h)
 SOURCES = $(PROTOCOLS:%=build/%.c)
-LIBS = $(LIBTAM_PREFIX)/lib/libtam-keymap.a $(LIBTAM_PREFIX)/lib/libtam.a
+LIBS = $(LIBTAM_PREFIX)/lib/libtam-actions.a $(LIBTAM_PREFIX)/lib/libtam-keymap.a $(LIBTAM_PREFIX)/lib/libtam.a
 .PHONY: all check install
 all: build/tam-input
 build/%.h: %.xml

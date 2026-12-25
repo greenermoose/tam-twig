@@ -2,17 +2,29 @@
 #define _POSIX_C_SOURCE 200809L
 #include "input-method-unstable-v2.h"
 #include "virtual-keyboard-unstable-v1.h"
+#include <dirent.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <tam_actions.h>
 #include <tam_keymap.h>
 #include <tam_uni.h>
 #include <unistd.h>
 
 static struct tam_keymap map;
 static struct tam_keymap_state state;
-static struct tam_compose compose;
+static struct tam_compose_text compose;
+/* The keys of the pending sequence, for the preedit. */
+static tam_keysym_t keys_typed[TAM_COMPOSE_TEXT_SEQ_MAX];
+static unsigned key_count;
+/* The user's Compose rules. `actions` owns the text they point to. */
+static tam_actions_t *actions;
+static struct tam_actions_compose user;
+static uint64_t signature;
+static char action_prefix[PATH_MAX];
 static struct wl_seat *seat;
 static struct zwp_input_method_manager_v2 *manager;
 static struct zwp_virtual_keyboard_manager_v1 *keyboard_manager;
@@ -21,52 +33,234 @@ static struct zwp_input_method_v2 *method;
 static struct zwp_input_method_keyboard_grab_v2 *grab;
 static uint32_t serial;
 static bool active, sensitive, consumed[KEY_CNT];
+static bool foreign, warned;
+/* The preedit the editor has, so an unchanged one is not sent again. */
+static char shown[64];
 
-static bool feed(tam_keysym_t sym, uint32_t *cp) {
-  *cp = 0;
+/* A Wayland string; a longer result cannot be sent. */
+#define COMMIT_MAX 4000u
+
+/* The pending sequence as the person typed it: a middle dot stands for the
+   Compose key and each dead key shows its accent. */
+static size_t pending_text(char *out, size_t cap) {
+  size_t n = 0;
+  unsigned count = tam_compose_text_active(&compose) ? key_count : 0;
+  for (unsigned i = 0; i < count && n + 5 < cap; i++) {
+    static const struct {
+      tam_keysym_t sym;
+      uint32_t cp;
+    } marks[] = {
+        {TAM_KEYSYM_Multi_key, 0x00b7},
+        {TAM_KEYSYM_dead_grave, '`'},
+        {TAM_KEYSYM_dead_acute, 0x00b4},
+        {TAM_KEYSYM_dead_circumflex, '^'},
+        {TAM_KEYSYM_dead_tilde, '~'},
+        {TAM_KEYSYM_dead_diaeresis, 0x00a8},
+        {TAM_KEYSYM_dead_abovering, 0x00b0},
+        {TAM_KEYSYM_dead_cedilla, 0x00b8},
+    };
+    uint32_t cp = tam_keysym_to_utf32(keys_typed[i]);
+    for (size_t m = 0; m < sizeof marks / sizeof marks[0]; m++)
+      if (marks[m].sym == keys_typed[i])
+        cp = marks[m].cp;
+    if (cp < 0x20)
+      cp = 0x00b7;
+    n += (size_t)tam_utf8_encode(cp, out + n);
+  }
+  out[n] = '\0';
+  return n;
+}
+
+/* Commit `text`, if any, and show what is still pending. A commit without a
+   preedit string clears the one on screen. */
+static void send(const char *text) {
+  char pending[64];
+  size_t n = pending_text(pending, sizeof pending);
+  if (!text && !strcmp(pending, shown))
+    return;
+  strcpy(shown, pending);
+  if (!method)
+    return;
+  if (text)
+    zwp_input_method_v2_commit_string(method, text);
+  if (n)
+    zwp_input_method_v2_set_preedit_string(method, pending, (int32_t)n,
+                                           (int32_t)n);
+  zwp_input_method_v2_commit(method, serial);
+}
+
+static void clear_pending(void) {
+  tam_compose_text_reset(&compose);
+  if (active)
+    send(NULL);
+}
+
+static bool feed(tam_keysym_t sym, const char **text, size_t *len) {
+  *text = NULL;
+  *len = 0;
   if (tam_keymap_state_effective_mods(&state) &
       (TAM_KEYMAP_MOD_CTRL | TAM_KEYMAP_MOD_MOD1 | TAM_KEYMAP_MOD_MOD4)) {
-    tam_compose_reset(&compose);
+    tam_compose_text_reset(&compose);
     return false;
   }
   if (sym == TAM_KEYSYM_Shift_L || sym == TAM_KEYSYM_Shift_R ||
       sym == TAM_KEYSYM_ISO_Level3_Shift)
     return false;
-  if (tam_compose_active(&compose) &&
+  if (tam_compose_text_active(&compose) &&
       (sym == TAM_KEYSYM_Escape || sym == TAM_KEYSYM_BackSpace)) {
-    tam_compose_reset(&compose);
+    tam_compose_text_reset(&compose);
     return true;
   }
   if (sym == TAM_KEYSYM_NO_SYMBOL) {
-    tam_compose_reset(&compose);
+    tam_compose_text_reset(&compose);
     return false;
   }
   /* A key without a character, such as an arrow, cancels the sequence and
      goes to the application, as does any key that no rule accepts. */
-  enum tam_compose_status status = tam_compose_feed(&compose, sym, cp);
+  if (sym == TAM_KEYSYM_Multi_key || !tam_compose_text_active(&compose))
+    key_count = 0;
+  enum tam_compose_status status =
+      tam_compose_text_feed(&compose, sym, text, len);
+  if (status == TAM_COMPOSE_PENDING && key_count < TAM_COMPOSE_TEXT_SEQ_MAX)
+    keys_typed[key_count++] = sym;
   return status == TAM_COMPOSE_PENDING || status == TAM_COMPOSE_COMPLETED;
 }
+
+static uint64_t hash(uint64_t h, const void *data, size_t n) {
+  const unsigned char *p = data;
+  while (n--)
+    h = (h ^ *p++) * UINT64_C(1099511628211);
+  return h;
+}
+
+static uint64_t file_signature(const char *path) {
+  struct stat st;
+  if (stat(path, &st))
+    return 0;
+  uint64_t h = hash(UINT64_C(14695981039346656037), path, strlen(path));
+  h = hash(h, &st.st_ino, sizeof st.st_ino);
+  h = hash(h, &st.st_size, sizeof st.st_size);
+  return hash(h, &st.st_mtim, sizeof st.st_mtim);
+}
+
+static uint64_t directory_signature(const char *path) {
+  DIR *dir = opendir(path);
+  uint64_t sum = 0;
+  if (!dir)
+    return 0;
+  for (struct dirent *e; (e = readdir(dir));) {
+    size_t n = strlen(e->d_name);
+    char file[PATH_MAX];
+    if (n > 8 && !strcmp(e->d_name + n - 8, ".actions") &&
+        snprintf(file, sizeof file, "%s/%s", path, e->d_name) <
+            (int)sizeof file)
+      sum += file_signature(file);
+  }
+  closedir(dir);
+  return sum;
+}
+
+static void base_path(char *out, const char *value, const char *home,
+                      const char *fallback, const char *tail) {
+  if (value && *value)
+    snprintf(out, PATH_MAX, "%s%s", value, tail);
+  else if (home && *home)
+    snprintf(out, PATH_MAX, "%s%s%s", home, fallback, tail);
+  else
+    out[0] = '\0';
+}
+
+/* Read the actions files again if any changed. A refused file is reported and
+   the last good rules stay. */
+static void load_actions(void) {
+  char system[PATH_MAX + 32], local[PATH_MAX], file[PATH_MAX];
+  const char *home = getenv("HOME"), *named = getenv("TAMLINUX_ACTIONS_FILE");
+  snprintf(system, sizeof system, "%s/share/tamlinux/actions.d",
+           action_prefix);
+  base_path(local, getenv("XDG_DATA_HOME"), home, "/.local/share",
+            "/tamlinux/actions.d");
+  if (named && *named)
+    snprintf(file, sizeof file, "%s", named);
+  else
+    base_path(file, getenv("XDG_CONFIG_HOME"), home, "/.config",
+              "/tamlinux/actions");
+  uint64_t parts[] = {directory_signature(system), directory_signature(local),
+                      file_signature(file)};
+  uint64_t now = hash(UINT64_C(14695981039346656037), parts, sizeof parts);
+  if (now == signature)
+    return;
+  signature = now;
+  tam_actions_t *set = NULL;
+  struct tam_actions_compose next = {0};
+  struct tam_action_diag_list diags = {0};
+  if (tam_actions_load_dirs(system, *local ? local : NULL,
+                            *file ? file : NULL, &set, &diags) == 0 &&
+      tam_actions_compose_load(set, &next, &diags) == 0) {
+    char sha[65];
+    tam_actions_sha256_hex(set, sha);
+    tam_actions_compose_free(&user);
+    tam_actions_free(actions);
+    actions = set;
+    user = next;
+    tam_compose_text_init(&compose, &user.rules);
+    fprintf(stderr, "tam-input: actions %.12s loaded\n", sha);
+  } else {
+    for (size_t i = 0; i < diags.count; i++)
+      if (diags.items[i].level == TAM_ACTION_DIAG_ERROR)
+        fprintf(stderr, "tam-input: %s:%u: %s\n", diags.items[i].file,
+                diags.items[i].line, diags.items[i].message);
+    fputs("tam-input: actions refused, keeping the last good rules\n", stderr);
+    tam_actions_free(set);
+  }
+  tam_action_diag_list_free(&diags);
+}
+
+/* Take the keymap the compositor sent. Only one that libtam writes is
+   understood. */
+static bool adopt_keymap(uint32_t format, int fd, uint32_t size) {
+  struct tam_keymap next;
+  if (format != 1 || !size || size > TAM_KEYMAP_XKB_V1_MAX_SIZE)
+    return false;
+  char *text = malloc(size);
+  bool ok = text && pread(fd, text, size, 0) == (ssize_t)size &&
+            tam_keymap_from_xkb_v1(&next, text, size, NULL) == TAM_KEYMAP_OK;
+  free(text);
+  if (!ok)
+    return false;
+  if (next.group_count != map.group_count || next.options != map.options ||
+      memcmp(next.group_names, map.group_names, sizeof next.group_names) ||
+      memcmp(next.group_layout_idx, map.group_layout_idx,
+             sizeof next.group_layout_idx)) {
+    map = next;
+    tam_keymap_state_init(&state);
+    clear_pending();
+  }
+  return true;
+}
+
+static void release_grab(void) {
+  zwp_input_method_keyboard_grab_v2_release(grab);
+  grab = NULL;
+  clear_pending();
+  memset(consumed, 0, sizeof consumed);
+}
+
 static void keymap(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
                    uint32_t format, int fd, uint32_t size) {
-  size_t len;
-  if (format != 1 ||
-      tam_keymap_to_xkb_v1(&map, NULL, 0, &len, NULL) != TAM_KEYMAP_OK ||
-      len + 1 != size)
-    goto mismatch;
-  char *expected = malloc(size), *actual = malloc(size);
-  if (!expected || !actual ||
-      tam_keymap_to_xkb_v1(&map, expected, size, &len, NULL) != TAM_KEYMAP_OK ||
-      pread(fd, actual, size, 0) != (ssize_t)size ||
-      memcmp(actual, expected, size))
-    goto mismatch;
-  free(expected);
-  free(actual);
-  zwp_virtual_keyboard_v1_keymap(keyboard, format, fd, size);
+  if (g != grab) {
+    close(fd);
+    return;
+  }
+  if (adopt_keymap(format, fd, size)) {
+    zwp_virtual_keyboard_v1_keymap(keyboard, format, fd, size);
+    warned = false;
+  } else {
+    if (!warned)
+      fputs("tam-input: unknown keyboard map, releasing input\n", stderr);
+    warned = foreign = true;
+    release_grab();
+  }
   close(fd);
-  return;
-mismatch:
-  fputs("tam-input: keyboard map changed, releasing input\n", stderr);
-  exit(1);
 }
 static void key(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
                 uint32_t event_serial, uint32_t time, uint32_t code,
@@ -74,14 +268,22 @@ static void key(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
   if (!active || g != grab || code >= KEY_CNT)
     return;
   if (down) {
-    uint32_t cp;
-    consumed[code] = feed(tam_keymap_state_key_sym(&state, &map, code), &cp);
-    if (cp) {
-      char text[5] = {0};
-      tam_utf8_encode(cp, text);
-      zwp_input_method_v2_commit_string(method, text);
-      zwp_input_method_v2_commit(method, serial);
+    const char *text;
+    size_t len;
+    consumed[code] =
+        feed(tam_keymap_state_key_sym(&state, &map, code), &text, &len);
+    /* A user rule's text is not NUL-terminated. */
+    static char result[COMMIT_MAX + 1];
+    if (len > COMMIT_MAX) {
+      fprintf(stderr, "tam-input: a %zu byte result is too long to send\n",
+              len);
+      len = 0;
     }
+    if (len) {
+      memcpy(result, text, len);
+      result[len] = '\0';
+    }
+    send(len ? result : NULL);
   }
   if (!consumed[code])
     zwp_virtual_keyboard_v1_key(keyboard, time, code, down);
@@ -91,7 +293,12 @@ static void key(void *data, struct zwp_input_method_keyboard_grab_v2 *g,
 static void modifiers(void *d, struct zwp_input_method_keyboard_grab_v2 *g,
                       uint32_t seq, uint32_t depressed, uint32_t latched,
                       uint32_t locked, uint32_t group) {
+  if (g != grab)
+    return;
+  uint32_t before = state.group;
   tam_keymap_state_set_mask(&state, &map, depressed, latched, locked, group);
+  if (state.group != before)
+    clear_pending();
   zwp_virtual_keyboard_v1_modifiers(keyboard, depressed, latched, locked,
                                     group);
 }
@@ -101,12 +308,16 @@ static const struct zwp_input_method_keyboard_grab_v2_listener keys = {
     keymap, key, modifiers, repeat};
 static void activate(void *d, struct zwp_input_method_v2 *im) {
   active = true;
-  sensitive = false;
-  tam_compose_reset(&compose);
+  sensitive = foreign = false;
+  shown[0] = '\0';
+  load_actions();
+  tam_compose_text_reset(&compose);
 }
 static void deactivate(void *d, struct zwp_input_method_v2 *im) {
+  /* The compositor drops the preedit with the context. */
   active = false;
-  tam_compose_reset(&compose);
+  shown[0] = '\0';
+  tam_compose_text_reset(&compose);
 }
 static void surrounding(void *d, struct zwp_input_method_v2 *im, const char *s,
                         uint32_t cursor, uint32_t anchor) {}
@@ -117,14 +328,11 @@ static void content(void *d, struct zwp_input_method_v2 *im, uint32_t hint,
 }
 static void done(void *d, struct zwp_input_method_v2 *im) {
   ++serial;
-  if (active && !sensitive && !grab) {
+  if (active && !sensitive && !foreign && !grab) {
     grab = zwp_input_method_v2_grab_keyboard(im);
     zwp_input_method_keyboard_grab_v2_add_listener(grab, &keys, NULL);
   } else if ((!active || sensitive) && grab) {
-    zwp_input_method_keyboard_grab_v2_release(grab);
-    grab = NULL;
-    tam_compose_reset(&compose);
-    memset(consumed, 0, sizeof consumed);
+    release_grab();
   }
 }
 static void unavailable(void *d, struct zwp_input_method_v2 *im) {
@@ -146,11 +354,96 @@ static void global(void *d, struct wl_registry *r, uint32_t name,
 }
 static void removed(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener registry_events = {global, removed};
+/* Feed one symbol: it must be taken and give exactly `want`. */
+static bool typed(tam_keysym_t sym, const char *want) {
+  const char *text;
+  size_t len;
+  return feed(sym, &text, &len) && len == strlen(want) &&
+         (!len || !memcmp(text, want, len));
+}
+static bool passed(tam_keysym_t sym) {
+  const char *text;
+  size_t len;
+  return !feed(sym, &text, &len) && !len;
+}
+static bool shows(const char *want) {
+  char pending[64];
+  pending_text(pending, sizeof pending);
+  return !strcmp(pending, want);
+}
+static bool adopt_text(const char *text) {
+  FILE *file = tmpfile();
+  size_t size = strlen(text) + 1;
+  bool ok = file && fwrite(text, 1, size, file) == size && !fflush(file) &&
+            adopt_keymap(1, fileno(file), (uint32_t)size);
+  if (file)
+    fclose(file);
+  return ok;
+}
+static bool adopt_spec(const struct tam_keymap_spec *spec) {
+  static char text[TAM_KEYMAP_XKB_V1_MAX_SIZE];
+  struct tam_keymap next;
+  size_t len;
+  return tam_keymap_compile(&next, spec, NULL) == TAM_KEYMAP_OK &&
+         tam_keymap_to_xkb_v1(&next, text, sizeof text, &len, NULL) ==
+             TAM_KEYMAP_OK &&
+         adopt_text(text);
+}
+static int test_changes(void) {
+  const tam_keysym_t multi = TAM_KEYSYM_Multi_key;
+  struct tam_keymap_spec two = {"us,de", "",
+                                "compose:menu,grp:alt_shift_toggle"};
+  tam_keymap_state_set_mask(&state, &map, 0, 0, 0, 0);
+  tam_compose_text_reset(&compose);
+  if (!typed(multi, "") || !shows("·") || !typed('\'', "") || !shows("·'") ||
+      !typed('e', "é") || !shows(""))
+    return 20;
+  if (!typed(TAM_KEYSYM_dead_acute, "") || !shows("´") ||
+      !typed(TAM_KEYSYM_Escape, "") || !shows(""))
+    return 21;
+  /* A new keymap drops the sequence; the same one again does not. */
+  if (!typed(multi, "") || !adopt_spec(&two) || !shows(""))
+    return 22;
+  if (!typed(multi, "") || !adopt_spec(&two) || !shows("·"))
+    return 23;
+  /* A keymap libtam did not write is refused and changes nothing. */
+  if (adopt_text("xkb_keymap { };") || map.group_count != 2)
+    return 24;
+  return 0;
+}
+static int test_user_rules(void) {
+  char path[] = "/tmp/tam-input-test-XXXXXX";
+  int fd = mkstemp(path);
+  static const char rules[] =
+      "version 1\n\naction t-arrow\n  title Arrow\n  context compose\n"
+      "  compose minus minus greater\n  text ->\nend\n";
+  if (fd < 0 || write(fd, rules, sizeof rules - 1) != sizeof rules - 1)
+    return 30;
+  setenv("TAMLINUX_ACTIONS_FILE", path, 1);
+  setenv("XDG_DATA_HOME", "/nonexistent", 1);
+  snprintf(action_prefix, sizeof action_prefix, "/nonexistent");
+  load_actions();
+  const tam_keysym_t multi = TAM_KEYSYM_Multi_key;
+  int status = 0;
+  if (!typed(multi, "") || !typed('-', "") || !typed('-', "") ||
+      !typed('>', "->") || !passed('x'))
+    status = 31;
+  /* A broken edit keeps the rules that worked. */
+  if (!status && (write(fd, "action\n", 7) != 7))
+    status = 32;
+  load_actions();
+  if (!status && (!typed(multi, "") || !typed('-', "") || !typed('-', "") ||
+                  !typed('>', "->")))
+    status = 33;
+  close(fd);
+  unlink(path);
+  return status;
+}
 static bool test_compose_spec(const struct tam_keymap_spec *spec) {
   if (tam_keymap_compile(&map, spec, NULL) != TAM_KEYMAP_OK)
     return false;
   tam_keymap_state_init(&state);
-  tam_compose_init(&compose);
+  tam_compose_text_init(&compose, NULL);
   if (tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE) !=
       TAM_KEYSYM_Multi_key)
     return false;
@@ -158,39 +451,33 @@ static bool test_compose_spec(const struct tam_keymap_spec *spec) {
       TAM_KEYSYM_Multi_key)
     return false;
   static const struct {
-    uint32_t cp;
+    const char *want;
     tam_keysym_t first;
     tam_keysym_t second;
   } cases[] = {
-      {0x00e9, '\'', 'e'},
-      {0x00df, '/', 's'},
-      {0x1e9e, '/', 'S'},
-      {0x00fc, '"', 'u'},
-      {0x00dc, '"', 'U'},
+      {"é", '\'', 'e'}, {"ß", '/', 's'}, {"ẞ", '/', 'S'},
+      {"ü", '"', 'u'},  {"Ü", '"', 'U'},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-    uint32_t cp = 0;
-    tam_compose_reset(&compose);
-    if (!feed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), &cp) || cp ||
-        !feed(cases[i].first, &cp) || cp || !feed(cases[i].second, &cp) ||
-        cp != cases[i].cp)
+    tam_compose_text_reset(&compose);
+    if (!typed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), "") ||
+        !typed(cases[i].first, "") || !typed(cases[i].second, cases[i].want))
       return false;
   }
   return true;
 }
 static int test(void) {
-  uint32_t cp;
-  if (feed('x', &cp) ||
-      !feed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), &cp) ||
-      !feed('\'', &cp) || !feed('e', &cp) || cp != 0xe9)
+  if (!passed('x') ||
+      !typed(tam_keymap_state_key_sym(&state, &map, KEY_COMPOSE), "") ||
+      !typed('\'', "") || !typed('e', "é"))
     return 1;
-  if (!feed(TAM_KEYSYM_dead_tilde, &cp) || !feed('n', &cp) || cp != 0xf1)
+  if (!typed(TAM_KEYSYM_dead_tilde, "") || !typed('n', "ñ"))
     return 2;
-  if (!feed(TAM_KEYSYM_dead_acute, &cp) || !feed(TAM_KEYSYM_Escape, &cp) ||
-      feed('a', &cp))
+  if (!typed(TAM_KEYSYM_dead_acute, "") || !typed(TAM_KEYSYM_Escape, "") ||
+      !passed('a'))
     return 3;
   tam_keymap_state_set_mask(&state, &map, TAM_KEYMAP_MOD_CTRL, 0, 0, 0);
-  if (feed(TAM_KEYSYM_Multi_key, &cp))
+  if (!passed(TAM_KEYSYM_Multi_key))
     return 4;
   static const struct tam_keymap_spec specs[] = {
       {"us", "", "compose:menu"},
@@ -201,7 +488,12 @@ static int test(void) {
     if (!test_compose_spec(&specs[i]))
       return 6 + (int)i;
   }
-  puts("Compose, dead keys, cancellation and shortcut passthrough passed");
+  int status = test_changes();
+  if (!status)
+    status = test_user_rules();
+  if (status)
+    return status;
+  puts("Compose, dead keys, preedit, keymap changes and user rules passed");
   return 0;
 }
 int main(int argc, char **argv) {
@@ -215,9 +507,19 @@ int main(int argc, char **argv) {
   if (tam_keymap_compile(&map, &spec, NULL) != TAM_KEYMAP_OK)
     return 5;
   tam_keymap_state_init(&state);
-  tam_compose_init(&compose);
+  tam_compose_text_init(&compose, NULL);
   if (testing)
     return test();
+  /* Installed actions sit beside this program: <prefix>/bin/tam-input. */
+  ssize_t n = readlink("/proc/self/exe", action_prefix,
+                       sizeof action_prefix - 1);
+  action_prefix[n > 0 ? n : 0] = '\0';
+  for (int i = 0; i < 2; i++) {
+    char *slash = strrchr(action_prefix, '/');
+    if (slash)
+      *slash = '\0';
+  }
+  load_actions();
   struct wl_display *display = wl_display_connect(NULL);
   if (!display)
     return 1;

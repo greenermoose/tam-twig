@@ -1,6 +1,6 @@
 # P13 — Keep the composer, input method and macros in sync
 
-**Status** — In progress, 0.4.47+. Next: KB20 (waits on KB17 in libtam). Tamlinux P40 owns the
+**Status** — In progress, 0.4.48+. Next: KB22 (waits on KB21 in libtam). Tamlinux P40 owns the
 order across repositories.
 
 ## Goal
@@ -12,7 +12,7 @@ without the clipboard where the editor allows, and expand typed text.
 
 - One keymap. The session and `tam-input` both use `compose:menu`. It
   needs libtam 0.31.2 and tam-pane 0.8.45 or later. A physical Menu key
-  is not required. Until KB20 a mismatched map makes the engine exit, so
+  is not required. Before 0.4.48 a mismatched map made the engine exit, so
   install the session file and the engine together, and roll back together.
 - `tam-macro` asks tam-pane to insert text (D329). Copy and paste stays
   as the labelled way for programs without a text input and for multiline
@@ -101,9 +101,9 @@ next free one and keep the KB number.
   generated Lua remains after import. A failed import leaves the old macros
   working.
 
-### KB20 — Follow layout changes and show pending keys (0.4.37)
+### KB20 — Follow layout changes and show pending keys (0.4.48)
 
-- **Status:** todo
+- **Status:** done 2026-12-24, 0.4.48
 - **Who:** agent
 - **Needs:** KB01, KB16, KB17
 - **Claim:** src/desktop/input/, src/desktop/menu/default.jsonc,
@@ -119,7 +119,7 @@ next free one and keep the KB number.
   running and leaves no accent. Preedit clears on focus change, lock and
   Escape. Password fields get no grab.
 
-### KB22 — Expand typed abbreviations (0.4.38)
+### KB22 — Expand typed abbreviations (0.4.49)
 
 - **Status:** todo
 - **Who:** agent
@@ -136,7 +136,7 @@ next free one and keep the KB number.
   stale text, a selection and an editor without surrounding text leave
   typing exactly as it was.
 
-### KB23 — Fill in template fields (0.4.39)
+### KB23 — Fill in template fields (0.4.50)
 
 - **Status:** todo
 - **Who:** agent

@@ -1,0 +1,37 @@
+W98 FOLLOW LAYOUT CHANGES AND SHOW PENDING KEYS (KB20)
+
+Date: 2026-12-24
+AI harness: Claude Code
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "Plan: do the next work slice of tam-twig", then "Start the plan".
+
+DONE, 0.4.48
+
+  - tam-input reads each keymap with tam_keymap_from_xkb_v1. A new keymap
+    or layout switch drops the pending sequence. A foreign keymap releases
+    the grab until the next editor activates.
+  - Pending Compose keys show as preedit.
+  - User Compose sequences load from the actions files and are read again
+    when a file changes. A refused file keeps the last good rules.
+  - The XCompose menu entry shows only when IBus or Fcitx5 is selected.
+  - tam-pane tests/test_input_headless.c: Escape, keymap change, layout
+    switch, password and lock cases. It now counts commits, not updates,
+    because preedit adds updates.
+
+VERIFIED
+
+  make check in src/desktop/input; make test; tam-pane make test-input with
+  TAM_TEST_INPUT set.
+
+NOT VERIFIED
+
+  Not installed or tried on a desktop. The menu condition has no test of
+  its own.
+
+FOUND
+
+  The Caps composer forwards a sequence only once it is complete, so its
+  accents never show as preedit. Dead keys and a Menu key do.
