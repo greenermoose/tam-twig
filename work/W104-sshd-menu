@@ -1,0 +1,19 @@
+W104 REMOVE > SSHD ON EVERY SYSTEM (0.4.55)
+
+Date: 2026-12-25
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "yes, make Update > Time and SSHD work on dev".
+
+DONE
+
+  Remove > Security > SSHD asked systemctl whether SSH is on, so it never
+  appeared on Alpine, Void or Gentoo. It now asks tam-service, which is new
+  in tam-stem 0.3.20. The rest of the fix is there (bugs/B4, W57).
+
+NOT CHECKED
+
+  The menu on a screen.

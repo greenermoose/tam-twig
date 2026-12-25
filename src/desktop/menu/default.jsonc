@@ -158,7 +158,7 @@
   "remove.security": {"icon":"","label":"Security","title":"Remove"},
   "remove.security.fingerprint": {"icon":"󰈷","label":"Fingerprint","when":"tam-pkg-present fprintd","action":"tam-launch-floating-terminal-with-presentation tam-remove-security-fingerprint"},
   "remove.security.fido2": {"icon":"","label":"Fido2","when":"tam-pkg-present pam-u2f","action":"tam-launch-floating-terminal-with-presentation tam-remove-security-fido2"},
-  "remove.security.sshd": {"icon":"󰣀","label":"SSHD","when":"systemctl is-enabled --quiet sshd","action":"tam-launch-floating-terminal-with-presentation tam-remove-security-sshd"},
+  "remove.security.sshd": {"icon":"󰣀","label":"SSHD","when":"tam-service enabled sshd","action":"tam-launch-floating-terminal-with-presentation tam-remove-security-sshd"},
   "remove.security.sudoless-docker": {"icon":"󰡨","label":"Sudoless Docker","when":"! tam-sudo-docker --configured","action":"tam-launch-floating-terminal-with-presentation tam-remove-security-sudoless-docker"},
   "update.system": {"icon":"󰚰","label":"System","when":"[[ -f /var/lib/tamlinux/recovery/native-update-ready.json ]]","action":"tam-launch-floating-terminal-with-presentation tam-update"},
   "update.process": {"icon":"","label":"Process","title":"Restart"},
