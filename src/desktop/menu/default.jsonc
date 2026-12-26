@@ -65,7 +65,7 @@
   "trigger.share.folder": {"icon":"","label":"Folder","action":"tam-menu-share folder"},
   "trigger.share.receive": {"icon":"󰥦","label":"Receive","action":"tam-app -- localsend"},
   "trigger.toggle.idle-lock": {"icon":"󰅶","label":"Stay Awake","action":"tam-toggle-idle"},
-  "trigger.toggle.crash-capture": {"icon":"󱚡","label":"Crash Capture","action":"tam-toggle-crash-capture"},
+  "trigger.toggle.crash-capture": {"icon":"󱚡","label":"Crash Capture","when":"[[ -d /run/systemd/system ]]","action":"tam-toggle-crash-capture"},
   "trigger.toggle.nightlight": {"icon":"󰔎","label":"Nightlight","action":"tam-toggle-nightlight"},
   "trigger.toggle.top-bar": {"icon":"󰍜","label":"Menu Bar","action":"tam-shell tamlinux-shell toggleBar"},
   "trigger.toggle.battery-percentage": {"icon":"󰁹","label":"Battery Percentage","when":"tam-hw-laptop","action":"tam-shell tamlinux-shell call tamlinux.power togglePercentage"},

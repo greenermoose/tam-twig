@@ -1,0 +1,18 @@
+W109 CRASH CAPTURE ONLY WITH SYSTEMD (0.4.60)
+
+Date: 2026-12-25
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "yes, hide Crash Capture without systemd on dev".
+
+DONE
+
+  Trigger > Toggle > Crash Capture shows only where systemd runs. The command
+  is in tam-stem 0.3.23 (bugs/B7, W60), which has the checks.
+
+NOT CHECKED
+
+  The menu on a screen.

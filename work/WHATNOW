@@ -4,6 +4,9 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.60 on dev (W109): Trigger > Toggle > Crash Capture shows only where
+  systemd runs. Not installed.
+
   0.4.59 on dev (W108): Install > AUR shows only with yay too. fzf, which the
   package pickers need, is in the Arch list of tamlinux (bugs/B6). Not
   installed.
