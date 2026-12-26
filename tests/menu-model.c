@@ -132,12 +132,15 @@ static void test_runtime(void)
 	g_assert_true(g_setenv("BASH_FUNC_tam-display-text-size%%", "() { printf 'text size: 12 px\\n'; }", TRUE));
 	menu_runtime_start(changed);
 	dock_json *rows = dock_json_parse("{\"yes\":{\"action\":\"true\",\"checked\":\"true\"},"
-		"\"no\":{\"action\":\"true\",\"when\":\"[ -n \\\"$TAM_MENU_TEST\\\" ]\"}}");
+		"\"group\":{\"label\":\"Group\"},"
+		"\"no\":{\"parent\":\"group\",\"action\":\"true\",\"when\":\"[ -n \\\"$TAM_MENU_TEST\\\" ]\"}}");
 	menu_runtime_catalog(rows);
 	menu_runtime_provider("fonts", true);
 	menu_runtime_provider("text-sizes", true);
 	wait_for(guards_ready, 3000);
 	g_assert_false(menu_visible(rows, menu_runtime_guards(), "no"));
+	/* A group goes with its last visible item. */
+	g_assert_false(menu_visible(rows, menu_runtime_guards(), "group"));
 	g_assert_true(menu_runtime_checked("yes"));
 	wait_for(providers_ready, 4000);
 	dock_json *fonts = menu_runtime_provider_rows("fonts");
@@ -159,6 +162,7 @@ static void test_runtime(void)
 	g_assert_true(g_setenv("TAM_MENU_TEST", "1", TRUE));
 	g_assert_cmpint(changes_after_evaluate(), ==, 1);
 	g_assert_true(menu_visible(rows, menu_runtime_guards(), "no"));
+	g_assert_true(menu_visible(rows, menu_runtime_guards(), "group"));
 	g_unsetenv("TAM_MENU_TEST");
 
 	dock_json *slow = dock_json_parse("{\"stale\":{\"when\":\"sleep 10; true\"}}");

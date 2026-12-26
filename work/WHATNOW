@@ -4,6 +4,10 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.58 on dev (W107): Install > Package, AUR and Font, and Remove >
+  Package, show only with pacman (bugs/B5). Making them work with the other
+  package managers is in ROADMAP under Later. Not installed.
+
   0.4.57 on dev (W106): Setup > Security > Sudoless Docker shows only where
   Docker is installed. Not installed.
 
