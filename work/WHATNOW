@@ -4,6 +4,9 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.56 on dev (W105): Setup > Security hides Passwordless Sudo and Fido2
+  where sudo, systemd-run or pacman is missing. Not installed.
+
   0.4.55 on dev (W104): Remove > Security > SSHD shows on every supported
   system when SSH is on. Needs tam-stem 0.3.20 (tam-service). Not installed.
 
