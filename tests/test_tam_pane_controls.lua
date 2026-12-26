@@ -25,7 +25,7 @@ end
 
 local S
 local msg, wait_for_socket
-local function setup()
+local function setup(config)
   local tmp = H.tmpdir("tam-pane-controls")
   S = { tmp = tmp, runtime = tmp .. "/runtime", config = tmp .. "/config",
     state = tmp .. "/state", pictures = tmp .. "/Pictures", bin = tmp .. "/bin" }
@@ -70,7 +70,7 @@ local function setup()
   H.ok(not H.isfile(S.config .. "/tamlinux/hypr/macros.lua"))
   H.contains(H.read(pane_macros):lower(), "meta+alt+m")
   -- Start headless two-output tam-pane with the packaged tam-pane.lua
-  S.proc = H.spawn({ TAM_PANE_BIN, "-c", TAM_PANE_LUA }, { env = S.env })
+  S.proc = H.spawn({ TAM_PANE_BIN, "-c", config or TAM_PANE_LUA }, { env = S.env })
   local sock = wait_for_socket()
   S.env.TAM_PANE_SOCKET = tostring(sock)
   S.env.WAYLAND_DISPLAY = tostring(sock):match("([^/]*)$"):gsub("%.sock$", "")
@@ -106,8 +106,8 @@ local function teardown()
   end
 end
 
-local function with_setup(body)
-  setup()
+local function with_setup(body, config)
+  setup(config)
   local ok, err = xpcall(body, function(e) return debug.traceback(tostring(e), 2) end)
   teardown()
   if not ok then error(err, 0) end
@@ -184,4 +184,38 @@ T("nightlight capture and terminal cwd fallback", function()
   H.eq(cwd, S.tmp)
   cmd({ "tam-macro", "sync" })
   end)
+end)
+
+T("Meta+L changes the layout and shows its name", function()
+  -- tam-pane ignores shortcuts from virtual keyboards, so in this test a color
+  -- temperature change runs the function bound to Meta+L.
+  local config = H.tmpdir("layout-key") .. "/tam-pane.lua"
+  H.write(config, "local bind, path = tp.bind, " .. string.format("%q", TAM_PANE_LUA) .. [[
+
+tp.bind = function(chord, action, options)
+  if chord == "Meta+l" then tp.on("gamma.change", function() action() end) end
+  return bind(chord, action, options)
+end
+assert(load(assert(tp.read_file(path)), "@" .. path, "t"))()
+tp.bind = bind
+]])
+  with_setup(function()
+  -- Remove the link first: writing through it would change the real command.
+  local osd, log = S.bin .. "/tam-osd", S.tmp .. "/osd.log"
+  os.remove(osd)
+  H.write(osd, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" .. log .. "'\n")
+  H.chmod("755", osd)
+  for n, layout in ipairs({ "master", "scroller", "monocle", "dwindle" }) do
+    msg("dispatch", "gamma", tostring(4000 + n * 100))
+    local deadline, lines = H.now() + 5, {}
+    while #lines < n and H.now() < deadline do
+      H.sleep(0.02)
+      lines = H.isfile(log) and H.splitlines(H.read(log)) or {}
+    end
+    H.eq(#lines, n)
+    H.eq(lines[n], "-i 󱂬 -m Workspace layout: " .. layout)
+    H.match(msg("monitors"), "name=HEADLESS%-1[^\n]*layout=" .. layout)
+    H.match(msg("monitors"), "name=HEADLESS%-2[^\n]*layout=dwindle")
+  end
+  end, config)
 end)

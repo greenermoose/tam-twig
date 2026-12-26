@@ -110,6 +110,24 @@ T("workspace layout toggles dwindle and scroller via tam-pane ipc", function()
   H.eq(log[2], { "tam-pane", "msg", "dispatch", "layout", "set", "scroller" })
 end)
 
+T("workspace layout --show names the focused display's layout and changes nothing", function()
+  setup()
+  local r = run_helper("tam-workspace-layout-toggle", { "--show" },
+    { MONITORS = "monitor\tname=DP-2\tfocused=0\tlayout=dwindle\nmonitor\tname=DP-1\tfocused=1\tlayout=master" })
+  H.eq(r.code, 0, r.err)
+  H.eq(calls(), { { "tam-pane", "msg", "monitors" },
+    { "tam-osd", "-i", "󱂬", "-m", "Workspace layout: master" } })
+end)
+
+T("workspace layout --show stays quiet without a layout, and bad arguments are refused", function()
+  setup()
+  H.eq(run_helper("tam-workspace-layout-toggle", { "--show" }, { MONITORS = "none" }).code, 1)
+  H.eq(calls(), { { "tam-pane", "msg", "monitors" } })
+  H.eq(run_helper("tam-workspace-layout-toggle", { "--bogus" }).code, 2)
+  H.eq(run_helper("tam-workspace-layout-toggle", { "--show", "x" }).code, 2)
+  H.eq(#calls(), 1)
+end)
+
 T("preservation failure prevents input state and device mutation", function()
   setup()
   preservation_failure()

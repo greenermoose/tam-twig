@@ -3,6 +3,11 @@
 # tam-workspace-layout-toggle — switch the active workspace between
 # the dwindle and scrolling layouts, and remember the choice.
 #
+#   tam-workspace-layout-toggle          switch, then send a notification
+#   tam-workspace-layout-toggle --show   change nothing; show the layout on
+#                                        screen. Meta+L runs this after it
+#                                        has changed the layout.
+#
 # Ported from omarchy 4.0.4 (omarchy-hyprland-workspace-layout-toggle) for
 # plan 18 R4.15e; it notifies through tam-notification-send. The saved layouts
 # keep their path, which config/hypr/tamlinux/workspace-layouts.lua reads.
@@ -29,6 +34,11 @@
 # OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 # WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+if (($# > 1)) || [[ ${1:---show} != --show ]]; then
+  echo "usage: tam-workspace-layout-toggle [--show]" >&2
+  exit 2
+fi
+
 CURRENT_LAYOUT=$(tam-pane msg monitors 2>/dev/null | awk -F'\t' '
   $1 == "monitor" {
     foc = 0; lay = ""
@@ -39,6 +49,10 @@ CURRENT_LAYOUT=$(tam-pane msg monitors 2>/dev/null | awk -F'\t' '
     if (foc && lay != "") { print lay; exit 0 }
   }
 ')
+if [[ ${1:-} == --show ]]; then
+  [[ -n $CURRENT_LAYOUT ]] || exit 1
+  exec tam-osd -i 󱂬 -m "Workspace layout: $CURRENT_LAYOUT"
+fi
 case "$CURRENT_LAYOUT" in
   dwindle) NEW_LAYOUT=scroller ;;
   *) NEW_LAYOUT=dwindle ;;

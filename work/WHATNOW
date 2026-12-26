@@ -1,8 +1,10 @@
 WHATNOW
 
-Updated: 2026-12-25
+Updated: 2026-12-26
 
 STATE
+
+  0.4.61 on dev (W110): Meta+L shows the name of the new layout on screen.
 
   0.4.60 on dev (W109): Trigger > Toggle > Crash Capture shows only where
   systemd runs. Not installed.

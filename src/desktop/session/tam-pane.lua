@@ -98,7 +98,10 @@ tp.bind("Meta+q", tp.dsp.close(), { desc = "Close window" })
 tp.bind("Meta+BackSpace", tp.dsp.close(), { desc = "Close window" })
 tp.bind("Meta+t", tp.dsp.toggle_float(), { desc = "Toggle window floating/tiling" })
 tp.bind("Meta+Shift+f", tp.dsp.toggle_fullscreen(), { desc = "Full screen" })
-tp.bind("Meta+l", tp.dsp.layout("next"), { desc = "Cycle workspace layout" })
+tp.bind("Meta+l", function()
+  tp.dsp.layout("next")()
+  tp.spawn{"tam-workspace-layout-toggle", "--show"}
+end, { desc = "Cycle workspace layout" })
 tp.bind("Meta+s", tp.dsp.scratchpad("toggle"), { desc = "Toggle scratchpad" })
 tp.bind("Ctrl+Shift+s", tp.dsp.scratchpad("move"), { desc = "Move window to scratchpad" })
 
