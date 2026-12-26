@@ -284,6 +284,18 @@ int main(void)
 	load_cache();
 	assert(!report);
 
+	/* Saving repairs a loose folder and file. */
+	assert(chmod(native_cache, 0755) == 0);
+	apply_report(payload, now * 1000);
+	save_cache();
+	struct stat st;
+	assert(stat(native_cache, &st) == 0 && (st.st_mode & 0777) == 0700);
+	assert(stat(saved, &st) == 0 && (st.st_mode & 0777) == 0600);
+	clear_report();
+	load_cache();
+	assert(report);
+	clear_report();
+
 	dock_json_put(payload);
 
 	/* tides.json wins over weather.json; following weather drops it. */

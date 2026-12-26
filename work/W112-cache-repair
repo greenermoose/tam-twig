@@ -1,0 +1,29 @@
+W112 FORECAST CACHES REPAIR THEIR PERMISSIONS (0.4.63)
+
+Date: 2026-12-26
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "I'd like the dock to repair this itself. Add that to tam-twig."
+
+FOUND
+
+  Cache folders and files left by the older widgets were readable by other
+  users. The weather and tide widgets refuse to read or write through such a
+  cache, so nothing was cached on bosgame since October.
+
+DONE
+
+  Before saving, the dock makes its own cache folder private and replaces a
+  loose cache file with a private one. It still never reads a loose cache.
+  Only files the user owns change, and links are not followed.
+
+CHECKED
+
+  Weather and tide unit tests, including a loose folder and file.
+
+NOT DONE
+
+  Not installed. The bosgame permissions were already fixed by hand.

@@ -121,11 +121,25 @@ int main(void)
 	timestamps[REPORT] = timestamps[FORECAST] = 0;
 	load_cache(dir);
 	assert(data[REPORT] && data[FORECAST]);
+	dock_json *kept = dock_json_get(data[REPORT]);
 	assert(chmod(saved, 0644) == 0);
 	g_clear_pointer(&data[REPORT], dock_json_put);
 	timestamps[REPORT] = 0;
 	load_cache(dir);
 	assert(!data[REPORT]);
+
+	/* Saving repairs a loose folder and file, which then read again. */
+	assert(chmod(dir, 0755) == 0);
+	data[REPORT] = kept;
+	timestamps[REPORT] = g_get_real_time() / 1000;
+	save_cache();
+	struct stat st;
+	assert(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+	assert(stat(saved, &st) == 0 && (st.st_mode & 0777) == 0600);
+	g_clear_pointer(&data[REPORT], dock_json_put);
+	timestamps[REPORT] = 0;
+	load_cache(dir);
+	assert(data[REPORT]);
 
 	const char *location = "{\"name\":\"New city\",\"latitude\":3,\"longitude\":4}";
 	assert(tam_fs_write_atomic(location_path, location, strlen(location), 0, 0600) == 0);

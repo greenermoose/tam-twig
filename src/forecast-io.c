@@ -55,16 +55,31 @@ int forecast_cache_open(const char *path)
 	return fd;
 }
 
+/* Older widgets left caches that others could read, which are never read or
+ * written through. The folder is ours, so close it; a loose file is replaced
+ * by the private one written below. */
+static void make_private(const char *path)
+{
+	int fd = open(path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	struct stat st;
+	if (fd < 0)
+		return;
+	if (fstat(fd, &st) == 0 && st.st_uid == getuid() && (st.st_mode & 077))
+		(void)fchmod(fd, 0700);
+	close(fd);
+}
+
 void forecast_cache_write(const char *path, const char *name, size_t cap, dock_json *cache)
 {
 	if (!path || !tam_fs_mkdir_p(path, 0700))
 		return;
+	make_private(path);
 	int dir = forecast_cache_open(path);
 	if (dir < 0)
 		return;
 	struct stat st;
 	int status = fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW);
-	if ((status == 0 && (!S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077))) ||
+	if ((status == 0 && (!S_ISREG(st.st_mode) || st.st_uid != getuid())) ||
 	    (status < 0 && errno != ENOENT)) {
 		close(dir);
 		return;
