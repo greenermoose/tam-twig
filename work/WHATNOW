@@ -4,6 +4,10 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.59 on dev (W108): Install > AUR shows only with yay too. fzf, which the
+  package pickers need, is in the Arch list of tamlinux (bugs/B6). Not
+  installed.
+
   0.4.58 on dev (W107): Install > Package, AUR and Font, and Remove >
   Package, show only with pacman (bugs/B5). Making them work with the other
   package managers is in ROADMAP under Later. Not installed.

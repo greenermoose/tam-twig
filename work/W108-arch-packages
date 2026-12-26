@@ -1,0 +1,26 @@
+W108 PACKAGE ITEMS ON A NEW ARCH INSTALLATION (0.4.59)
+
+Date: 2026-12-25
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "yes, download fzf, add it, and hide AUR without yay".
+
+DONE
+
+  See bugs/B6-package-items-on-new-arch.md. fzf is in dependencies.json of
+  tamlinux, for Bear Swamp on Arch.
+
+CHECKS
+
+  In the clean Arch image, without a network: AUR was hidden, and
+  tam-pkg-install stopped with "fzf: command not found". With fzf installed
+  from the saved Arch packages, signatures checked, tam-pkg-install installed
+  a package and tam-pkg-remove removed it. fzf chose it by a filter instead
+  of a person, and sudo was a stand-in.
+
+NOT CHECKED
+
+  The pickers on a screen. An image built with the new list. AUR with yay.

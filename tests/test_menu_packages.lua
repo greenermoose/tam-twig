@@ -1,4 +1,5 @@
---- Menu items that install or remove Arch packages show only with pacman.
+--- Menu items that install or remove Arch packages show only with pacman,
+--- and AUR only with yay too.
 --- Search looks at each item by itself, so each needs its own condition.
 local H = require("harness")
 
@@ -18,7 +19,7 @@ end
 T("each package item asks for pacman", function()
   local bin = H.tmpdir("menu packages ") .. "/bin"
   H.mkdirp(bin)
-  H.write(bin .. "/tam-cmd-present", '#!/bin/bash\n[[ $1 == "$HAVE" ]]\n')
+  H.write(bin .. "/tam-cmd-present", '#!/bin/bash\nfor name; do [[ " $HAVE " == *" $name "* ]] || exit 1; done\n')
   H.chmod("755", bin .. "/tam-cmd-present")
   local items = package_items()
   H.eq(#items, 9)
@@ -27,7 +28,8 @@ T("each package item asks for pacman", function()
     local function shown(have)
       return H.run({ "bash", "-c", item.when }, { env = { PATH = bin .. ":/usr/bin:/bin", HAVE = have } }).code == 0
     end
-    H.ok(shown("pacman"), item.id .. " is hidden on Arch")
+    H.ok(shown("pacman yay"), item.id .. " is hidden on Arch")
+    H.eq(shown("pacman"), item.id ~= "install.aur", item.id .. " without yay")
     H.ok(not shown("apk"), item.id .. " shows without pacman")
   end
 end)
