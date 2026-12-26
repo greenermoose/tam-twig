@@ -1,7 +1,8 @@
 # P13 — Keep the composer, input method and macros in sync
 
 **Status** — Every slice here is done on `dev` (0.4.50). Fred's desktop
-trials KT1, KT2, KT3, KT5 and KT6 are open. Tamlinux P40 owns the order
+trials KT2, KT3 and KT5 passed; KT1 and KT6
+are partial. Tamlinux P40 owns the order
 across repositories.
 
 ## Goal
