@@ -150,7 +150,7 @@ BUILD AND USE
   tests/weather-preview top (or bottom) for an isolated nested preview
   with sample data, fixture helpers, and no provider requests.
 
-  Use fred.tides for sea level and the next high and low tides. Hover
+  Use fred.tides for the tide level and the next high and low tides. Hover
   to open the tide panel. Left click opens it and keeps it, middle click
   refreshes, and right click sends a tide notification. The Tides row
   in Overflow opens the same panel. The panel draws the 24 hours from
@@ -161,10 +161,14 @@ BUILD AND USE
   15 minutes. Tides follow the weather location, including a detected
   one. Location sets a beach or harbor for tides alone in
   XDG_STATE_HOME/tamlinux/settings/tides.json, and Follow weather
-  removes it. Units switches between meters and feet. Forecasts come
-  from Open-Meteo Marine every three hours and are cached in
-  XDG_CACHE_HOME/fred.tides/tides-cache.json. A matching, private stock
-  cache under XDG_CACHE_HOME/tamlinux/tides is also read.
+  removes it. Units switches between meters and feet. A place within
+  25 km of a NOAA tide station shows NOAA's predicted highs and lows
+  for the nearest one, above mean lower low water, with the curve drawn
+  between them. Elsewhere the level is the Open-Meteo Marine model's,
+  above mean sea level; it does not follow tides up rivers. The panel
+  names the source. The NOAA station list (about 2 MB) is fetched when
+  the place changes and matched locally. Tides refresh every three
+  hours and are cached in XDG_CACHE_HOME/fred.tides/tides-cache.json.
   TAMLINUX_TIDES_OFFLINE=1 disables provider requests. Run
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.

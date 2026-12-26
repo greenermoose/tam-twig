@@ -1,0 +1,35 @@
+W111 NOAA TIDE PREDICTIONS IN fred.tides (0.4.62)
+
+Date: 2026-12-26
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred saw that the tide panel for Bowdoinham disagreed with NOAA and asked:
+  "yes, use NOAA predictions for fred.tides".
+
+FOUND
+
+  The panel showed the Open-Meteo Marine model. Its nearest grid point to
+  the saved place is on the open coast, about 23 km south, so its tides ran
+  about three hours ahead of NOAA's for the Cathance River (8417391).
+
+DONE
+
+  A place within 25 km of a NOAA tide station shows NOAA's highs and lows
+  for the nearest one, above mean lower low water, with half a cosine
+  between turning points. Elsewhere the model is used as before. The panel
+  names the source. The station list is matched locally, so the place is not
+  sent to NOAA. A failed NOAA request never falls back to the model. The
+  stock widget's cache is no longer read.
+
+CHECKED
+
+  Unit and headless tide tests. A live run for Bowdoinham gave the same four
+  tides as NOAA's table for 2026-12-26.
+
+NOT DONE
+
+  Not installed; Fred has not seen the new panel. The nearest station by
+  distance can be on another waterway; the panel shows which one it is.

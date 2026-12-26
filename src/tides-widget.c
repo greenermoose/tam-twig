@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Native fred.tides: sea level from Open-Meteo Marine, the next highs and
- * lows, and a 24-hour curve that the pointer and keyboard can scrub. It
- * keeps the stock widget's location file, units and helper commands. */
+/* Native fred.tides: the next highs and lows and a 24-hour curve that the
+ * pointer and keyboard can scrub. A place near a NOAA tide station shows
+ * NOAA's predictions for it; elsewhere the sea level comes from the
+ * Open-Meteo Marine model, which cannot follow a tide up a river. It keeps
+ * the stock widget's location file, units and helper commands. */
 #define _GNU_SOURCE
 #include "forecast-io.h"
 #include "tides-widget.h"
@@ -20,11 +22,14 @@
 #define CACHE_FILE "tides-cache.json"
 #define WAVE "\xf3\xb0\x9e\x8d" /* U+F078D, nf-md-waves */
 #define M_TO_FT 3.280839895
+#define STATION_KM 25.0 /* farther than this, a station is not the place */
 enum { REPORT_LIMIT = 256 * 1024, SEARCH_LIMIT = 64 * 1024, CACHE_LIMIT = 320 * 1024,
-	TEXT_LIMIT = 256, SAMPLE_LIMIT = 400, EVENT_LIMIT = 128 };
+	STATIONS_LIMIT = 4 * 1024 * 1024, STATION_COUNT = 10000, TEXT_LIMIT = 256, SAMPLE_LIMIT = 400, EVENT_LIMIT = 128 };
 enum { HOUR = 3600, REFRESH = 3 * HOUR, STALE = 6 * HOUR, BEFORE = 6 * HOUR,
 	SPAN = 24 * HOUR, STEP = 15 * 60 };
-enum request { REPORT, SEARCH, NOTICE, REQUEST_COUNT };
+enum request { REPORT, STATIONS, SEARCH, NOTICE, REQUEST_COUNT };
+/* Unknown until the station list has been matched against the place. */
+enum source { SOURCE_UNKNOWN, SOURCE_MODEL, SOURCE_NOAA };
 
 struct place {
 	char *name, *region;
@@ -41,7 +46,7 @@ struct tide {
 struct panel {
 	bool editing, scrubbing;
 	gint64 scrub;
-	atom_widget *title, *readout, *canvas, *day, *rows, *status, *units, *edit;
+	atom_widget *title, *readout, *canvas, *day, *rows, *status, *origin, *units, *edit;
 	atom_widget *editor, *entry, *choices, *editor_status;
 };
 
@@ -60,7 +65,9 @@ static struct place place, choices[5];
 static bool own_place;
 static struct seen seen_tides, seen_weather;
 static double seen_lat = NAN, seen_lon = NAN;
-static char *query, *tides_path, *weather_path, *native_cache, *stock_cache;
+static char *query, *tides_path, *weather_path, *native_cache;
+static enum source source;
+static char *station_id, *station_name;
 static char *label, *tooltip, *summary;
 static dock_json *report;
 static gint64 stamp; /* ms since the epoch */
@@ -189,11 +196,42 @@ static bool load_samples(dock_json *payload, gint64 *first, double *out, size_t 
 	return true;
 }
 
+/* A NOAA hi/lo answer, asked for in GMT and metres: turning points in order. */
+static bool load_turns(dock_json *payload, struct tide *out, size_t *n)
+{
+	dock_json *list = key(payload, "predictions");
+	size_t length = count(list, EVENT_LIMIT + 1);
+	if (length < 2 || length > EVENT_LIMIT)
+		return false;
+	gint64 last = G_MININT64;
+	for (size_t i = 0; i < length; i++) {
+		dock_json *item = at(list, i);
+		const char *text = str(key(item, "t")), *type = str(key(item, "type"));
+		double h = number(key(item, "v"));
+		char iso[17];
+		gint64 t;
+		if (strlen(text) != 16 || text[10] != ' ')
+			return false;
+		memcpy(iso, text, sizeof(iso));
+		iso[10] = 'T';
+		if (!sample_time(iso, 0, &t) || t <= last || !isfinite(h) || fabs(h) > 100 ||
+		    (*type != 'H' && *type != 'L'))
+			return false;
+		last = t;
+		if (out)
+			out[i] = (struct tide){t, h, *type == 'H'};
+	}
+	*n = length;
+	return true;
+}
+
 static bool valid_payload(dock_json *payload)
 {
 	gint64 first;
 	size_t n;
-	return payload && !dock_json_get_boolean(key(payload, "error")) &&
+	if (!payload || dock_json_get_boolean(key(payload, "error")))
+		return false;
+	return source == SOURCE_NOAA ? load_turns(payload, NULL, &n) :
 		load_samples(payload, &first, NULL, &n);
 }
 
@@ -219,16 +257,18 @@ static void find_events(void)
 
 static void apply_report(dock_json *payload, gint64 when)
 {
-	gint64 first;
-	size_t n;
-	if (!load_samples(payload, &first, heights, &n))
+	gint64 first = 0;
+	size_t n = 0;
+	if (source == SOURCE_NOAA ? !load_turns(payload, events, &event_count) :
+	    !load_samples(payload, &first, heights, &n))
 		return;
 	dock_json_put(report);
 	report = dock_json_get(payload);
 	stamp = when;
 	start = first;
 	samples = n;
-	find_events();
+	if (source != SOURCE_NOAA)
+		find_events();
 }
 
 static void clear_report(void)
@@ -240,14 +280,28 @@ static void clear_report(void)
 
 static bool has_heights(void)
 {
+	if (source == SOURCE_NOAA)
+		return event_count > 1;
 	for (size_t i = 0; i < samples; i++)
 		if (isfinite(heights[i])) return true;
 	return false;
 }
 
-/* Sea level on the curve: a Catmull-Rom spline through the samples. */
+/* Between two predicted turning points the tide follows half a cosine. */
+static double between_turns(double t)
+{
+	for (size_t i = 0; i + 1 < event_count; i++) {
+		if (t < (double)events[i].t || t > (double)events[i + 1].t) continue;
+		double f = (t - (double)events[i].t) / (double)(events[i + 1].t - events[i].t);
+		return events[i].h + (events[i + 1].h - events[i].h) * (1 - cos(G_PI * f)) / 2;
+	}
+	return NAN;
+}
+
+/* Sea level on the curve: a Catmull-Rom spline through the model's samples. */
 static double smooth_at(double t)
 {
+	if (source == SOURCE_NOAA) return between_turns(t);
 	if (samples < 2) return NAN;
 	double pos = (t - (double)start) / HOUR;
 	if (pos < 0 || pos > (double)samples - 1) return NAN;
@@ -401,7 +455,8 @@ static char *briefing(gint64 now)
 	const char *direction = trend(now);
 	if (isfinite(current) && *direction) {
 		g_autofree char *level = height_text(current, true, true);
-		g_string_append_printf(text, "\nSea Level %s (%s)", level, direction);
+		g_string_append_printf(text, "\n%s Level %s (%s)",
+			source == SOURCE_NOAA ? "Tide" : "Sea", level, direction);
 	}
 	const struct tide *next[2];
 	size_t n = upcoming(now, next, 2);
@@ -411,7 +466,18 @@ static char *briefing(gint64 now)
 		g_string_append_printf(text, "\nNext %s Tide %s at %s",
 			next[i]->high ? "High" : "Low", level, when);
 	}
+	if (source == SOURCE_NOAA && report)
+		g_string_append_printf(text, "\nNOAA: %s", station_name);
 	return g_string_free(text, false);
+}
+
+static char *origin_text(void)
+{
+	if (!report) return g_strdup("");
+	if (source == SOURCE_NOAA)
+		return g_strdup_printf("NOAA predictions for %s. Heights above mean lower low water.",
+			station_name);
+	return g_strdup("Open-Meteo model estimate, not a tide station. Heights above mean sea level.");
 }
 
 static const char *status_text(gint64 now)
@@ -419,15 +485,16 @@ static const char *status_text(gint64 now)
 	static char buf[160];
 	if (!place.set)
 		return "Choose Location to set a coastal place.";
-	if (!samples) {
-		if (jobs[REPORT] || (!failed && !offline)) return "Fetching tide forecast…";
+	if (!report) {
+		if (jobs[STATIONS] || jobs[REPORT] || (!failed && !offline)) return "Fetching tide forecast…";
 		return offline ? "Tide forecast unavailable offline" : "Tide forecast unavailable";
 	}
 	if (!has_heights())
 		return "No sea-level forecast here. Choose a coastal location.";
 	if (!isfinite(height_at(now)))
 		return "The tide forecast does not cover now.";
-	if (now - stamp / 1000 > STALE) {
+	/* Predictions stay good for as long as they cover now. */
+	if (source != SOURCE_NOAA && now - stamp / 1000 > STALE) {
 		g_autofree char *when = clock_text(stamp / 1000);
 		snprintf(buf, sizeof(buf), "Tide forecast outdated (updated %s)", when);
 		return buf;
@@ -446,6 +513,25 @@ static bool cache_entry(dock_json *cache, gint64 *when)
 	return true;
 }
 
+static void set_station(const char *id, const char *name)
+{
+	g_free(station_id);
+	g_free(station_name);
+	station_id = g_strdup(id);
+	station_name = plain(name);
+}
+
+/* Station ids go into a URL. */
+static bool station_id_ok(const char *id)
+{
+	size_t n = strnlen(id, 13);
+	for (size_t i = 0; i < n; i++)
+		if (!g_ascii_isalnum(id[i])) return false;
+	return n > 0 && n <= 12;
+}
+
+/* The cache also remembers which source the place uses, so the station list
+ * is read again only when the place changes. */
 static void load_cache(void)
 {
 	int dir = forecast_cache_open(native_cache);
@@ -454,32 +540,16 @@ static void load_cache(void)
 	dock_json *cache = forecast_cache_read(dir, CACHE_FILE, CACHE_LIMIT, true);
 	close(dir);
 	gint64 when;
-	dock_json *payload = key(cache, "data");
-	if (number(key(cache, "version")) == 1 && query &&
+	dock_json *payload = key(cache, "data"), *station = key(cache, "station");
+	const char *id = str(key(station, "id"));
+	if (number(key(cache, "version")) == 2 && query &&
 	    !g_strcmp0(str(key(cache, "location")), query) &&
-	    cache_entry(cache, &when) && when > stamp && valid_payload(payload))
-		apply_report(payload, when);
-	dock_json_put(cache);
-}
-
-/* The stock widget's cache, used only when it is private and for the same
- * place. */
-static void load_stock_cache(void)
-{
-	int dir = forecast_cache_open(stock_cache);
-	if (dir < 0)
-		return;
-	dock_json *cache = forecast_cache_read(dir, "cache.json", CACHE_LIMIT, true);
-	close(dir);
-	dock_json *where = key(cache, "location"), *payload = key(cache, "report");
-	double lat = number(key(where, "latitude")), lon = number(key(where, "longitude"));
-	g_autofree char *pin = coordinates(lat, lon) ? coordinate_text(lat, lon) : NULL;
-	GDateTime *updated = g_date_time_new_from_iso8601(str(key(cache, "updatedAt")), NULL);
-	gint64 when = updated ? g_date_time_to_unix(updated) * 1000 : 0;
-	if (updated) g_date_time_unref(updated);
-	if (pin && query && !strcmp(pin, query) && when > stamp &&
-	    when <= g_get_real_time() / 1000 + 60000 && valid_payload(payload))
-		apply_report(payload, when);
+	    (!station || station_id_ok(id))) {
+		source = station ? SOURCE_NOAA : SOURCE_MODEL;
+		if (station) set_station(id, str(key(station, "name")));
+		if (cache_entry(cache, &when) && when > stamp && valid_payload(payload))
+			apply_report(payload, when);
+	}
 	dock_json_put(cache);
 }
 
@@ -487,9 +557,15 @@ static void save_cache(void)
 {
 	if (!report || !query) return;
 	dock_json *cache = dock_json_new_object();
-	dock_json_object_add(cache, "version", dock_json_new_int(1));
+	dock_json_object_add(cache, "version", dock_json_new_int(2));
 	dock_json_object_add(cache, "location", dock_json_new_string(query));
 	dock_json_object_add(cache, "updatedAt", dock_json_new_int64(stamp));
+	if (source == SOURCE_NOAA) {
+		dock_json *station = dock_json_new_object();
+		dock_json_object_add(station, "id", dock_json_new_string(station_id));
+		dock_json_object_add(station, "name", dock_json_new_string(station_name));
+		dock_json_object_add(cache, "station", station);
+	}
 	dock_json_object_add(cache, "data", dock_json_get(report));
 	forecast_cache_write(native_cache, CACHE_FILE, CACHE_LIMIT, cache);
 	dock_json_put(cache);
@@ -522,17 +598,38 @@ static bool curl(enum request kind, const char *url, unsigned seconds, size_t ca
 	return jobs[kind] != NULL;
 }
 
+/* Yesterday to four days out, which covers the chart and tomorrow's cards. */
+static char *noaa_url(gint64 now)
+{
+	g_autoptr(GDateTime) day = g_date_time_new_from_unix_utc(now - 24 * HOUR);
+	g_autofree char *begin = g_date_time_format(day, "%Y%m%d");
+	return g_strdup_printf("https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
+		"?product=predictions&station=%s&begin_date=%s&range=120&datum=MLLW"
+		"&time_zone=gmt&units=metric&interval=hilo&format=json", station_id, begin);
+}
+
 static void tick(void)
 {
-	if (!enabled || offline || !query || jobs[REPORT]) return;
+	if (!enabled || offline || !query || jobs[REPORT] || jobs[STATIONS]) return;
 	gint64 now = g_get_monotonic_time();
 	if (!due || now < due) return;
-	char *comma = strchr(query, ',');
-	g_autofree char *lat = g_strndup(query, (size_t)(comma - query));
-	g_autofree char *url = g_strdup_printf("https://marine-api.open-meteo.com/v1/marine"
-		"?latitude=%s&longitude=%s&hourly=sea_level_height_msl&forecast_days=3&timezone=auto",
-		lat, comma + 1);
-	due = curl(REPORT, url, 10, REPORT_LIMIT) ? 0 : now + 60 * G_USEC_PER_SEC;
+	bool started;
+	if (source == SOURCE_UNKNOWN) {
+		/* The whole list is matched here, so the place is not sent to NOAA. */
+		started = curl(STATIONS, "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/"
+			"stations.json?type=tidepredictions", 30, STATIONS_LIMIT);
+	} else if (source == SOURCE_NOAA) {
+		g_autofree char *url = noaa_url(g_get_real_time() / G_USEC_PER_SEC);
+		started = curl(REPORT, url, 10, REPORT_LIMIT);
+	} else {
+		char *comma = strchr(query, ',');
+		g_autofree char *lat = g_strndup(query, (size_t)(comma - query));
+		g_autofree char *url = g_strdup_printf("https://marine-api.open-meteo.com/v1/marine"
+			"?latitude=%s&longitude=%s&hourly=sea_level_height_msl&forecast_days=3&timezone=auto",
+			lat, comma + 1);
+		started = curl(REPORT, url, 10, REPORT_LIMIT);
+	}
+	due = started ? 0 : now + 60 * G_USEC_PER_SEC;
 }
 
 /* Fetch soon, or when the cached forecast reaches its refresh age. */
@@ -546,7 +643,7 @@ static void schedule_from_cache(void)
 void tides_refresh(void)
 {
 	if (!enabled || offline || !query) return;
-	if (!jobs[REPORT]) {
+	if (!jobs[REPORT] && !jobs[STATIONS]) {
 		retries = 0;
 		due = g_get_monotonic_time();
 	}
@@ -554,21 +651,71 @@ void tides_refresh(void)
 	publish();
 }
 
+static void retry_later(void)
+{
+	gint64 delay = REFRESH;
+	if (retries < 3)
+		delay = 5LL << retries++;
+	else
+		retries = 0;
+	failed = true;
+	due = g_get_monotonic_time() + delay * G_USEC_PER_SEC;
+}
+
 static void request_finished(dock_json *payload)
 {
-	bool ok = valid_payload(payload);
-	gint64 delay = REFRESH;
-	if (ok) {
+	if (valid_payload(payload)) {
 		apply_report(payload, g_get_real_time() / 1000);
 		save_cache();
 		retries = 0;
-	} else if (retries < 3) {
-		delay = 5LL << retries++;
+		failed = false;
+		due = g_get_monotonic_time() + (gint64)REFRESH * G_USEC_PER_SEC;
 	} else {
-		retries = 0;
+		retry_later();
 	}
-	failed = !ok;
-	due = g_get_monotonic_time() + delay * G_USEC_PER_SEC;
+	publish();
+}
+
+/* Great-circle distance in kilometres. */
+static double distance_km(double lat1, double lon1, double lat2, double lon2)
+{
+	double rad = G_PI / 180;
+	double a = sin((lat2 - lat1) * rad / 2), b = sin((lon2 - lon1) * rad / 2);
+	double h = a * a + cos(lat1 * rad) * cos(lat2 * rad) * b * b;
+	return 2 * 6371.0 * asin(sqrt(MIN(h, 1.0)));
+}
+
+/* Take the nearest station within reach, or the model when there is none.
+ * A list that could not be read decides nothing. */
+static void stations_finished(dock_json *payload)
+{
+	dock_json *list = key(payload, "stations");
+	size_t n = count(list, STATION_COUNT);
+	if (!n || !query) {
+		retry_later();
+		publish();
+		return;
+	}
+	char *comma = strchr(query, ',');
+	double lat = g_ascii_strtod(query, NULL), lon = g_ascii_strtod(comma + 1, NULL);
+	double best = STATION_KM;
+	dock_json *nearest = NULL;
+	for (size_t i = 0; i < n; i++) {
+		dock_json *item = at(list, i);
+		double a = number(key(item, "lat")), b = number(key(item, "lng"));
+		if (!coordinates(a, b) || !station_id_ok(str(key(item, "id")))) continue;
+		double km = distance_km(lat, lon, a, b);
+		if (km <= best) {
+			best = km;
+			nearest = item;
+		}
+	}
+	source = nearest ? SOURCE_NOAA : SOURCE_MODEL;
+	if (nearest) set_station(str(key(nearest, "id")), str(key(nearest, "name")));
+	retries = 0;
+	failed = false;
+	due = g_get_monotonic_time();
+	tick();
 	publish();
 }
 
@@ -655,13 +802,14 @@ static void reload_location(bool force)
 		g_free(query);
 		query = g_steal_pointer(&pin);
 		cancel(REPORT);
+		cancel(STATIONS);
 		clear_report();
+		source = SOURCE_UNKNOWN;
 		failed = false;
 		retries = 0;
 		due = 0;
 		if (query) {
 			load_cache();
-			if (!report) load_stock_cache();
 			schedule_from_cache();
 		}
 	}
@@ -955,7 +1103,7 @@ static void render_panel(void)
 	atom_visible_set(page->readout, readout->len > 0);
 	g_string_free(readout, true);
 	atom_canvas_redraw(page->canvas);
-	atom_visible_set(page->canvas, samples > 0 && has_heights());
+	atom_visible_set(page->canvas, has_heights());
 
 	const struct tide *cards[4];
 	bool tomorrow;
@@ -975,6 +1123,9 @@ static void render_panel(void)
 		atom_widget *row = atom_label_add(page->rows, text);
 		if (row && cards[i]->t <= now) atom_style(row, "muted");
 	}
+	g_autofree char *origin = origin_text();
+	atom_label_text_set(page->origin, origin);
+	atom_visible_set(page->origin, *origin);
 	const char *status = status_text(now);
 	atom_label_text_set(page->status, status);
 	atom_visible_set(page->status, *status);
@@ -986,7 +1137,7 @@ static void publish(void)
 	g_free(summary);
 	summary = briefing(now);
 	g_free(tooltip);
-	tooltip = g_strconcat(summary, "\n\nfred.tides v2.0.3", NULL);
+	tooltip = g_strconcat(summary, "\n\nfred.tides v2.1.0", NULL);
 	if (changed_cb) changed_cb();
 	render_panel();
 }
@@ -1063,6 +1214,7 @@ static void finished(tam_exec_result_t *result, void *arg)
 	dock_json *payload = ok && kind != NOTICE ? forecast_parse(result->stdout_buf, result->stdout_len) : NULL;
 	cancel(kind);
 	if (kind == REPORT) request_finished(payload);
+	if (kind == STATIONS) stations_finished(payload);
 	if (kind == SEARCH && page) search_results(payload);
 	dock_json_put(payload);
 }
@@ -1207,6 +1359,9 @@ bool tides_panel(atom_widget *parent)
 	page->rows = atom_box_add(root, ATOM_VERTICAL);
 	page->status = atom_label_add(root, "");
 	atom_label_wrap_set(page->status, true);
+	page->origin = atom_label_add(root, "");
+	atom_style(page->origin, "small");
+	atom_label_wrap_set(page->origin, true);
 	reload_location(true);
 	render_panel();
 	atom_focus(page->edit);
@@ -1219,7 +1374,10 @@ const char *tides_tooltip(void) { return tooltip ? tooltip : "Tides"; }
 void tides_update(dock_json *settings, bool active)
 {
 	(void)settings; /* the stock widget's only setting is its number font */
-	if (!active && enabled) cancel(REPORT);
+	if (!active && enabled) {
+		cancel(REPORT);
+		cancel(STATIONS);
+	}
 	bool newly = active && !enabled;
 	enabled = active;
 	if (!enabled) return;
@@ -1239,7 +1397,6 @@ void tides_start(void (*changed)(void))
 	label = g_strdup(WAVE);
 	tides_path = tam_xdg_path(TAM_XDG_STATE, "settings", "tides.json", false);
 	weather_path = tam_xdg_path(TAM_XDG_STATE, "settings", "weather.json", false);
-	stock_cache = tam_xdg_path(TAM_XDG_CACHE, "tides", NULL, false);
 	g_autofree char *base = tam_xdg_base(TAM_XDG_CACHE);
 	if (base) native_cache = g_build_filename(base, TIDES_ID, NULL);
 	publish();
@@ -1255,7 +1412,9 @@ void tides_stop(void)
 	g_clear_pointer(&tides_path, g_free);
 	g_clear_pointer(&weather_path, g_free);
 	g_clear_pointer(&native_cache, g_free);
-	g_clear_pointer(&stock_cache, g_free);
+	g_clear_pointer(&station_id, g_free);
+	g_clear_pointer(&station_name, g_free);
+	source = SOURCE_UNKNOWN;
 	g_clear_pointer(&label, g_free);
 	g_clear_pointer(&summary, g_free);
 	g_clear_pointer(&tooltip, g_free);

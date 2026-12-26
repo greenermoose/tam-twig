@@ -55,6 +55,71 @@ static double nothing(size_t i)
 	return NAN;
 }
 
+/* The nearest station within reach wins; NOAA's turns drive the model. */
+static void noaa_checks(void)
+{
+	query = g_strdup("43.99591,-69.8731");
+	source = SOURCE_UNKNOWN;
+	offline = true;
+	dock_json *none = forecast_parse("{}", 2);
+	stations_finished(none);
+	assert(source == SOURCE_UNKNOWN && failed);
+	dock_json_put(none);
+	const char *far = "{\"stations\":[{\"id\":\"1\",\"name\":\"Far\",\"lat\":41,\"lng\":-70}]}";
+	dock_json *list = forecast_parse(far, strlen(far));
+	stations_finished(list);
+	assert(source == SOURCE_MODEL && !failed);
+	dock_json_put(list);
+	const char *near = "{\"stations\":["
+		"{\"id\":\"8417271\",\"name\":\"Sturgeon Island\",\"lat\":43.9817,\"lng\":-69.835},"
+		"{\"id\":\"8417391\",\"name\":\"Cathance River\",\"lat\":44.0083,\"lng\":-69.895},"
+		"{\"id\":\"a&b\",\"name\":\"Bad\",\"lat\":43.99591,\"lng\":-69.8731}]}";
+	source = SOURCE_UNKNOWN;
+	list = forecast_parse(near, strlen(near));
+	stations_finished(list);
+	assert(source == SOURCE_NOAA && !strcmp(station_id, "8417391"));
+	dock_json_put(list);
+
+	const char *turns = "{\"predictions\":["
+		"{\"t\":\"2026-12-26 07:43\",\"v\":\"2.0\",\"type\":\"H\"},"
+		"{\"t\":\"2026-12-26 13:43\",\"v\":\"0.0\",\"type\":\"L\"}]}";
+	dock_json *payload = forecast_parse(turns, strlen(turns));
+	assert(valid_payload(payload));
+	gint64 high;
+	assert(sample_time("2026-12-26T07:43", 0, &high));
+	apply_report(payload, high * 1000);
+	assert(event_count == 2 && events[0].t == high && events[0].high && !events[1].high);
+	assert(fabs(height_at(high) - 2.0) < 1e-9 && fabs(height_at(high + 3 * HOUR) - 1.0) < 1e-9);
+	assert(isnan(height_at(high - 60)) && has_heights());
+	place.set = true;
+	assert(!strcmp(status_text(high + STALE + HOUR - 2 * HOUR), ""));
+	g_autofree char *origin = origin_text();
+	assert(strstr(origin, "NOAA predictions for Cathance River"));
+	dock_json_put(payload);
+	const char *error = "{\"error\":{\"message\":\"No data\"}}";
+	payload = forecast_parse(error, strlen(error));
+	assert(!valid_payload(payload));
+	dock_json_put(payload);
+
+	/* The cache brings back the station with its predictions. */
+	g_autofree char *dir = g_dir_make_tmp("dock-noaa.XXXXXX", NULL);
+	native_cache = g_build_filename(dir, "fred.tides", NULL);
+	g_autofree char *saved = g_build_filename(native_cache, CACHE_FILE, NULL);
+	save_cache();
+	clear_report();
+	source = SOURCE_UNKNOWN;
+	set_station("", "");
+	load_cache();
+	assert(source == SOURCE_NOAA && !strcmp(station_id, "8417391") && event_count == 2);
+	assert(unlink(saved) == 0 && rmdir(native_cache) == 0 && rmdir(dir) == 0);
+	clear_report();
+	source = SOURCE_UNKNOWN;
+	place.set = offline = failed = false;
+	due = 0;
+	g_clear_pointer(&native_cache, g_free);
+	g_clear_pointer(&query, g_free);
+}
+
 static void write_text(const char *path, const char *text)
 {
 	assert(tam_fs_write_atomic(path, text, strlen(text), 0, 0600) == 0);
@@ -62,6 +127,8 @@ static void write_text(const char *path, const char *text)
 
 int main(void)
 {
+	noaa_checks();
+
 	struct panel panel = { .scrubbing = true, .scrub = 123 };
 	const struct atom_canvas_input scroll = { .type = ATOM_CANVAS_SCROLL };
 	page = &panel;
@@ -217,37 +284,6 @@ int main(void)
 	load_cache();
 	assert(!report);
 
-	/* Stock cache fallback: private matching cache loads; wrong coords or 0644 rejected. */
-	stock_cache = g_build_filename(dir, "stock-tides", NULL);
-	assert(tam_fs_mkdir_p(stock_cache, 0700));
-	g_autofree char *stock_file = g_build_filename(stock_cache, "cache.json", NULL);
-	dock_json *sc = dock_json_new_object();
-	dock_json *loc = dock_json_new_object();
-	dock_json_object_add(loc, "latitude", dock_json_new_double(43.9));
-	dock_json_object_add(loc, "longitude", dock_json_new_double(-69.9));
-	dock_json_object_add(sc, "location", loc);
-	GDateTime *utc_now = g_date_time_new_from_unix_utc(now);
-	g_autofree char *iso = g_date_time_format_iso8601(utc_now);
-	g_date_time_unref(utc_now);
-	dock_json_object_add(sc, "updatedAt", dock_json_new_string(iso));
-	dock_json_object_add(sc, "report", dock_json_get(payload));
-	const char *sc_text = dock_json_format(sc, DOCK_JSON_COMPACT);
-	write_text(stock_file, sc_text);
-	dock_json_put(sc);
-	load_stock_cache();
-	assert(report && samples == 72);
-	clear_report();
-	g_free(query);
-	query = g_strdup("1,2");
-	load_stock_cache();
-	assert(!report);
-	g_free(query);
-	query = g_strdup("43.9,-69.9");
-	assert(chmod(stock_file, 0644) == 0);
-	load_stock_cache();
-	assert(!report);
-	assert(unlink(stock_file) == 0 && rmdir(stock_cache) == 0);
-	g_clear_pointer(&stock_cache, g_free);
 	dock_json_put(payload);
 
 	/* tides.json wins over weather.json; following weather drops it. */
@@ -297,7 +333,7 @@ int main(void)
 	reload_location(false);
 	assert(!jobs[REPORT] && !strcmp(query, "43.9,-69.8") && !report);
 	tam_loop_iterate(loop, 0);
-	assert(strstr(tides_tooltip(), "Tides for Bath") && strstr(tides_tooltip(), "fred.tides v2.0.3"));
+	assert(strstr(tides_tooltip(), "Tides for Bath") && strstr(tides_tooltip(), "fred.tides v2.1.0"));
 
 	/* tides_notify() invokes staged tam-notification-send with title "Tides" and briefing body. */
 	g_autofree char *bin_dir = g_build_filename(dir, "bin", NULL);
