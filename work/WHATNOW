@@ -5,6 +5,9 @@ Updated: 2026-12-26
 STATE
 
   0.4.61 on dev (W110): Meta+L shows the name of the new layout on screen.
+  On trial on bosgame since 2026-12-26: the helper is in ~/.local/bin and the
+  binding is in ~/.config/tam-pane/init.lua. Remove both once a Tamlinux
+  version includes 0.4.61.
 
   0.4.60 on dev (W109): Trigger > Toggle > Crash Capture shows only where
   systemd runs. Not installed.
