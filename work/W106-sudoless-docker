@@ -1,0 +1,18 @@
+W106 SUDOLESS DOCKER ONLY WITH DOCKER (0.4.57)
+
+Date: 2026-12-25
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "yes, fix Sudoless Docker that way on dev".
+
+DONE
+
+  Setup > Security > Sudoless Docker shows only where Docker is installed.
+  The commands are in tam-stem 0.3.22 (bugs/B6, W59), which has the checks.
+
+NOT CHECKED
+
+  The menu on a screen.

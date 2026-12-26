@@ -4,6 +4,9 @@ Updated: 2026-12-25
 
 STATE
 
+  0.4.57 on dev (W106): Setup > Security > Sudoless Docker shows only where
+  Docker is installed. Not installed.
+
   0.4.56 on dev (W105): Setup > Security hides Passwordless Sudo and Fido2
   where sudo, systemd-run or pacman is missing. Not installed.
 
