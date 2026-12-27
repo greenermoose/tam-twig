@@ -1,0 +1,26 @@
+W113 SET MODE TAG NUMBERS (0.4.64)
+
+Date: 2026-12-27
+AI harness: codex 0.180.0
+AI model: gpt-6.3-astra
+
+GUIDANCE
+
+  Fred: "Change how set mode displays tags in the dock and how the Meta + <number> workspace switching happens. Instead of overriding tags with a new 1 2 3 set, display 1 4 7 or 2 5 8 or 3 6 9. In other words, never change the tag numbers. On each display, show the tag number that the display is showing. And show the tag numbers you can reach."
+  Fred: "Mark occupancy for the individual tag and preview the whole set, with each display’s tag labeled."
+  Fred: "Implement the plan."
+
+DONE
+
+  - Dock labels and occupancy use each display’s tag. Previews cover
+    the whole set. The desktop protocol still uses set positions.
+  - make test passed in both components, including headless checks.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  Try tam-pane 0.9.5 and tam-twig 0.4.64 together on physical displays.
+  No installation or session change.

@@ -66,7 +66,7 @@ struct tag_state {
 
 struct desktop_output {
 	char *name;
-	unsigned selection;
+	unsigned selection, index;
 };
 
 struct desktop_window {
@@ -84,6 +84,7 @@ struct view {
 	atom_widget *group, *buttons[TAG_COUNT], *mode_button;
 	char *output;
 	int rendered[TAG_COUNT];
+	unsigned rendered_tag[TAG_COUNT];
 	unsigned preview_revision;
 	const bool *reveal, *frozen;
 	atom_cb recording_menu;
@@ -224,6 +225,7 @@ static struct desktop_state *parse_desktop(const char *text)
 					goto invalid;
 			}
 			output.name = g_steal_pointer(&name);
+			output.index = state->outputs->len;
 			g_array_append_val(state->outputs, output);
 		} else {
 			struct desktop_window window;
@@ -291,26 +293,32 @@ static bool output_has_local_windows(const char *output)
 	return false;
 }
 
-static bool desktop_preview(atom_widget *button, const char *output_name,
-	unsigned number, bool refresh)
+/* The desktop protocol numbers buttons by set, in layout order. */
+static unsigned button_tag(const struct desktop_output *output, unsigned number)
 {
-	unsigned mask = 1u << (number - 1);
-	if (desktop->mode == 'S') {
-		unsigned width = MIN(desktop->outputs->len, TAG_COUNT);
-		mask = ((1u << width) - 1u) << ((number - 1) * width);
-	}
-	if (!refresh)
-		return (desktop->occupied & mask) != 0;
+	if (!output || desktop->mode != 'S')
+		return number;
+	unsigned width = MIN(desktop->outputs->len, TAG_COUNT);
+	return output->index < width ? (number - 1) * width + output->index + 1 : 0;
+}
+
+static bool tag_occupied(unsigned tag)
+{
+	return (desktop->occupied & (1u << (tag - 1))) != 0;
+}
+
+static GString *desktop_tooltip(const struct desktop_output *current, unsigned number)
+{
+	unsigned tag = button_tag(current, number);
 	GString *tip = g_string_new(NULL);
+	g_string_append_printf(tip, "Tag %u", tag);
 	if (desktop->mode == 'S') {
-		unsigned width = MIN(desktop->outputs->len, TAG_COUNT);
-		g_string_append_printf(tip, "Set %u", number);
 		for (guint i = 0; i < desktop->outputs->len; i++) {
 			const struct desktop_output *output = &g_array_index(desktop->outputs, struct desktop_output, i);
-			unsigned tag = (number - 1) * width + i + 1;
-			if (i < width) {
-				g_string_append_printf(tip, "\n\n%s · Tag %u", output->name, tag);
-				preview_titles(tip, 1u << (tag - 1), output->name);
+			unsigned member = button_tag(output, number);
+			if (member) {
+				g_string_append_printf(tip, "\n\n%s · Tag %u", output->name, member);
+				preview_titles(tip, 1u << (member - 1), output->name);
 			} else {
 				g_string_append_printf(tip, "\n\n%s\nNo tag", output->name);
 				if (output_has_local_windows(output->name))
@@ -318,7 +326,7 @@ static bool desktop_preview(atom_widget *button, const char *output_name,
 			}
 		}
 	} else {
-		g_string_append_printf(tip, "Tag %u", number);
+		unsigned mask = 1u << (tag - 1);
 		if (desktop->mode == 'M') {
 			preview_titles(tip, mask, NULL);
 			for (guint i = 0; i < desktop->outputs->len; i++) {
@@ -329,12 +337,10 @@ static bool desktop_preview(atom_widget *button, const char *output_name,
 				}
 			}
 		} else {
-			preview_titles(tip, mask, output_name);
+			preview_titles(tip, mask, current->name);
 		}
 	}
-	atom_tooltip_set(button, tip->str);
-	g_string_free(tip, TRUE);
-	return (desktop->occupied & mask) != 0;
+	return tip;
 }
 
 static bool complete(const tam_exec_result_t *res)
@@ -601,26 +607,29 @@ static void update_view(struct view *view)
 		unsigned count = output ? desktop->count : TAG_COUNT;
 		for (unsigned i = 0; i < TAG_COUNT; i++) {
 			atom_widget *button = view->buttons[i];
-			atom_visible_set(button, i < count);
-			if (i >= count)
+			unsigned tag = i < count ? button_tag(output, i + 1) : 0;
+			atom_visible_set(button, tag != 0);
+			if (!tag)
 				continue;
 			unsigned bit = 1u << i;
 			bool active = output ? (output->selection & bit) != 0 :
 				state && (state->view & bit);
-			bool occupied = output ? desktop_preview(button, view->output, i + 1, refresh) :
+			bool occupied = output ? tag_occupied(tag) :
 				state && (state->occupied & bit);
-			if (!output && refresh)
-				atom_tooltip_set(button, NULL);
+			if (refresh) {
+				g_autoptr(GString) tip = output ? desktop_tooltip(output, i + 1) : NULL;
+				atom_tooltip_set(button, tip ? tip->str : NULL);
+			}
 			int appearance = !state && !output ? 0 : active ? 3 : occupied ? 2 : 1;
-			if (appearance == view->rendered[i] && (view->reveal || !refresh))
+			if (appearance == view->rendered[i] && tag == view->rendered_tag[i])
 				continue;
 			view->rendered[i] = appearance;
+			view->rendered_tag[i] = tag;
 			char label[32];
 			if (view->reveal)
-				g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", i + 1);
+				g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", tag);
 			else
-				g_snprintf(label, sizeof(label), "%s %u%s",
-					output && desktop->mode == 'S' ? "Set" : "Tag", i + 1,
+				g_snprintf(label, sizeof(label), "Tag %u%s", tag,
 					active ? " (active)" : occupied ? " (occupied)" : "");
 			atom_button_text_set(button, label);
 			atom_style(button, active ? "workspace-active" :

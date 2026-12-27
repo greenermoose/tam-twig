@@ -39,6 +39,22 @@ static void test_parse_desktop_modes_and_rejection(void)
 
 	/* Verify preview_titles formatting for occupied, empty, local, and omitted */
 	desktop = set3;
+	const char *names[] = { "DP-1", "DP-2", "HDMI-A-1" };
+	for (unsigned i = 0; i < 3; i++) {
+		const struct desktop_output *output = desktop_output(names[i]);
+		assert(button_tag(output, 1) == 1 + i);
+		assert(button_tag(output, 2) == 4 + i);
+		assert(button_tag(output, 3) == 7 + i);
+	}
+	GString *preview = desktop_tooltip(desktop_output("DP-2"), 1);
+	assert(g_str_has_prefix(preview->str, "Tag 2\n"));
+	assert(strstr(preview->str, "DP-1 · Tag 1\nLeftApp"));
+	assert(strstr(preview->str, "DP-2 · Tag 2\nCenterApp\nPinnedLocal"));
+	assert(strstr(preview->str, "HDMI-A-1 · Tag 3\nRightApp"));
+	g_string_free(preview, TRUE);
+	set3->occupied = 1u << 4;
+	for (unsigned i = 0; i < 3; i++)
+		assert(tag_occupied(button_tag(desktop_output(names[i]), 2)) == (i == 1));
 	GString *tip = g_string_new("Set 1");
 	preview_titles(tip, 1u << 0, "DP-1");
 	assert(strstr(tip->str, "LeftApp") != NULL);
@@ -61,6 +77,17 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(!output_has_local_windows("DP-1"));
 	desktop = NULL;
 	free_desktop(set3);
+
+	/* Reordered displays keep layout order, independent of connector names. */
+	desktop = parse_desktop("desktop\tS\t4\t2\t0\t0\n"
+		"output\tDP-2\t4\noutput\tDP-1\t4\n");
+	assert(desktop);
+	for (unsigned n = 1; n <= 4; n++) {
+		assert(button_tag(desktop_output("DP-2"), n) == 2 * n - 1);
+		assert(button_tag(desktop_output("DP-1"), n) == 2 * n);
+	}
+	free_desktop(desktop);
+	desktop = NULL;
 
 	/* Mirror 'M' and Omarchy 'O' on 2 outputs */
 	struct desktop_state *mir = parse_desktop(
