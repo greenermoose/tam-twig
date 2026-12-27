@@ -3,7 +3,7 @@
 tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 
 - **Current version:** 0.4.65 on dev. Meta+left drag moves the dock between the top and bottom edges. Set Mode shows each display’s reachable tags. The weather and tide widgets make a loose cache private again when they next save it. `fred.tides` shows NOAA predictions for the nearest tide station within 25 km, and names its source. Meta+L shows the name of the new layout on screen. Crash Capture shows only where systemd runs. Install > AUR also needs `yay` ([B6](bugs/B6-package-items-on-new-arch.md)). Install > Package, AUR and Font, and Remove > Package, show only with `pacman` ([B5](bugs/B5-package-items-without-pacman.md)). Sudoless Docker shows only where Docker is installed. Passwordless Sudo and Fido2 are hidden where they cannot work. Remove > Security > SSHD shows on every supported system when SSH is on (needs `tam-stem` 0.3.20). The time zone pickers work without systemd (`tam-timezone`, [B4](bugs/B4-timezone-needs-systemd.md)). The session owner keeps a child's environment until exec, so `tam-desktop` no longer stops at random with "Bad address". `tam-dock` compiles file by file. `tam-input` fills in template fields as preedit and inserts the result on Enter (KB23). `tam-input` replaces a typed abbreviation when Space follows it (KB22). `tam-input` follows keymap and layout changes instead of exiting, shows pending Compose keys as preedit and loads user Compose sequences from the actions files (KB20). `tam-macro` is rewritten in C17 against `libtam-actions`, `libtam-keymap`, and `libtam` with no Lua, FFI, or `libxkbcommon` dependency (KB10), preserving every legacy `macros.json` command, message, exit status, and byte-identical `tam-pane/macros.lua` generation until import, adding `import [--preview]` (gated on `tam-pane msg actions`, removing `macros.lua`, rolling back on reload failure, keeping `macros.json` untouched) and `export`, refusing legacy `replace` after import, and skipping `macros.lua` in `session-owner.lua` and `tam-pane.lua` once the user `actions` file exists. `tam-macro` calls `tam-pane msg insert-text` first (KB06), leaving the clipboard unchanged in text-input editors, falling back to guarded copy-and-paste with a clipboard-replaced notice only on `no-editor`, `terminal-multiline`, or an older `tam-pane` returning `unknown command`, and refusing without pasting on every other refusal or uncertain result. `tam-macro` talks only to `tam-pane` (KB02), with all Hyprland generation, reload, cleanup, active-window, and dispatch code removed while keeping byte-identical `tam-pane/macros.lua` output, offline `list` and `sync --pane-only`, and clear missing-socket errors on live commands. Both session branches and the bare `tam-input` default use `compose:menu` (KB01), keeping Caps Lock for the chord composer while preserving `shift:both_capslock_cancel` and group toggles. Menu and pinned application buttons start without GTK, and terminal programs open in the Tamlinux terminal. Apps started from the menu get the login's software drawing settings. The GTK-free session starts IBus without the GTK emoji extension. The monitor widget has a test mode, so dock tests no longer query real monitors. The session's portal settings send file selection and every other default to Tamlinux's own portal, and startup works without the GTK portal. Native input and file selection are available for the clean Arch profile. Provides the graphical session (D303): the session launcher and owner, `tam-pane.lua`, `tam-dock` with its start script, menus, `fred.*` helpers, the capture portal, the session's user units, the commands that need a running `tam-pane` session, and the native clipboard commands (`tam-copy`, `tam-paste`, `wl-copy`, `wl-paste`).
-- **Next** — Fred's desktop trial of PH07 (notifications and on-screen display), then PH03 grouped app switching. Fred asked for PH07 on 2026-12-21, ahead of its 0.9.x slot; no Tamlinux version includes it yet. (D303 moved the graphical session and capture portal here from `tam-stem`.)
+- **Next** — Fred's approval of the applet design ([P15](plans/P15-applets.md)), which opens the [applet slices](#applet-slices--p15). Also open: Fred's desktop trial of PH07 (notifications and on-screen display). PH03 grouped app switching follows both. Fred asked for PH07 on 2026-12-21, ahead of its 0.9.x slot; no Tamlinux version includes it yet. (D303 moved the graphical session and capture portal here from `tam-stem`.)
 - **Versioning** — Bump the patch version with each code change in a development series. Each minor series starts at patch 0. Planned patch numbers show the intended order and may move as work lands. The phase plans describe the scope and acceptance checks for each series. Tamlinux releases have their own version sequence.
 
 ## Phase summary
@@ -17,9 +17,14 @@ tam-dock is the native Wayland bar, menu, and dock for Tamlinux.
 | PH05 | 0.7.x | Quick controls for network, audio, and display | [P05](plans/P05-quick-controls.md) | Planned |
 | PH06 | 0.8.x | Optional edge reveal and desktop polish | [P06](plans/P06-reveal-and-polish.md) | Planned |
 | PH07 | 0.4.33–0.4.35 | Native notification server and on-screen display | [P07](plans/P07-notifications.md) | In Develop; Fred's trial open |
+| PH08 | 0.9.x | Sleep times, microphone level, programs, USB, cameras and upgrades | [P16](plans/P16-system-controls.md) | Planned |
+
+The applets move to `tam-lets` in the 0.4.x series, before PH03. See
+[Applet slices](#applet-slices--p15).
 
 ## Later, no version yet
 
+- Screen recording, the reminder, Night Light, the disk speed test, clipboard panel, keyboard board and theme pickers may follow the first six applets to `tam-lets`. The memory that slice NB65 measures decides whether single buttons are worth a program each ([P15](plans/P15-applets.md#later-applets-no-version-yet)).
 - Install > Package and Font, and Remove > Package, work with `apk`, `xbps` and Portage as well as `pacman`. This needs a design first: package names differ between the systems. AUR stays on Arch. Until then the items are hidden without `pacman`; Fred chose this on 2026-12-25.
 
 ## Decided
@@ -139,6 +144,33 @@ Preserve the Tamlinux 0.7.8 widget IDs, settings, and helper contracts. Panels o
 | **0.4.34** | OSD: bounded JSON transport, `osd show` and `osd close`, level bar, replacement and timeout. | Done |
 | **0.4.35** | Do Not Disturb (`toggleDnd`, `dndState`, persisted) and a bounded notification history with a bar entry and panel. | Done |
 | **Trial** | Fred's desktop trial: app and Tamlinux notifications, DND, volume and brightness keys, crash-watch, both bar edges, dock restart; idle cost with nothing showing. | Open |
+
+### Phase PH08: Controls the dock still lacks (0.9.x) — [P16](plans/P16-system-controls.md)
+
+| Version | Milestone | Status |
+| --- | --- | --- |
+| **0.9.0** | Settings for screen blank, suspend, hibernate and closing the lid. | Planned |
+| **0.9.1** | A microphone level in the audio panel. | Planned |
+| **0.9.2** | A program list that can sort, search, end and force, asking first. | Planned |
+| **0.9.3** | A USB panel that shows devices and ejects drives safely. | Planned |
+| **0.9.4** | A camera panel with a preview, after finding out what can be known about use. | Planned |
+| **0.9.5** | Upgrade and return to the previous Tamlinux version, run by `tam-bud`. | Planned |
+
+## Applet slices · [P15](plans/P15-applets.md)
+
+Weather, tides, calendar, agents, system information and monitor move to
+programs of their own in a new repository, `tam-lets`. Planned for Tamlinux
+0.9.1. Each `tam-twig` step takes the next free 0.4.x version.
+
+| Slice | tam-lets | Milestone | Status |
+| --- | --- | --- | --- |
+| **NB42** | — | Design and power budget | Done (2026-12-27) |
+| **NB43** | — | Fred approves the design and the new repository | Waiting for Fred |
+| **NB44** | — | The connection, a test applet, and a test that no name or path changes | Planned |
+| **NB65** | 0.1.0 | Tides, and the first measurements | Planned |
+| **NB45** | 0.2.x | Weather, agents and system information | Planned |
+| **NB66** | 0.3.x | Calendar and monitor; all six measured together | Planned |
+| **NB46** | — | Fred uses the applets daily | Planned |
 
 ## Keyboard slices · [P13](plans/P13-keyboard-input.md)
 

@@ -1,7 +1,8 @@
 # P15 — Applets in their own programs (tam-lets)
 
-**Status:** designed 2026-12-27 against tam-twig 0.4.65. Nothing is built.
-Waits for Fred to approve this design and the new public repository (NB43).
+**Status:** designed 2026-12-27 against tam-twig 0.4.65, and extended the same
+day with ideas from an earlier work plan. Nothing is built. Waits for Fred to
+approve this design and the new public repository (NB43).
 
 ## Goal
 
@@ -13,19 +14,35 @@ at rest than the dock in Tamlinux 0.8.12.
 Network, sound, Bluetooth, power, display, keyboard, clock and tray stay in
 `tam-dock`.
 
+## What belongs in the dock
+
+Fred's rule, as the earlier plan recorded it on 2026-12-22: if the dock does
+not work right when a part is removed, that part is core. If the dock is only
+a handy place to see, start or control something, that thing is an applet.
+The six applets above are already chosen; the rule is for later ones.
+
+It follows that the dock must work without `tam-lets` installed. A missing
+applet shows nothing in the bar, and its entry stays in the layout file.
+
 ## Shape
 
 - **One program file, one process per applet.** `tam-lets tides` runs the
   tides applet. The six share one file on disk and in memory, and each can
   fail alone.
 - **The dock starts them.** It starts an applet when the layout names it and
-  stops it when the layout no longer does. Layout and settings names stay as
-  they are (`fred.tides`), so nobody edits a file.
+  stops it when the layout no longer does.
+- **A panel can open without a bar item.** Meta+Ctrl+D opens monitor today
+  even when the layout leaves it out. The dock then starts the applet for that
+  panel and stops it when the panel closes.
+- **Names stay as they are.** Widget IDs (`fred.tides`), settings, `tam-shell`
+  calls, and cache, settings and state files do not change. Nobody edits a
+  file, and going back to an older dock loses nothing.
 - **The dock draws the bar; the applet draws its panel.** The applet sends
   its icon, label and hover text. The dock places them, handles a narrow bar
   and Overflow, and passes on clicks. No applet can delay the bar's drawing.
 - **The calendar has no item of its own.** The clock stays in the dock, and a
-  click on it opens the calendar applet's panel.
+  click on it opens the calendar applet's panel. The dock starts the calendar
+  when that panel first opens, because it has nothing to do before then.
 
 ## How they talk
 
@@ -43,13 +60,25 @@ From the dock:
     edge      edge=bottom
     open      output=DP-1  x=812  hover=1
     close
+    click     button=middle|right
     action    name=refresh
 
 From the applet:
 
+    ready     version=1  actions=refresh,next
     item      icon=...  text=...  tip=...  style=normal|alert  shown=1
     panel     state=open|closed|entered|left
+    done
     save      json=...
+
+`ready` answers `hello`. The dock stops an applet whose version it does not
+know. `actions` lists the calls the applet accepts, such as `tam-shell
+fred.agents next`, so the dock can answer `ok` or `unknown` without waiting.
+`click` carries the other two buttons, which each applet uses in its own way:
+on agents, the middle button shows the next agent and the right one starts it.
+`done` means a `click` or `action` was received, not that its work is finished.
+
+`open` without `x` centers the panel, for a panel opened from the keyboard.
 
 The dock remains the only program that writes `settings.json`; `save` asks it
 to. A line is at most 64 KiB, a label 128 bytes and hover text 2 KiB. Text
@@ -106,7 +135,7 @@ timer.
 - **Memory:** separate programs will use more. Fred's running dock uses about
   10 MB of its own. Aim for under 3 MB for an applet that has not opened its
   panel, by connecting to the display only when a panel first opens. That
-  number is a target, not a measurement; NB44 measures it.
+  number is a target, not a measurement; NB65 measures it.
 
 Two limits of this measurement: real provider requests were off, and it does
 not show the cost in watts.
@@ -117,9 +146,19 @@ that is separate work, and would help more than anything here.
 ## Code that moves
 
 About 10,500 lines in the six widget files, and `forecast-io`, move to
-`tam-lets` with their tests. Three files are used on both sides: `dock-json`,
-`dock-util` and `dock-data` (about 1,450 lines). Neither side keeps a copy:
-the parts both need go to `libtam` first.
+`tam-lets` with their tests. So do the helpers only they use: the
+`fred.agents` usage scripts, `fred-monitor-layout` and `manage-event.lua`.
+Each move removes the old code from the dock in the same change.
+
+Four files are used on both sides: `dock-json`, `dock-util`, `dock-data` and
+`power-profiles` (about 1,650 lines). Power and system information both show
+and set the power profile. Neither side keeps a copy: the parts both need go
+to `libtam` first.
+
+The clock and the calendar share one list of events. The clock shows a
+countdown to the next one, so it keeps fetching events and writing the cache
+(`fetch-events.lua`). The calendar reads that cache and edits `local.ics`. The
+clock already fetches again when that file changes, so no message is needed.
 
 Tides follows the place that weather detected, which it reads today from the
 weather widget in the same process. Weather will save the detected place in
@@ -127,14 +166,44 @@ its existing private cache, and tides will read it there.
 
 ## Steps
 
-1. **NB44, first half: the connection.** The dock side, a small test applet,
-   and tests that it can crash, hang, flood and send nonsense while the bar
-   keeps working. The third keyboard choice in `tam-atom`.
-2. **NB44, second half: tides.** Move it, prove the panel on both edges and
-   after a drag, and measure CPU, switches and memory three times.
-3. **NB45:** weather, calendar, agents, system information, then monitor.
-   Measure all six together. Remove the old code from the dock as each moves.
-4. **NB46:** Fred uses them daily.
+Each step leaves a dock that works and can be installed.
+
+1. **NB44: the connection.** First, a test that lists every widget ID, setting,
+   `tam-shell` call, shortcut, menu route and file the six applets use today,
+   and fails if one changes. Then the dock side and a small test applet in
+   `tests/`, with tests that it can crash, hang, flood, send nonsense or be
+   missing while the bar keeps working. The third keyboard choice in
+   `tam-atom`. Nothing moves yet.
+2. **NB65: tides.** Create `tam-lets`. Move the tides panel, prove it on both
+   edges and after a drag, then move the rest. Weather, still in the dock,
+   starts saving the detected place. Measure CPU, switches and memory three
+   times.
+3. **NB45: weather, agents, then system information.** `power-profiles` goes
+   to `libtam` here.
+4. **NB66: calendar, then monitor.** These two are tied most closely to the
+   dock. Check that an event added in the calendar reaches the clock as soon
+   as it does today. Measure all six together, and correct the Guide pages
+   that say widgets are compiled into `tam-dock`.
+5. **NB46:** Fred uses them daily.
+
+## Later applets, no version yet
+
+By the rule above, and Fred's own list, these could follow the first six:
+
+- screen recording, the reminder and Night Light, which are buttons in the
+  indicators widget (Do Not Disturb and Stay Awake stay in the dock)
+- the disk speed test, clipboard panel, keyboard board and theme pickers
+
+A process for one button may cost more memory than it is worth. Decide that
+from the memory NB65 measures. The commands behind these, such as
+`tam-reminder` and `tam-journal`, stay where they are until then.
+
+## Ideas not taken
+
+The earlier plan linked the applets into `tam-dock` as a library. Then a crash
+in one would still stop the bar, which is the main thing this plan prevents.
+Loading them as plugins has the same fault. Sending whole panels to the dock
+to draw would need a large protocol for charts and calendars.
 
 ## Decisions for Fred (NB43)
 
@@ -142,3 +211,8 @@ its existing private cache, and tides will read it there.
    yes. Agents do not create it before he says so.
 2. **One program with six names, or six programs?** Recommended: one. It
    builds once and shares memory, and each applet still runs and fails alone.
+3. **Do weather and tides move into the calendar panel?** Fred noted that idea
+   on 2026-12-20. The goals he approved on 2026-12-26 list all three
+   separately. Recommended: keep them separate for now. Their bar items,
+   settings and shortcuts stay the same, and one can fail without the others.
+   They share a program, so joining the panels later stays easy.

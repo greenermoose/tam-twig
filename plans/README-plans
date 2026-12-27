@@ -42,3 +42,4 @@ IN THIS REPOSITORY
   P13-keyboard-input.md   Session input and macro delivery (KB slices)
   P14-arm64-file-checks.md  Read files correctly on ARM64
   P15-applets.md          Applets in their own programs (tam-lets)
+  P16-system-controls.md  Controls the dock still lacks (PH08)

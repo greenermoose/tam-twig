@@ -1,0 +1,41 @@
+W115 TAKE THE GOOD IDEAS FROM THE EARLIER APPLET PLAN
+
+Date: 2026-12-27
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+Continues: W114
+
+GUIDANCE
+
+  Fred: "Consider the tam-twig-lets-work-plan-2026-12-21.md file. Any ideas
+    worth taking from it? Incorporate good ideas from it, update the plans
+    and milestones and work slices for tam-twig and tam-lets, then decide
+    what to do with the file."
+
+DONE
+
+  - Compared the earlier plan with P15 and the code at 0.4.65.
+  - P15 gained the rule for what belongs in the dock, a first test that no
+    name or path changes, and what happens without tam-lets.
+  - Reading the code for that list found things P15 had missed: middle and
+    right clicks, tam-shell calls to an applet, panels opened without a bar
+    item, power-profiles as a fourth shared file, and the event cache that
+    the clock and calendar share. P15 now covers each.
+  - The moves are now four slices instead of two: NB44, NB65, NB45, NB66.
+  - P16 and PH08 list the controls the dock still lacks.
+  - The earlier plan is removed from plans/. It was never committed here.
+
+NOT TAKEN
+
+  - Linking the applets into the dock as a library. A crash would still stop
+    the bar.
+  - Its version numbers. 0.4.40 to 0.4.46 are used by other work.
+
+NOT TRIED
+
+  - Nothing was built or run; this session changed documents only.
+
+HANDOFF
+
+  - Fred answers the three questions at the end of P15 (NB43). NB44 is then
+    ready.
