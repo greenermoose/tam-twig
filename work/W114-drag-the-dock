@@ -29,6 +29,8 @@ VERIFIED
     same bar arrives, the space is never given up, the edge is saved and
     Go then opens the other way.
   - make test passes.
+  - tests/idle-cost.lua measures what a dock costs at rest. Its numbers for
+    0.8.12 are the budget in plans/P15-applets.md.
 
 FAILED
 
