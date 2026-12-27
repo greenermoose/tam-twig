@@ -101,7 +101,7 @@ $(JSON_OBJECT): src/dock-json.c src/dock-json.h
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-SOURCES = src/app-launch.c src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/tides-widget.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/app-launch.c src/forecast-io.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/weather-widget.c src/applet.c src/agents-widget.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -149,10 +149,6 @@ build/test-clock: tests/clock-widget.c src/clock-widget.c src/calendar-widget.c 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(JSON_OBJECT) $(LDLIBS)
 
 build/test-weather: tests/weather-widget.c src/weather-widget.c src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
-
-build/test-tides: tests/tides-widget.c src/tides-widget.c src/tides-widget.h src/weather-widget.h src/forecast-io.c src/forecast-io.h src/dock-util.c src/dock-data.c src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB) $(JSON_OBJECT)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/forecast-io.c src/dock-util.c src/dock-data.c $(JSON_OBJECT) $(LDLIBS)
 
@@ -249,7 +245,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(JSON
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) $(JSON_OBJECT) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-tides build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-weather build/test-keyboard build/test-keyboard-board build/test-agents build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test
@@ -266,9 +262,10 @@ _test: _all _check-native
 DOCK_TESTS = \
 	"$(LUA) tests/clipboard-panel.lua" \
 	"$(LUA) tests/prog-rows.lua build/tam-dock" \
-	$(foreach t,bar-widgets version-widget clock-widget weather-widget tides-widget keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
+	$(foreach t,bar-widgets version-widget clock-widget weather-widget tides-widget applet keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
 	$(foreach p,base height prompt drag widgets version clock weather tides,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
 	"$(LUA) tests/smoke.lua build/tam-dock" \
+	"$(LUA) tests/applet-contract.lua build/tam-dock" \
 	"$(LUA) tests/control-routing.lua build/tam-dock" \
 	"$(LUA) tests/rehearse.lua session build/tam-dock"
 

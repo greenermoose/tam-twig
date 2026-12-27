@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The applets that tam-lets runs, each in a process of its own (P15). The
+ * dock draws their bar items; they draw their panels. An applet that stops,
+ * hangs or breaks the rules loses its item, and the dock keeps running. */
+#ifndef DOCK_APPLET_H
+#define DOCK_APPLET_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+enum applet { APPLET_TIDES, APPLET_COUNT };
+
+enum applet_panel {
+	APPLET_OPEN,
+	APPLET_CLOSED,  /* from its side, or because it failed */
+	APPLET_ENTERED, /* the pointer is over the panel */
+	APPLET_LEFT,
+	APPLET_PINNED,  /* used, so it stays open without the pointer */
+	APPLET_BACK,    /* closed with Back to Overflow */
+};
+
+struct applet_place {
+	const char *output;
+	bool bottom;
+	int x;    /* left edge, logical; below 0 centers */
+	int bar;  /* its height */
+	int gap;  /* bar again when it does not reserve its space, or 0 */
+	bool hover, back;
+};
+
+/* item: what the bar shows for applet has changed. panel: the state of the
+ * panel opened last. A function below may call either when an applet fails. */
+struct applet_events {
+	void (*item)(enum applet applet);
+	void (*panel)(enum applet applet, enum applet_panel state);
+};
+
+/* The applet that owns a widget ID, or -1. */
+int applet_find(const char *id);
+const char *applet_id(enum applet applet);
+
+void applets_start(const struct applet_events *events);
+void applets_stop(void);
+/* Run the applets the bar shows, by applet, and stop the others. */
+void applets_update(const bool shown[APPLET_COUNT]);
+/* An applet is starting or has not answered yet. */
+bool applets_pending(void);
+/* Give applets that failed twice another try. */
+void applets_forgive(void);
+
+/* False while there is nothing to show. */
+bool applet_visible(enum applet applet);
+const char *applet_label(enum applet applet);
+bool applet_alert(enum applet applet);
+
+/* Ask for the panel, starting the applet if needed. One panel is open at a
+ * time. False when the applet is missing or keeps failing. */
+bool applet_open(enum applet applet, const struct applet_place *place);
+void applet_close(void);
+void applet_click(enum applet applet, bool middle);
+/* One of the applet's own calls. False when it has no such call. */
+bool applet_call(enum applet applet, const char *name);
+
+#endif

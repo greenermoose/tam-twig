@@ -44,6 +44,13 @@ function M.pane()
     return path
 end
 
+-- The folder of the tam-lets to test with, made like an installed bin.
+function M.lets()
+    local path = os.getenv("TAM_LETS") or "../tam-lets/build/tam-lets"
+    if P.run({ "test", "-x", path }).code ~= 0 then T.skip("tam-lets build unavailable") end
+    return (M.command({ "realpath", path }):match("^(.*)/"))
+end
+
 function M.wait_until(attempt, seconds)
     local deadline = P.now() + seconds
     repeat

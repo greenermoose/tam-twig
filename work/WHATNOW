@@ -4,12 +4,16 @@ Updated: 2026-12-27
 
 STATE
 
+  0.4.66 on dev (W116): tides runs in a process of its own, from the new
+  repository tam-lets. Needs libtam 0.51.0, tam-atom 0.6.24, tam-pane 0.9.8
+  and tam-lets 0.1.0. Fred tries it with tam-lets/playpen/tides. Do not move
+  weather (NB45) before he has. Not installed.
+
   0.4.65 on dev (W114): Meta+left drag moves the dock to the other edge.
   Needs tam-pane 0.9.6 and tam-atom 0.6.22. Fred has not tried it: run
   tests/drag-preview and hold Alt. Not installed.
 
-  plans/P15-applets.md designs the applets as programs of their own
-  (tam-lets). It waits for Fred's approval (NB43); do not start NB44.
+  Fred approved plans/P15-applets.md on 2026-12-27 (NB43).
   W115 (documents only) took the good ideas from an earlier work plan into
   P15, split the moves into NB44, NB65, NB45 and NB66, and wrote
   plans/P16-system-controls.md for the controls the dock still lacks.

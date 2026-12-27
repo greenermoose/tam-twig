@@ -8,6 +8,7 @@ S.test("menu, panel, bar and indicator routing", function()
         D.headless(runtime, "", 1, function(env, spawn)
             local config = env.XDG_CONFIG_HOME .. "/tamlinux/shell"
             D.checked({ "mkdir", "-p", config })
+            env.TAMLINUX_BIN = D.lets()
             env.TAMLINUX_BAR_LAYOUT = config .. "/layout.json"
             P.write(env.TAMLINUX_BAR_LAYOUT, [[{
   "centerAnchor": "fred.clock",

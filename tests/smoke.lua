@@ -43,6 +43,9 @@ local function input_proof(variable, value, line)
             D.checked({ "ln", "-s", fixture("widget-helper"), helpers .. "/" .. name })
         end
         D.checked({ "ln", "-s", fixture("weather-notice"), helpers .. "/tam-notification-send" })
+        if variable == "TAM_DOCK_TIDES_FIXTURE" then
+            D.checked({ "ln", "-s", D.lets() .. "/tam-lets", helpers .. "/tam-lets" })
+        end
         env.TAM_DOCK_WEATHER_BIN = helpers
         env.TAM_DOCK_TEST_PANE = D.command({ "realpath", pane })
         env.PATH = helpers .. ":" .. env.PATH

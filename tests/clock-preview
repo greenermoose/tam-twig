@@ -8,8 +8,8 @@ cd "$(dirname "$0")/.."
 position=${1:-top}
 case "$position" in top|bottom) ;; *) exit 2 ;; esac
 pane=${TAM_PANE:-../tam-pane/build/tam-pane}
-plugins=${TAMLINUX_PLUGINS_DIR:-$(realpath ../tamlinux/src/desktop/plugins)}
-test -x build/tam-dock && test -x "$pane" && test -f "$plugins/fred.clock/manage-event.py"
+plugins=${TAMLINUX_PLUGINS_DIR:-$(realpath src/desktop/plugins)}
+test -x build/tam-dock && test -x "$pane" && test -f "$plugins/fred.clock/manage-event.lua"
 root=$(mktemp -d "${TMPDIR:-/tmp}/tam-dock-clock.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 trap 'exit 130' INT
@@ -58,6 +58,7 @@ if [ "${2:-}" = --widgets ]; then
 	tests/display-fixture "$root"
 	tests/tray-fixture "$root"
 	tests/power-fixture "$root"
+	ln -s "${TAM_LETS:-$PWD/../tam-lets/build/tam-lets}" "$root/bin/tam-lets"
 	ln -s "$PWD/tests/weather-location" "$root/bin/tam-weather-location"
 	ln -s "$PWD/tests/clock-recorder" "$root/bin/tam-agent"
 	printf '%s\n' 'tp.config{ kb_layout = "us,de" }' > "$root/init.lua"

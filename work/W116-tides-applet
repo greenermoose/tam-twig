@@ -1,0 +1,47 @@
+W116 TIDES RUNS AS AN APPLET (0.4.66)
+
+Date: 2026-12-27
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "Approved, create the tam-lets repo and start with tides"
+  Fred: "Yes, one file with clear names for each applet"
+  Fred: "Keep weather and tides separate for now"
+
+DONE
+
+  - tests/applet-contract.lua lists the names, calls and shortcuts of all six
+    applets. It passed on 0.4.65 before anything moved, and passes now.
+  - src/applet.c starts an applet, passes it presses and calls, and ends one
+    that breaks the rules. plans/P15-applets.md describes the messages.
+  - The dock keeps the item in the bar and in Overflow; the applet opens the
+    panel. Moving the bar closes the panel, and the next opens at the new
+    edge.
+  - src/tides-widget.c moved to the new repository tam-lets.
+  - tests/tides-preview and tests/clock-preview use a tam-lets build.
+
+VERIFIED
+
+  - make test passes, with the suites of tam-pane, tam-atom and tam-lets.
+  - The new panel and the old popup are the same to the pixel and in the same
+    place (1280x720, scale 1, sample tides).
+  - tests/applet-headless.lua: the bar keeps working when an applet stops,
+    hangs, floods, sends nonsense, speaks another version or is missing.
+  - tests/smoke.lua uses the panel on both edges with a pointer and keys, at
+    scale 1.25 too, and locks the screen with it open.
+  - Cost at rest and memory: plans/P15-applets.md. The panel is on screen 10
+    to 12 ms after the command; the old popup took 13 to 28 ms.
+
+FAILED
+
+  - A panel could be too tall for a small display, because the dock said the
+    bar was 0 high when it does reserve its space. Now it always gives the
+    height, and says separately whether the panel must leave room for it.
+  - The first frame on a scaled display had the wrong size. Fixed in tam-atom
+    0.6.24.
+
+NOT TRIED
+
+  - Real displays, and Fred's own desktop. Not installed.

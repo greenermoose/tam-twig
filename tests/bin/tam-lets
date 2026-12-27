@@ -1,0 +1,48 @@
+#!/usr/bin/env lua
+-- Stands in for tam-lets and misbehaves as the file applet-mode says. It
+-- notes each start and message in applet-log.
+local ffi = require("ffi")
+ffi.cdef("long write(int fd, const void *data, size_t size); int pause(void);")
+local dir = assert(os.getenv("XDG_RUNTIME_DIR"))
+local f = assert(io.open(dir .. "/applet-mode"))
+local mode = f:read("l")
+f:close()
+
+local function note(line)
+    local log = assert(io.open(dir .. "/applet-log", "a"))
+    log:write(line, "\n")
+    log:close()
+end
+local function send(line) ffi.C.write(0, line .. "\n", #line + 1) end
+
+note("start " .. arg[1] .. " " .. mode)
+local item = "item\ticon=\u{2588}\u{2588}\u{2588}\ttext=\tstyle=normal\tshown=1"
+for line in io.stdin:lines() do
+    note(line)
+    local name = line:match("^[^\t]*")
+    local serial = line:match("\tserial=(%d+)")
+    if name == "hello" then
+        if mode == "nonsense" then
+            send("\1\255 not a message")
+        elseif mode == "version" then
+            send("ready\tversion=9\tactions=")
+        elseif mode == "exit" then
+            os.exit(3)
+        else
+            send("ready\tversion=1\tactions=refresh,next")
+            send(mode == "long" and "item\ttext=" .. ("x"):rep(129) or item)
+        end
+        if mode == "flood" then
+            for _ = 1, 1000 do send(item) end
+        elseif mode == "hang" then
+            while true do ffi.C.pause() end
+        end
+    elseif name == "open" then
+        if mode == "exit-on-open" then os.exit(3) end
+        send("panel\tserial=" .. serial .. "\tstate=open")
+        if mode == "stale" then send("panel\tserial=" .. serial - 1 .. "\tstate=closed") end
+    elseif name == "click" or name == "action" then
+        send("done")
+    end
+end
+note("end")

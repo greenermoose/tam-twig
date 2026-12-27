@@ -2,13 +2,13 @@
 #define _POSIX_C_SOURCE 200809L
 #include "agents-widget.h"
 #include "app-launch.h"
+#include "applet.h"
 #include "bar-widgets.h"
 #include "clock-widget.h"
 #include "calendar-widget.h"
 #include "keyboard-widget.h"
 #include "keyboard-board.h"
 #include "weather-widget.h"
-#include "tides-widget.h"
 #include "sysinfo-widget.h"
 #include "network-widget.h"
 #include "bluetooth-widget.h"
@@ -35,10 +35,9 @@
 #include <gio/gdesktopappinfo.h>
 #include "dock-json.h"
 #include <tam.h>
-/* Built and tested against libtam 0.20.7 (libtam work/W36). */
-#if TAM_VERSION_MAJOR == 0 && (TAM_VERSION_MINOR < 20 || \
-    (TAM_VERSION_MINOR == 20 && TAM_VERSION_PATCH < 7))
-#error "tam-dock needs libtam 0.20.7 or later"
+/* tam_link, the connection to the applets, came with libtam 0.51.0. */
+#if TAM_VERSION_MAJOR == 0 && TAM_VERSION_MINOR < 51
+#error "tam-dock needs libtam 0.51.0 or later"
 #endif
 
 #include <errno.h>
@@ -63,6 +62,8 @@ enum { PROG_LEVELS = 2 };
  * leading widget like weather still falls into Overflow on a narrow bar.
  * The Overflow button stays flush right so the bar-end seat click lands. */
 static const size_t prog_keeps[PROG_LEVELS] = { 5, 2 };
+
+#define TIDES_ID "fred.tides"
 
 enum { HOVER_OPEN_MS = 250, EPHEMERAL_GRACE_MS = 120 };
 
@@ -138,7 +139,7 @@ struct dock {
 	size_t keyboard_board_index;
 	size_t notes_index, clock_index;
 	atom_widget *menu_parent, *menu_body, *menu_scroller, *menu_rows;
-	int menu_height;
+	int menu_height, menu_x; /* where the last popup was asked for */
 	char *menu_route;
 	atom_widget *menu_search, *menu_back;
 	GPtrArray *menu_history;
@@ -160,6 +161,9 @@ static const char *edge_override, *output_selection;
 static char *layout_path, *settings_path, *hidden_path;
 static struct stat layout_stamp, settings_stamp;
 static struct dock *open_menu;
+/* The dock whose applet has a panel open or asked for. The applet owns the
+ * panel's window, so open_menu is NULL then. */
+static struct dock *applet_dock;
 static char open_panel_id[64];
 static GPtrArray *menu_callback_data;
 
@@ -280,10 +284,39 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&menu_callback_data, g_ptr_array_unref);
 }
 
+/* The dock with a popup or an applet's panel open. */
+static struct dock *popup_dock(void)
+{
+	return open_menu ? open_menu : applet_dock;
+}
+
+static bool panel_is_open(const char *id)
+{
+	return popup_dock() && strcmp(open_panel_id, id) == 0;
+}
+
+/* An applet's panel is closed, or is about to be. */
+static void applet_panel_gone(void)
+{
+	struct dock *dock = applet_dock;
+	applet_dock = NULL;
+	open_panel_id[0] = '\0';
+	dock->frozen = false;
+	dock->menu_ephemeral = false;
+	dock->popup_inside = false;
+	dock->hover_anchor = NULL;
+	dock->hover_panel = PANEL_NONE;
+	atom_loop_defer(atom_main_loop(), update_bar_widgets, NULL);
+}
+
 static void close_menu(void)
 {
 	if (open_menu)
 		atom_del(open_menu->menu);
+	if (applet_dock) {
+		applet_close();
+		applet_panel_gone();
+	}
 }
 
 static void close_action(atom_widget *widget, void *data)
@@ -622,6 +655,20 @@ static void refresh_catalog(void)
 	}
 }
 
+/* A resize can remove the old popup before the periodic output refresh.
+ * Snapshot the current mode for the popup opened next. */
+static void note_menu_output(struct dock *dock)
+{
+	struct atom_output_info outputs[MAX_OUTPUTS];
+	size_t count = atom_outputs(outputs, MAX_OUTPUTS);
+	dock->menu_output = dock->output;
+	for (size_t i = 0; i < count; i++)
+		if (outputs[i].id == dock->output.id) {
+			dock->menu_output = outputs[i];
+			break;
+		}
+}
+
 static bool register_menu(struct dock *dock)
 {
 	if (!dock->menu)
@@ -631,20 +678,11 @@ static bool register_menu(struct dock *dock)
 		dock->menu = NULL;
 		return false;
 	}
-	/* A resize can remove the old popup before the periodic output
-	 * refresh. Snapshot the current mode for the popup opened next. */
-	struct atom_output_info outputs[MAX_OUTPUTS];
-	size_t count = atom_outputs(outputs, MAX_OUTPUTS);
+	note_menu_output(dock);
 	dock->clock_index = dock->weather_index = dock->tides_index = dock->agents_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
-	dock->menu_output = dock->output;
-	for (size_t i = 0; i < count; i++)
-		if (outputs[i].id == dock->output.id) {
-			dock->menu_output = outputs[i];
-			break;
-		}
 	open_menu = dock;
 	dock->frozen = true;
 	dock->menu_parent = dock->menu;
@@ -668,6 +706,7 @@ static bool open_popup_sized(struct dock *dock, atom_widget *anchor,
 	const struct atom_rect *rect, int width, bool ephemeral)
 {
 	close_menu();
+	dock->menu_x = rect->x;
 	dock->menu = atom_layer_popup_add(anchor, rect, width, MENU_HEIGHT);
 	if (!register_menu(dock))
 		return false;
@@ -853,7 +892,7 @@ static void desktop_go_click(const char *output, int x, int y)
 		desktop_surface_closed(NULL, NULL);
 		return;
 	}
-	if (open_menu) {
+	if (popup_dock()) {
 		close_menu();
 		return;
 	}
@@ -896,7 +935,7 @@ static void desktop_go_click(const char *output, int x, int y)
 static bool open_menu_route_mode(const char *input, const char *focused,
 	const char *pointer, bool allow_toggle)
 {
-	if (open_menu) {
+	if (popup_dock()) {
 		close_menu();
 		if (allow_toggle)
 			return true;
@@ -1223,34 +1262,37 @@ static void overflow_weather(atom_widget *button, void *data)
 	show_weather(dock);
 }
 
-static void back_from_tides(atom_widget *button, void *data)
+/* Ask an applet for its panel with its left edge at x, or centered below 0.
+ * back_index is the Overflow tile it was opened from, or SIZE_MAX. */
+static bool open_applet(struct dock *dock, enum applet applet, int x,
+	bool ephemeral, size_t back_index)
 {
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->tides_index);
-}
-
-static void show_tides(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->tides_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_tides, dock);
-	}
-	if (!col || !tides_panel(col))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
+	close_menu();
+	const struct applet_place place = {
+		.output = dock->output.name,
+		.bottom = bottom,
+		.x = x,
+		.bar = BAR_HEIGHT,
+		.gap = exclusive ? 0 : BAR_HEIGHT,
+		.hover = ephemeral,
+		.back = back_index != SIZE_MAX,
+	};
+	if (!applet_open(applet, &place))
+		return false;
+	applet_dock = dock;
+	note_menu_output(dock);
+	dock->frozen = true;
+	dock->menu_ephemeral = ephemeral;
+	dock->popup_inside = false;
+	dock->tides_index = back_index;
+	return true;
 }
 
 static void overflow_tides(atom_widget *button, void *data)
 {
 	struct dock *dock = data;
-	dock->tides_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_tides(dock);
+	open_applet(dock, APPLET_TIDES, dock->menu_x, false,
+		GPOINTER_TO_UINT(atom_data_get(button)));
 }
 
 static void back_from_agents(atom_widget *button, void *data)
@@ -1652,7 +1694,8 @@ static bool control_wanted(struct dock *dock, size_t index)
 		return tray_visible();
 	if (!strcmp(id, POWER_ID))
 		return power_visible();
-	return true;
+	int applet = applet_find(id);
+	return applet < 0 || applet_visible(applet);
 }
 
 static const char *overflow_glyph_for(const char *id)
@@ -1915,7 +1958,7 @@ static void hover_cancel_close(struct dock *dock)
 
 static void hover_arm_close(struct dock *dock)
 {
-	if (open_menu != dock || !dock->menu_ephemeral)
+	if (popup_dock() != dock || !dock->menu_ephemeral)
 		return;
 	hover_cancel_close(dock);
 	dock->hover_close_timer = atom_loop_timer(atom_main_loop(),
@@ -1928,22 +1971,56 @@ static bool hover_close_fire(void *data)
 {
 	struct dock *dock = data;
 	dock->hover_close_timer = 0;
-	if (open_menu == dock && dock->menu_ephemeral &&
+	if (popup_dock() == dock && dock->menu_ephemeral &&
 	    !dock->popup_inside && dock->hover_anchor == NULL)
 		close_menu();
 	return false;
 }
 
-static void popup_hover(atom_widget *window, bool inside, void *data)
+static void panel_hovered(struct dock *dock, bool inside)
 {
-	struct dock *dock = data;
-	if (dock->menu != window)
-		return;
 	dock->popup_inside = inside;
 	if (inside)
 		hover_cancel_close(dock);
 	else
 		hover_arm_close(dock);
+}
+
+static void popup_hover(atom_widget *window, bool inside, void *data)
+{
+	struct dock *dock = data;
+	if (dock->menu == window)
+		panel_hovered(dock, inside);
+}
+
+static void applet_panel_changed(enum applet applet, enum applet_panel state)
+{
+	(void)applet;
+	struct dock *dock = applet_dock;
+	if (!dock)
+		return;
+	switch (state) {
+	case APPLET_OPEN:
+		break;
+	case APPLET_CLOSED:
+		applet_panel_gone();
+		break;
+	case APPLET_ENTERED:
+	case APPLET_LEFT:
+		panel_hovered(dock, state == APPLET_ENTERED);
+		break;
+	case APPLET_PINNED:
+		dock->menu_ephemeral = false;
+		break;
+	case APPLET_BACK: {
+		size_t tile = dock->tides_index;
+		applet_panel_gone();
+		const struct atom_rect anchor = {dock->menu_x, 0, 1, BAR_HEIGHT};
+		if (open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false))
+			show_overflow(dock, tile);
+		break;
+	}
+	}
 }
 
 static bool hover_open_fire(void *data);
@@ -1966,9 +2043,9 @@ static void bar_widget_hover(atom_widget *window, atom_widget *hover, void *data
 		hover_arm_close(dock);
 		return;
 	}
-	if (open_menu == dock && !dock->menu_ephemeral)
+	if (popup_dock() == dock && !dock->menu_ephemeral)
 		return;
-	if (open_menu == dock && dock->menu_ephemeral) {
+	if (popup_dock() == dock && dock->menu_ephemeral) {
 		if (dock->hover_panel == panel.kind) {
 			hover_cancel_close(dock);
 			dock->hover_anchor = owner;
@@ -1991,7 +2068,7 @@ static bool hover_open_fire(void *data)
 {
 	struct dock *dock = data;
 	dock->hover_open_timer = 0;
-	if (open_menu != NULL || dock->hover_anchor == NULL)
+	if (popup_dock() != NULL || dock->hover_anchor == NULL)
 		return false;
 	struct panel_control panel = hit_panel_widget(dock, dock->hover_anchor);
 	atom_widget *anchor = panel.widget;
@@ -2000,7 +2077,7 @@ static bool hover_open_fire(void *data)
 	/* Center like a click at the widget middle so the panel covers it. */
 	struct atom_rect rect = *centered_under(anchor, 0);
 	if (!bar_open_panel(dock, panel, &rect, true, false) ||
-	    open_menu != dock) {
+	    popup_dock() != dock) {
 		dock->hover_anchor = NULL;
 		dock->hover_panel = PANEL_NONE;
 		return false;
@@ -2035,8 +2112,7 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 			show_weather(dock);
 		return true;
 	case PANEL_TIDES:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_tides(dock);
+		open_applet(dock, APPLET_TIDES, rect->x, ephemeral, SIZE_MAX);
 		return true;
 	case PANEL_AGENTS:
 		if (open_popup(dock, dock->window, rect, ephemeral))
@@ -2140,11 +2216,11 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		return bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_TIDES:
 		if (button == ATOM_POINTER_MIDDLE) {
-			tides_refresh();
+			applet_click(APPLET_TIDES, true);
 			return true;
 		}
 		if (button == ATOM_POINTER_RIGHT) {
-			tides_notify();
+			applet_click(APPLET_TIDES, false);
 			return true;
 		}
 		return bar_open_panel(dock, panel, &anchor, false, false);
@@ -2276,6 +2352,10 @@ static GDesktopAppInfo *pin_info(const char *id)
 	return g_desktop_app_info_new(id + 4);
 }
 
+static const enum panel_kind applet_kinds[APPLET_COUNT] = {
+	[APPLET_TIDES] = PANEL_TIDES,
+};
+
 static atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 {
 	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
@@ -2303,13 +2383,15 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 		}
 		return weather;
 	}
-	if (!strcmp(id, TIDES_ID)) {
-		atom_widget *tides = atom_button_add(row, tides_label());
-		if (tides) {
-			atom_style(tides, "flat");
-			return register_panel(dock, tides, PANEL_TIDES);
+	int applet = applet_find(id);
+	if (applet >= 0) {
+		atom_widget *item = atom_button_add(row, applet_label(applet));
+		if (item) {
+			atom_style(item, applet_alert(applet) ? "danger" : "flat");
+			atom_visible_set(item, applet_visible(applet));
+			return register_panel(dock, item, applet_kinds[applet]);
 		}
-		return tides;
+		return item;
 	}
 	if (!strcmp(id, AGENTS_ID)) {
 		atom_widget *agents = atom_button_add(row, AGENTS_GLYPH);
@@ -2516,19 +2598,6 @@ static void weather_changed(void)
 	}
 }
 
-static void tides_changed(void)
-{
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_TIDES)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			atom_button_text_set(widget, tides_label());
-		}
-	}
-}
-
 static bool control_is_displaced(struct dock *dock, atom_widget *widget)
 {
 	for (size_t i = 0; i < dock->control_count; i++) {
@@ -2536,6 +2605,22 @@ static bool control_is_displaced(struct dock *dock, atom_widget *widget)
 			return dock->control_displaced[i];
 	}
 	return false;
+}
+
+static void applet_item_changed(enum applet applet)
+{
+	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
+		struct dock *dock = &docks[i];
+		for (size_t j = 0; j < dock->panel_count; j++) {
+			if (dock->panels[j].kind != applet_kinds[applet])
+				continue;
+			atom_widget *widget = dock->panels[j].widget;
+			atom_button_text_set(widget, applet_label(applet));
+			atom_visible_set(widget, applet_visible(applet) &&
+				!control_is_displaced(dock, widget));
+			atom_style(widget, applet_alert(applet) ? "danger" : "flat");
+		}
+	}
 }
 
 static void agents_changed(void)
@@ -2757,7 +2842,7 @@ bool tray_request_save(void)
 static void dock_closed(atom_widget *widget, void *data)
 {
 	struct dock *dock = data;
-	if (open_menu == dock)
+	if (popup_dock() == dock)
 		close_menu();
 	if (dock->hover_timer)
 		atom_loop_timer_cancel(atom_main_loop(), dock->hover_timer);
@@ -2883,10 +2968,10 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 		!strcmp(dock->controls[dock->anchor_index], AGENTS_ID);
 	bool bluetooth_anchor = dock->anchor_index != SIZE_MAX &&
 		!strcmp(dock->controls[dock->anchor_index], BLUETOOTH_ID);
-	bool dynamic_anchor = keyboard_anchor || agents_anchor || bluetooth_anchor;
-	bool anchor_hidden = (keyboard_anchor && !keyboard_layout_visible()) ||
-		(agents_anchor && !agents_visible()) ||
-		(bluetooth_anchor && !bluetooth_visible());
+	bool dynamic_anchor = keyboard_anchor || agents_anchor || bluetooth_anchor ||
+		(dock->anchor_index != SIZE_MAX &&
+		 applet_find(dock->controls[dock->anchor_index]) >= 0);
+	bool anchor_hidden = dynamic_anchor && !control_wanted(dock, dock->anchor_index);
 	if (dynamic_anchor && dock->keyboard_anchor_visible == anchor_hidden) {
 		dock->keyboard_anchor_visible = !anchor_hidden;
 		atom_widget *anchor = anchor_hidden ? dock->clock_anchor : dock->bar_anchor;
@@ -2921,7 +3006,7 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 	log_bar_row(dock, width, row);
 	if (row == dock->shown)
 		return;
-	if (open_menu == dock)
+	if (popup_dock() == dock)
 		close_menu();
 	atom_visible_set(dock->shown, false);
 	atom_visible_set(row, true);
@@ -3185,7 +3270,7 @@ static void move_docks(void)
 		struct dock *dock = &docks[i];
 		if (!dock->window)
 			continue;
-		if (open_menu == dock)
+		if (popup_dock() == dock)
 			close_menu();
 		if (dock->hover_open_timer)
 			atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
@@ -3201,6 +3286,7 @@ static void refresh_layout(void)
 	dock_json *next = layout_path ? load_object(layout_path, &layout_stamp) : NULL;
 	if (valid_layout(next) && !dock_json_equal(next, layout)) {
 		desktop_surface_closed(NULL, NULL);
+		applets_forgive();
 		bool keep = same_but_edge(next);
 		for (size_t i = 0; i < MAX_OUTPUTS && !keep; i++)
 			if (docks[i].window)
@@ -3266,7 +3352,7 @@ static bool refresh_outputs(void *unused)
 		while (found < count && outputs[found].id != docks[i].output.id)
 			found++;
 		if (found < count) {
-			if (open_menu == &docks[i] &&
+			if (popup_dock() == &docks[i] &&
 			    (docks[i].menu_output.width != outputs[found].width ||
 			     docks[i].menu_output.height != outputs[found].height ||
 			     docks[i].menu_output.scale != outputs[found].scale))
@@ -3302,7 +3388,6 @@ static bool refresh_outputs(void *unused)
 
 	dock_json *entries = member(settings, "entries");
 	weather_update(member(entries, WEATHER_ID), present[PANEL_WEATHER]);
-	tides_update(member(entries, TIDES_ID), present[PANEL_TIDES]);
 	agents_update(member(entries, AGENTS_ID), present[PANEL_AGENTS]);
 	sysinfo_update(member(entries, SYSINFO_ID), present[PANEL_SYSINFO]);
 	network_update(member(entries, NETWORK_ID), present[PANEL_NETWORK]);
@@ -3312,6 +3397,10 @@ static bool refresh_outputs(void *unused)
 	monitor_update(member(entries, MONITOR_ID), present[PANEL_MONITOR]);
 	tray_update(member(entries, TRAY_ID), layout, present[PANEL_TRAY]);
 	power_update(member(entries, POWER_ID), present[PANEL_POWER]);
+	bool applets[APPLET_COUNT];
+	for (int i = 0; i < APPLET_COUNT; i++)
+		applets[i] = present[applet_kinds[i]];
+	applets_update(applets);
 	notify_toasts_sync();
 	return true;
 }
@@ -3393,6 +3482,13 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 			target_app, sizeof(target_app));
 
 	close_menu();
+	int applet = applet_find(id);
+	if (applet >= 0) {
+		if (!open_applet(dock, applet, -1, false, SIZE_MAX))
+			return false;
+		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
+		return true;
+	}
 	if (!open_overlay(dock))
 		return false;
 	atom_widget *card = atom_box_add(dock->menu, ATOM_VERTICAL);
@@ -3444,8 +3540,6 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		show_clock_page(dock, false);
 	else if (strcmp(id, WEATHER_ID) == 0)
 		show_weather(dock);
-	else if (strcmp(id, TIDES_ID) == 0)
-		show_tides(dock);
 	else if (strcmp(id, AGENTS_ID) == 0)
 		show_agents(dock);
 	else if (strcmp(id, SYSINFO_ID) == 0)
@@ -3547,7 +3641,7 @@ static bool dock_idle(void)
 	for (size_t i = 0; i < MAX_OUTPUTS; i++)
 		if (docks[i].hover_timer || docks[i].hover_open_timer || docks[i].hover_close_timer)
 			return false;
-	return !menu_runtime_pending() && !bar_widgets_pending();
+	return !menu_runtime_pending() && !bar_widgets_pending() && !applets_pending();
 }
 
 static bool handle_shell_cmd(const char *focused, int argc,
@@ -3605,6 +3699,7 @@ static bool handle_shell_cmd(const char *focused, int argc,
 	/* Read the layout, settings and menu files now, without waiting for the
 	 * next check. The reply means the bars already follow them. */
 	if (strcmp(method, "reload") == 0) {
+		applets_forgive();
 		refresh_outputs(NULL);
 		bar_widgets_refresh(true);
 		g_strlcpy(reply, "ok", reply_size);
@@ -3649,7 +3744,7 @@ static bool handle_shell_cmd(const char *focused, int argc,
 
 	if (strcmp(method, "clipboardStatus") == 0) {
 		size_t count = clipboard_store_count(clipboard_history_store());
-		bool is_open = open_menu && strcmp(open_panel_id, CLIPBOARD_PANEL_ID) == 0;
+		bool is_open = panel_is_open(CLIPBOARD_PANEL_ID);
 		snprintf(reply, reply_size, "%s %zu", is_open ? "open" : "closed", count);
 		return true;
 	}
@@ -3664,13 +3759,12 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			return true;
 		}
 		if (strcmp(method, "hide") == 0) {
-			if (open_menu && strcmp(open_panel_id, id) == 0)
+			if (panel_is_open(id))
 				close_menu();
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
-		if (strcmp(method, "toggle") == 0 && open_menu &&
-		    strcmp(open_panel_id, id) == 0) {
+		if (strcmp(method, "toggle") == 0 && panel_is_open(id)) {
 			close_menu();
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
@@ -3691,14 +3785,14 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			return true;
 		}
 		if (strcmp(id, NETWORK_ID) == 0 && strcmp(fn, "showQr") == 0) {
-			if (!open_menu || strcmp(open_panel_id, NETWORK_ID) != 0)
+			if (!panel_is_open(NETWORK_ID))
 				open_panel_by_id(focused, NETWORK_ID);
 			network_show_qr();
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
 		if (strcmp(id, NETWORK_ID) == 0 && strcmp(fn, "speedTest") == 0) {
-			if (!open_menu || strcmp(open_panel_id, NETWORK_ID) != 0)
+			if (!panel_is_open(NETWORK_ID))
 				open_panel_by_id(focused, NETWORK_ID);
 			network_speed_test();
 			g_strlcpy(reply, "ok", reply_size);
@@ -3724,7 +3818,9 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
-		g_strlcpy(reply, "unknown", reply_size);
+		int applet = applet_find(id);
+		g_strlcpy(reply, applet >= 0 && applet_call(applet, fn) ? "ok" : "unknown",
+			reply_size);
 		return true;
 	}
 
@@ -3768,7 +3864,7 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "unknown", reply_size);
 			return true;
 		}
-		if (open_menu && strcmp(open_panel_id, picked) == 0)
+		if (panel_is_open(picked))
 			close_menu();
 		else
 			open_panel_by_id(focused, picked);
@@ -3784,6 +3880,11 @@ static bool show_osd(dock_json *request, const char *focused)
 {
 	return osd_show(request, focused, bottom);
 }
+
+static const struct applet_events applet_events = {
+	.item = applet_item_changed,
+	.panel = applet_panel_changed,
+};
 
 static int exit_signal_pipe[2] = { -1, -1 };
 
@@ -3975,7 +4076,7 @@ int main(int argc, char **argv)
 			setlocale(LC_TIME, "");
 			clock_start();
 			weather_start(weather_changed);
-			tides_start(tides_changed);
+			applets_start(&applet_events);
 			agents_start(agents_changed);
 			sysinfo_start(sysinfo_changed);
 			network_start(network_changed);
@@ -4012,7 +4113,7 @@ int main(int argc, char **argv)
 		clock_stop();
 		keyboard_board_stop();
 		weather_stop();
-		tides_stop();
+		applets_stop();
 		agents_stop();
 		sysinfo_stop();
 		network_stop();

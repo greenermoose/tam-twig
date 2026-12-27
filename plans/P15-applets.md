@@ -1,8 +1,8 @@
 # P15 — Applets in their own programs (tam-lets)
 
-**Status:** designed 2026-12-27 against tam-twig 0.4.65, and extended the same
-day with ideas from an earlier work plan. Nothing is built. Waits for Fred to
-approve this design and the new public repository (NB43).
+**Status:** approved by Fred on 2026-12-27 (NB43). The connection (NB44) and
+tides (NB65) are built the same day in tam-twig 0.4.66 and tam-lets 0.1.0.
+Fred tries tides before weather follows.
 
 ## Goal
 
@@ -28,7 +28,9 @@ applet shows nothing in the bar, and its entry stays in the layout file.
 
 - **One program file, one process per applet.** `tam-lets tides` runs the
   tides applet. The six share one file on disk and in memory, and each can
-  fail alone.
+  fail alone. Each names its process after itself, so a process list shows
+  `tam-tides`, `tam-weather`, `tam-calendar`, `tam-agents`, `tam-sysinfo` and
+  `tam-monitor`.
 - **The dock starts them.** It starts an applet when the layout names it and
   stops it when the layout no longer does.
 - **A panel can open without a bar item.** Meta+Ctrl+D opens monitor today
@@ -38,7 +40,7 @@ applet shows nothing in the bar, and its entry stays in the layout file.
   calls, and cache, settings and state files do not change. Nobody edits a
   file, and going back to an older dock loses nothing.
 - **The dock draws the bar; the applet draws its panel.** The applet sends
-  its icon, label and hover text. The dock places them, handles a narrow bar
+  its icon and label. The dock places them, handles a narrow bar
   and Overflow, and passes on clicks. No applet can delay the bar's drawing.
 - **The calendar has no item of its own.** The clock stays in the dock, and a
   click on it opens the calendar applet's panel. The dock starts the calendar
@@ -55,10 +57,8 @@ Messages are lines of tab-separated `key=value` fields, escaped as in
 
 From the dock:
 
-    hello     version=1  id=fred.tides  edge=top
-    settings  json=...
-    edge      edge=bottom
-    open      output=DP-1  x=812  hover=1
+    hello     version=1  id=fred.tides
+    open      output=DP-1  edge=top  x=812  bar=34  gap=0  hover=1  back=0  serial=3
     close
     click     button=middle|right
     action    name=refresh
@@ -66,10 +66,15 @@ From the dock:
 From the applet:
 
     ready     version=1  actions=refresh,next
-    item      icon=...  text=...  tip=...  style=normal|alert  shown=1
-    panel     state=open|closed|entered|left
+    item      icon=...  text=...  style=normal|alert  shown=1
+    panel     serial=3  state=open|closed|entered|left|pinned|back
     done
-    save      json=...
+
+`tam-lets` keeps the full description, in its `arch/connection.md`. Tides did
+not need everything first designed here. `open` names the edge, so there is
+no message for a changed edge, and there is no hover text because the dock
+never showed any for tides. `settings` and `save`, below, come with weather,
+the first applet that has settings.
 
 `ready` answers `hello`. The dock stops an applet whose version it does not
 know. `actions` lists the calls the applet accepts, such as `tam-shell
@@ -82,34 +87,41 @@ on agents, the middle button shows the next agent and the right one starts it.
 
 The dock remains the only program that writes `settings.json`; `save` asks it
 to. A line is at most 64 KiB, a label 128 bytes and hover text 2 KiB. Text
-must be valid UTF-8. An applet that breaks these rules is stopped.
+must be valid UTF-8. An applet that breaks these rules, or sends more than 200
+messages in a second, is stopped.
 
 ## Panels
 
 A program cannot attach a popup to another program's window, so the applet
-opens its own panel against the edge that `edge` names, at `x` on `output`.
+opens its own panel against `edge`, at `x` on `output`.
 The dock already reserves its space, so the panel lands beside the bar. After
-a drag to the other edge the dock sends `close`, then `edge`.
+a drag to the other edge the dock sends `close`, and the next `open` names the
+new edge. `serial` numbers each opening, so a late answer about an older panel
+is ignored.
 
 A panel closes on Escape, when it loses the keyboard, or when the dock sends
 `close`: another panel opens, the desktop is clicked, the screen locks or the
 layout changes. For a panel opened by hovering, `entered` and `left` let the
 dock keep its present rule of closing once the pointer has left both.
 
-`tam-pane` already supports a panel that takes the keyboard when used and
-gives it up on a click elsewhere. `tam-atom` offers only always or never, so
-it needs that third choice. **Prove this first**, with the tides panel on both
-edges, before moving any more code. If it does not feel the same as today's
-popups, stop and ask Fred.
+A press outside the panel closes it and does nothing else, as with the dock's
+popups. That needed `tam-pane` 0.9.7 and 0.9.8, and a third keyboard choice in
+`tam-atom` 0.6.23, which had only always and never.
+
+Tides proved this: its panel is the same as the old popup to the pixel, in the
+same place, and passes the same input test on both edges. If a later panel does
+not feel the same as a popup, stop and ask Fred.
 
 ## When an applet fails
 
 - **It stops.** The connection closes. The dock removes the widget and starts
   the applet again once. After a second failure the widget stays away until
-  the dock reloads or Fred logs in again. The journal says which and why.
+  the layout changes, `tam-shell reload` runs or Fred logs in again. A failure
+  more than ten minutes after a start counts as the first. The journal says
+  which and why.
 - **It hangs.** The dock never waits for an applet: its end of the connection
-  does not block. If messages back up, or a second click arrives before the
-  first was answered, the dock stops the applet and treats it as a failure.
+  does not block. If messages back up, or a click finds an earlier one without an
+  answer for more than a second, the dock stops the applet and treats it as a failure.
   No timer checks on applets, so checking costs nothing at rest.
 - **The dock stops.** Each applet sees the connection close and exits.
 
@@ -134,8 +146,17 @@ timer.
   allowing for the spread of three runs of each.
 - **Memory:** separate programs will use more. Fred's running dock uses about
   10 MB of its own. Aim for under 3 MB for an applet that has not opened its
-  panel, by connecting to the display only when a panel first opens. That
-  number is a target, not a measurement; NB65 measures it.
+  panel, by connecting to the display only when a panel first opens.
+
+Tides, measured the same way on 2026-12-27, three docks of each at once:
+
+    dock                   CPU ms/s        switches/s
+    0.8.12 (0.4.61)        2.64 to 2.75    7.67 to 7.73
+    0.4.66 with tides      2.70 to 2.82    7.73 to 7.98
+      tides alone          0.000           0.000
+
+That is inside the spread between runs of one dock (2.61 to 2.93 above). Tides
+uses 0.2 to 0.3 MB of its own before its panel opens, and 0.8 MB after.
 
 Two limits of this measurement: real provider requests were off, and it does
 not show the cost in watts.
@@ -161,8 +182,9 @@ countdown to the next one, so it keeps fetching events and writing the cache
 clock already fetches again when that file changes, so no message is needed.
 
 Tides follows the place that weather detected, which it reads today from the
-weather widget in the same process. Weather will save the detected place in
-its existing private cache, and tides will read it there.
+weather widget in the same process. Weather already keeps the detected place in
+its private cache, with the request it answers. Tides now reads it there, and
+only when it answers weather's present location.
 
 ## Steps
 
@@ -173,11 +195,10 @@ Each step leaves a dock that works and can be installed.
    and fails if one changes. Then the dock side and a small test applet in
    `tests/`, with tests that it can crash, hang, flood, send nonsense or be
    missing while the bar keeps working. The third keyboard choice in
-   `tam-atom`. Nothing moves yet.
+   `tam-atom`, and the matching behavior in `tam-pane`. Done in 0.4.66.
 2. **NB65: tides.** Create `tam-lets`. Move the tides panel, prove it on both
-   edges and after a drag, then move the rest. Weather, still in the dock,
-   starts saving the detected place. Measure CPU, switches and memory three
-   times.
+   edges and after a move to the other edge, then move the rest. Measure CPU,
+   switches and memory three times. Done in 0.4.66; Fred tries it next.
 3. **NB45: weather, agents, then system information.** `power-profiles` goes
    to `libtam` here.
 4. **NB66: calendar, then monitor.** These two are tied most closely to the
@@ -194,8 +215,8 @@ By the rule above, and Fred's own list, these could follow the first six:
   indicators widget (Do Not Disturb and Stay Awake stay in the dock)
 - the disk speed test, clipboard panel, keyboard board and theme pickers
 
-A process for one button may cost more memory than it is worth. Decide that
-from the memory NB65 measures. The commands behind these, such as
+A process for one button may cost more memory than it is worth. Tides uses 0.2
+to 0.3 MB before its panel opens, so memory is not a reason against it. The commands behind these, such as
 `tam-reminder` and `tam-journal`, stay where they are until then.
 
 ## Ideas not taken
@@ -205,14 +226,12 @@ in one would still stop the bar, which is the main thing this plan prevents.
 Loading them as plugins has the same fault. Sending whole panels to the dock
 to draw would need a large protocol for charts and calendars.
 
-## Decisions for Fred (NB43)
+## Decided by Fred on 2026-12-27 (NB43)
 
-1. **The public repository `tam-lets`,** started from `tam-idol`. Recommended:
-   yes. Agents do not create it before he says so.
-2. **One program with six names, or six programs?** Recommended: one. It
+1. **The public repository `tam-lets`:** approved, and created.
+2. **One program file or six?** One file, with a clear name for each applet. It
    builds once and shares memory, and each applet still runs and fails alone.
 3. **Do weather and tides move into the calendar panel?** Fred noted that idea
-   on 2026-12-20. The goals he approved on 2026-12-26 list all three
-   separately. Recommended: keep them separate for now. Their bar items,
+   on 2026-12-20. Weather and tides stay separate for now. Their bar items,
    settings and shortcuts stay the same, and one can fail without the others.
    They share a program, so joining the panels later stays easy.

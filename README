@@ -25,13 +25,13 @@ BUILD AND USE
   power-profile settings still use the Tamlinux helpers.
   Use ATOM_PREFIX and LIBTAM_PREFIX for
   installed dependencies, or the sibling checkouts. The tests use a
-  built sibling tam-pane when available. Use libtam 0.20.7 or later
-  for asynchronous menu helpers. Build tam-pane
+  built sibling tam-pane when available. Use libtam 0.51.0 or later,
+  which has the connection to the applets. Build tam-pane
   build/tests/test_input_headless with the dock widget seat proof
   to exercise real pointer and shortcut input, including clock and weather.
-  Build with tam-atom 0.4.12 or later, which draws the tide curve and
+  Build with tam-atom 0.6.24 or later, which draws the tide curve and
   opens popup scrollers at the top, and
-  use tam-pane 0.4.8 or later for popup keyboard focus. make install and make uninstall honor PREFIX
+  use tam-pane 0.9.8 or later for the keyboard in panels. make install and make uninstall honor PREFIX
   (default ~/.local) and DESTDIR.
 
   make install places the dock and the whole session: commands, session
@@ -178,6 +178,12 @@ BUILD AND USE
   TAMLINUX_TIDES_OFFLINE=1 disables provider requests. Run
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.
+
+  Tides is an applet: it runs in a process of its own, tam-tides, from the
+  program tam-lets. The dock looks for that in TAMLINUX_BIN, beside
+  itself, and then where Tamlinux and ~/.local install programs. An applet that stops or hangs is started once more
+  and then left out of the bar until the layout changes or tam-shell reload
+  runs. Without tam-lets the bar shows no tides and the rest works.
 
   Hold Meta and drag the dock with the left button to move it to the top
   or bottom. An outline shows where it will rest. The move is saved and

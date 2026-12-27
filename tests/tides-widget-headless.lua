@@ -12,6 +12,7 @@ local function stage_prefix(runtime)
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
+    D.checked({ "ln", "-s", D.lets() .. "/tam-lets", bin_dir .. "/tam-lets" })
     local notice = D.command({ "realpath", here .. "/weather-notice" })
     D.checked({ "ln", "-s", notice, bin_dir .. "/tam-notification-send" })
     local menu_path = runtime .. "/menu.jsonc"
