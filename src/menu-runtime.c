@@ -16,7 +16,7 @@ enum { CAPTURE_LIMIT = 262144, MAX_PROVIDER_ROWS = 2048 };
 
 struct provider {
 	const char *name, *script, *setter;
-	dock_json *rows;
+	tam_jtree *rows;
 	bool wanted, loaded;
 };
 
@@ -63,7 +63,7 @@ static struct provider providers[] = {
 static tam_loop_t *process_loop;
 static tam_exec_proc_t *job;
 static int timer;
-static dock_json *catalog, *guards, *checked;
+static tam_jtree *catalog, *guards, *checked;
 static bool guards_wanted;
 static size_t guard_count;
 static void (*notify_changed)(void);
@@ -78,11 +78,11 @@ static struct provider *find_provider(const char *name)
 
 static void release_results(void)
 {
-	g_clear_pointer(&guards, dock_json_put);
-	g_clear_pointer(&checked, dock_json_put);
+	g_clear_pointer(&guards, tam_jtree_put);
+	g_clear_pointer(&checked, tam_jtree_put);
 	for (size_t i = 0; i < G_N_ELEMENTS(providers); i++) {
 		struct provider *provider = &providers[i];
-		g_clear_pointer(&provider->rows, dock_json_put);
+		g_clear_pointer(&provider->rows, tam_jtree_put);
 		provider->wanted = provider->loaded = false;
 	}
 }
@@ -132,8 +132,8 @@ static void guards_done(tam_exec_result_t *result, void *data)
 	finish_job();
 	if (!good_read(result))
 		return;
-	dock_json *next_when = dock_json_new_object();
-	dock_json *next_checked = dock_json_new_object();
+	tam_jtree *next_when = tam_jtree_new_object();
+	tam_jtree *next_checked = tam_jtree_new_object();
 	g_auto(GStrv) lines = g_strsplit(result->stdout_buf, "\n", -1);
 	size_t count = 0;
 	for (size_t i = 0; lines[i] && *lines[i]; i++) {
@@ -144,26 +144,26 @@ static void guards_done(tam_exec_result_t *result, void *data)
 		bool when = strcmp(columns[1], "when") == 0;
 		if (!when && strcmp(columns[1], "checked") != 0)
 			break;
-		dock_json *dest = when ? next_when : next_checked;
+		tam_jtree *dest = when ? next_when : next_checked;
 		if (!*menu_string(menu_member(catalog, columns[0]), columns[1]) ||
 		    menu_member(dest, columns[0]))
 			break;
-		dock_json_object_add(dest, columns[0], dock_json_new_boolean(columns[2][0] == '1'));
+		tam_jtree_object_add(dest, columns[0], tam_jtree_new_boolean(columns[2][0] == '1'));
 		count++;
 	}
 	/* Every opening runs the checks again. The menu is already on screen,
 	 * so redraw it only for a new answer. */
-	bool same = guards && checked && dock_json_equal(guards, next_when) &&
-		dock_json_equal(checked, next_checked);
+	bool same = guards && checked && tam_jtree_equal(guards, next_when) &&
+		tam_jtree_equal(checked, next_checked);
 	if (count == guard_count && !same) {
-		dock_json_put(guards);
-		dock_json_put(checked);
+		tam_jtree_put(guards);
+		tam_jtree_put(checked);
 		guards = next_when;
 		checked = next_checked;
 		notify_changed();
 	} else {
-		dock_json_put(next_when);
-		dock_json_put(next_checked);
+		tam_jtree_put(next_when);
+		tam_jtree_put(next_checked);
 	}
 }
 
@@ -179,7 +179,7 @@ static void provider_done(tam_exec_result_t *result, void *data)
 	finish_job();
 	if (!good_read(result))
 		return;
-	dock_json *rows = dock_json_new_array();
+	tam_jtree *rows = tam_jtree_new_array();
 	g_auto(GStrv) lines = g_strsplit(result->stdout_buf, "\n", -1);
 	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
 	bool sizes = !strcmp(provider->name, "text-sizes");
@@ -192,19 +192,19 @@ static void provider_done(tam_exec_result_t *result, void *data)
 		g_autofree char *action = g_strconcat(provider->setter, value,
 			sizes ? " || tam-notification-send 'Text size could not be changed; see the settings recovery journal.'" : "",
 			NULL);
-		dock_json *row = dock_json_new_object();
-		dock_json_object_add(row, "label", dock_json_new_string(columns[0]));
-		dock_json_object_add(row, "action", dock_json_new_string(action));
-		dock_json_object_add(row, "value", dock_json_new_string(columns[1]));
-		dock_json_object_add(row, "checked", dock_json_new_boolean(!strcmp(columns[1], columns[2])));
-		dock_json_array_add(rows, row);
+		tam_jtree *row = tam_jtree_new_object();
+		tam_jtree_object_add(row, "label", tam_jtree_new_string(columns[0]));
+		tam_jtree_object_add(row, "action", tam_jtree_new_string(action));
+		tam_jtree_object_add(row, "value", tam_jtree_new_string(columns[1]));
+		tam_jtree_object_add(row, "checked", tam_jtree_new_boolean(!strcmp(columns[1], columns[2])));
+		tam_jtree_array_add(rows, row);
 		g_hash_table_add(seen, (void *)menu_string(row, "value"));
 	}
-	if (provider->rows && dock_json_equal(provider->rows, rows)) {
-		dock_json_put(rows);
+	if (provider->rows && tam_jtree_equal(provider->rows, rows)) {
+		tam_jtree_put(rows);
 		return;
 	}
-	dock_json_put(provider->rows);
+	tam_jtree_put(provider->rows);
 	provider->rows = rows;
 	notify_changed();
 }
@@ -223,7 +223,7 @@ static void launch_guards(void)
 {
 	GString *script = g_string_new(NULL);
 	guard_count = 0;
-	dock_json_object_foreach(catalog, id, row) {
+	tam_jtree_object_foreach(catalog, id, row) {
 		const char *const fields[] = {"when", "checked"};
 		for (size_t i = 0; i < G_N_ELEMENTS(fields); i++) {
 			const char *expression = menu_string(row, fields[i]);
@@ -279,7 +279,7 @@ bool menu_runtime_pending(void)
 	return timer != 0;
 }
 
-void menu_runtime_catalog(dock_json *rows)
+void menu_runtime_catalog(tam_jtree *rows)
 {
 	cancel_job();
 	release_results();
@@ -305,19 +305,19 @@ void menu_runtime_provider(const char *name, bool refresh)
 	}
 }
 
-dock_json *menu_runtime_provider_rows(const char *name)
+tam_jtree *menu_runtime_provider_rows(const char *name)
 {
 	struct provider *provider = find_provider(name);
 	return provider ? provider->rows : NULL;
 }
 
-dock_json *menu_runtime_guards(void)
+tam_jtree *menu_runtime_guards(void)
 {
 	return guards;
 }
 
 bool menu_runtime_checked(const char *id)
 {
-	dock_json *value = menu_member(checked, id);
-	return value && dock_json_get_boolean(value);
+	tam_jtree *value = menu_member(checked, id);
+	return value && tam_jtree_get_boolean(value);
 }

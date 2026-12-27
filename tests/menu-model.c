@@ -29,7 +29,7 @@ static void test_catalog(void)
 	struct menu_model *model = menu_model_new(path, extension);
 	g_assert_true(menu_model_refresh(model));
 	g_assert_false(menu_model_refresh(model));
-	dock_json *rows = menu_model_rows(model);
+	tam_jtree *rows = menu_model_rows(model);
 	g_assert_cmpstr(menu_resolve(rows, "pick"), ==, "pick");
 	g_assert_cmpstr(menu_resolve(rows, "OPEN_TOOLS"), ==, "other");
 	g_assert_cmpstr(menu_resolve(rows, "missing"), ==, "root");
@@ -66,7 +66,7 @@ static void assert_catalog(const char *path, const char *route)
 {
 	struct menu_model *model = menu_model_new(path, NULL);
 	g_assert_true(menu_model_refresh(model));
-	dock_json *rows = menu_model_rows(model);
+	tam_jtree *rows = menu_model_rows(model);
 	g_assert_cmpstr(menu_resolve(rows, "quick"), ==, route);
 	g_assert_true(menu_visible(rows, NULL, route));
 	menu_model_free(model);
@@ -109,8 +109,8 @@ static bool providers_ready(void)
 
 static bool first_font_is(const char *label)
 {
-	dock_json *rows = menu_runtime_provider_rows("fonts");
-	return rows && !strcmp(menu_string(dock_json_array_get_idx(rows, 0), "label"), label);
+	tam_jtree *rows = menu_runtime_provider_rows("fonts");
+	return rows && !strcmp(menu_string(tam_jtree_array_get_idx(rows, 0), "label"), label);
 }
 
 static bool fonts_refreshed(void)
@@ -131,7 +131,7 @@ static void test_runtime(void)
 	g_assert_true(g_setenv("BASH_FUNC_tam-font-current%%", "() { printf %s \"Fred's font\"; }", TRUE));
 	g_assert_true(g_setenv("BASH_FUNC_tam-display-text-size%%", "() { printf 'text size: 12 px\\n'; }", TRUE));
 	menu_runtime_start(changed);
-	dock_json *rows = dock_json_parse("{\"yes\":{\"action\":\"true\",\"checked\":\"true\"},"
+	tam_jtree *rows = tam_jtree_parse("{\"yes\":{\"action\":\"true\",\"checked\":\"true\"},"
 		"\"group\":{\"label\":\"Group\"},"
 		"\"no\":{\"parent\":\"group\",\"action\":\"true\",\"when\":\"[ -n \\\"$TAM_MENU_TEST\\\" ]\"}}");
 	menu_runtime_catalog(rows);
@@ -143,14 +143,14 @@ static void test_runtime(void)
 	g_assert_false(menu_visible(rows, menu_runtime_guards(), "group"));
 	g_assert_true(menu_runtime_checked("yes"));
 	wait_for(providers_ready, 4000);
-	dock_json *fonts = menu_runtime_provider_rows("fonts");
-	g_assert_cmpuint(dock_json_array_length(fonts), ==, 2);
-	dock_json *font = dock_json_array_get_idx(fonts, 0);
-	g_assert_true(dock_json_get_boolean(menu_member(font, "checked")));
+	tam_jtree *fonts = menu_runtime_provider_rows("fonts");
+	g_assert_cmpuint(tam_jtree_array_length(fonts), ==, 2);
+	tam_jtree *font = tam_jtree_array_get_idx(fonts, 0);
+	g_assert_true(tam_jtree_get_boolean(menu_member(font, "checked")));
 	g_assert_cmpstr(menu_string(font, "action"), ==, "tam-font-set 'Fred'\\''s font'");
-	dock_json *sizes = menu_runtime_provider_rows("text-sizes");
-	g_assert_cmpuint(dock_json_array_length(sizes), ==, 13);
-	g_assert_true(dock_json_get_boolean(menu_member(dock_json_array_get_idx(sizes, 3), "checked")));
+	tam_jtree *sizes = menu_runtime_provider_rows("text-sizes");
+	g_assert_cmpuint(tam_jtree_array_length(sizes), ==, 13);
+	g_assert_true(tam_jtree_get_boolean(menu_member(tam_jtree_array_get_idx(sizes, 3), "checked")));
 	g_assert_true(g_setenv("BASH_FUNC_tam-font-list%%", "() { printf 'New font\\n'; }", TRUE));
 	menu_runtime_provider("fonts", true);
 	wait_for(fonts_refreshed, 3000);
@@ -165,7 +165,7 @@ static void test_runtime(void)
 	g_assert_true(menu_visible(rows, menu_runtime_guards(), "group"));
 	g_unsetenv("TAM_MENU_TEST");
 
-	dock_json *slow = dock_json_parse("{\"stale\":{\"when\":\"sleep 10; true\"}}");
+	tam_jtree *slow = tam_jtree_parse("{\"stale\":{\"when\":\"sleep 10; true\"}}");
 	menu_runtime_catalog(slow);
 	atom_loop_iterate(atom_main_loop(), 40);
 	uint64_t start = atom_now_ms();
@@ -184,8 +184,8 @@ static void test_runtime(void)
 	g_assert_cmpuint(atom_now_ms() - start, >=, 1000);
 	g_assert_false(guards_ready());
 	menu_runtime_stop();
-	dock_json_put(slow);
-	dock_json_put(rows);
+	tam_jtree_put(slow);
+	tam_jtree_put(rows);
 }
 
 int main(int argc, char **argv)

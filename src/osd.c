@@ -53,16 +53,16 @@ static const char *icon_glyph(const char *name)
 }
 
 /* Callers send numbers as numbers or as text, and "" for none. */
-static bool number(dock_json *request, const char *key, double *value)
+static bool number(tam_jtree *request, const char *key, double *value)
 {
-	const char *text = dock_json_str(request, key, NULL);
+	const char *text = tam_jtree_str(request, key, NULL);
 	if (text) {
 		char *end;
 		*value = g_ascii_strtod(text, &end);
 		if (end == text || *end)
 			return false;
 	} else {
-		*value = dock_json_num(request, key, NAN);
+		*value = tam_jtree_num(request, key, NAN);
 	}
 	return isfinite(*value);
 }
@@ -185,11 +185,11 @@ static char *plain(const char *text)
 	return g_strstrip(g_string_free(out, FALSE));
 }
 
-bool osd_show(dock_json *request, const char *output, bool at_bottom)
+bool osd_show(tam_jtree *request, const char *output, bool at_bottom)
 {
-	const char *icon = dock_json_str(request, "icon", "");
-	const char *raw = dock_json_str(request, "message", "");
-	const char *progress = dock_json_str(request, "progressText", "");
+	const char *icon = tam_jtree_str(request, "icon", "");
+	const char *raw = tam_jtree_str(request, "message", "");
+	const char *progress = tam_jtree_str(request, "progressText", "");
 	if (!g_utf8_validate(icon, -1, NULL) || !g_utf8_validate(raw, -1, NULL) ||
 	    !g_utf8_validate(progress, -1, NULL))
 		return false;

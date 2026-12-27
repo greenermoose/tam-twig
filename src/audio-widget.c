@@ -308,14 +308,14 @@ static struct audio_device *default_source_dev(void)
 	return find_by_name(sources, default_source);
 }
 
-static double channel_volume(dock_json *volume)
+static double channel_volume(tam_jtree *volume)
 {
-	if (!dock_json_is_type(volume, DOCK_JSON_OBJECT))
+	if (!tam_jtree_is_type(volume, TAM_JTREE_OBJECT))
 		return 0.0;
 	double best = 0.0;
-	dock_json_object_foreach(volume, key, val) {
+	tam_jtree_object_foreach(volume, key, val) {
 		(void)key;
-		const char *pct = dock_json_str(val, "value_percent", NULL);
+		const char *pct = tam_jtree_str(val, "value_percent", NULL);
 		if (!pct || !*pct)
 			continue;
 		double v = g_ascii_strtod(pct, NULL) / 100.0;
@@ -325,43 +325,43 @@ static double channel_volume(dock_json *volume)
 	return clamp01(best);
 }
 
-static void fill_device_from_json(struct audio_device *dev, dock_json *row)
+static void fill_device_from_json(struct audio_device *dev, tam_jtree *row)
 {
-	dev->index = (uint32_t)dock_json_num(row, "index", 0);
-	g_strlcpy(dev->name, dock_json_str(row, "name", ""), sizeof(dev->name));
-	g_strlcpy(dev->description, dock_json_str(row, "description", ""),
+	dev->index = (uint32_t)tam_jtree_num(row, "index", 0);
+	g_strlcpy(dev->name, tam_jtree_str(row, "name", ""), sizeof(dev->name));
+	g_strlcpy(dev->description, tam_jtree_str(row, "description", ""),
 		sizeof(dev->description));
-	dock_json *props = dock_json_member(row, "properties");
-	if (dock_json_is_type(props, DOCK_JSON_OBJECT)) {
-		g_strlcpy(dev->nick, dock_json_str(props, "node.nick",
-			dock_json_str(props, "device.profile.description", "")),
+	tam_jtree *props = tam_jtree_object_get(row, "properties");
+	if (tam_jtree_is_type(props, TAM_JTREE_OBJECT)) {
+		g_strlcpy(dev->nick, tam_jtree_str(props, "node.nick",
+			tam_jtree_str(props, "device.profile.description", "")),
 			sizeof(dev->nick));
-		g_strlcpy(dev->icon, dock_json_str(props, "device.icon_name",
-			dock_json_str(props, "device.icon-name", "")),
+		g_strlcpy(dev->icon, tam_jtree_str(props, "device.icon_name",
+			tam_jtree_str(props, "device.icon-name", "")),
 			sizeof(dev->icon));
-		g_strlcpy(dev->product, dock_json_str(props, "device.product.name", ""),
+		g_strlcpy(dev->product, tam_jtree_str(props, "device.product.name", ""),
 			sizeof(dev->product));
 		if (!dev->description[0])
 			g_strlcpy(dev->description,
-				dock_json_str(props, "node.description", ""),
+				tam_jtree_str(props, "node.description", ""),
 				sizeof(dev->description));
 	}
-	dev->volume = channel_volume(dock_json_member(row, "volume"));
-	dock_json *mute = dock_json_member(row, "mute");
-	dev->muted = dock_json_is_type(mute, DOCK_JSON_BOOL) &&
-		dock_json_get_boolean(mute);
+	dev->volume = channel_volume(tam_jtree_object_get(row, "volume"));
+	tam_jtree *mute = tam_jtree_object_get(row, "mute");
+	dev->muted = tam_jtree_is_type(mute, TAM_JTREE_BOOL) &&
+		tam_jtree_get_boolean(mute);
 }
 
-static void load_devices_array(GPtrArray *list, dock_json *arr, bool sources_mode)
+static void load_devices_array(GPtrArray *list, tam_jtree *arr, bool sources_mode)
 {
-	if (!dock_json_is_type(arr, DOCK_JSON_ARRAY))
+	if (!tam_jtree_is_type(arr, TAM_JTREE_ARRAY))
 		return;
-	size_t n = dock_json_array_length(arr);
+	size_t n = tam_jtree_array_length(arr);
 	for (size_t i = 0; i < n && list->len < DEVICE_LIMIT; i++) {
-		dock_json *row = dock_json_array_get_idx(arr, i);
-		if (!dock_json_is_type(row, DOCK_JSON_OBJECT))
+		tam_jtree *row = tam_jtree_array_get_idx(arr, i);
+		if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 			continue;
-		const char *name = dock_json_str(row, "name", "");
+		const char *name = tam_jtree_str(row, "name", "");
 		if (!name || !*name)
 			continue;
 		if (sources_mode) {
@@ -516,10 +516,10 @@ static void parse_status_payload(const char *raw)
 		while (len > 0 && (json[len - 1] == '\n' || json[len - 1] == '\r'))
 			len--;
 		g_autofree char *copy = g_strndup(json, len);
-		dock_json *arr = dock_json_parse_strict(copy, strlen(copy), DOCK_JSON_ARRAY);
+		tam_jtree *arr = tam_jtree_parse_strict(copy, strlen(copy), TAM_JTREE_ARRAY);
 		if (arr) {
 			load_devices_array(sinks, arr, false);
-			dock_json_put(arr);
+			tam_jtree_put(arr);
 		}
 	}
 	if (sources_mark) {
@@ -528,10 +528,10 @@ static void parse_status_payload(const char *raw)
 		while (len > 0 && (json[len - 1] == '\n' || json[len - 1] == '\r'))
 			len--;
 		g_autofree char *copy = g_strndup(json, len);
-		dock_json *arr = dock_json_parse_strict(copy, strlen(copy), DOCK_JSON_ARRAY);
+		tam_jtree *arr = tam_jtree_parse_strict(copy, strlen(copy), TAM_JTREE_ARRAY);
 		if (arr) {
 			load_devices_array(sources, arr, true);
-			dock_json_put(arr);
+			tam_jtree_put(arr);
 		}
 	}
 }
@@ -541,13 +541,13 @@ static bool load_fixture(void)
 	const char *path = g_getenv("TAMLINUX_AUDIO_FIXTURE");
 	if (!path || !*path)
 		return false;
-	dock_json *doc = dock_json_read_file(path, OUTPUT_LIMIT, DOCK_JSON_OBJECT, NULL);
+	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
-	g_strlcpy(default_sink, dock_json_str(doc, "default_sink", ""), sizeof(default_sink));
-	g_strlcpy(default_source, dock_json_str(doc, "default_source", ""),
+	g_strlcpy(default_sink, tam_jtree_str(doc, "default_sink", ""), sizeof(default_sink));
+	g_strlcpy(default_source, tam_jtree_str(doc, "default_source", ""),
 		sizeof(default_source));
-	g_strlcpy(volume_sink_name, dock_json_str(doc, "volume_sink", default_sink),
+	g_strlcpy(volume_sink_name, tam_jtree_str(doc, "volume_sink", default_sink),
 		sizeof(volume_sink_name));
 	clear_devices(&sinks);
 	clear_devices(&sources);
@@ -558,23 +558,23 @@ static bool load_fixture(void)
 	if (!sink_available)
 		sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_hash_table_remove_all(sink_available);
-	load_devices_array(sinks, dock_json_member(doc, "sinks"), false);
-	load_devices_array(sources, dock_json_member(doc, "sources"), true);
-	dock_json *avail = dock_json_member(doc, "availability");
-	if (dock_json_is_type(avail, DOCK_JSON_OBJECT)) {
-		dock_json_object_foreach(avail, key, val) {
+	load_devices_array(sinks, tam_jtree_object_get(doc, "sinks"), false);
+	load_devices_array(sources, tam_jtree_object_get(doc, "sources"), true);
+	tam_jtree *avail = tam_jtree_object_get(doc, "availability");
+	if (tam_jtree_is_type(avail, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_foreach(avail, key, val) {
 			gboolean ok = true;
-			if (dock_json_is_type(val, DOCK_JSON_BOOL))
-				ok = dock_json_get_boolean(val);
-			else if (dock_json_is_type(val, DOCK_JSON_INT))
-				ok = dock_json_get_int(val) != 0;
-			else if (dock_json_is_type(val, DOCK_JSON_STRING))
-				ok = strcmp(dock_json_get_string(val), "0") != 0;
+			if (tam_jtree_is_type(val, TAM_JTREE_BOOL))
+				ok = tam_jtree_get_boolean(val);
+			else if (tam_jtree_is_type(val, TAM_JTREE_INT))
+				ok = tam_jtree_get_int(val) != 0;
+			else if (tam_jtree_is_type(val, TAM_JTREE_STRING))
+				ok = strcmp(tam_jtree_get_string(val), "0") != 0;
 			g_hash_table_insert(sink_available, g_strdup(key),
 				GINT_TO_POINTER(ok ? 1 : 0));
 		}
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 	return true;
 }
@@ -1146,7 +1146,7 @@ const char *audio_tooltip(void)
 	return tooltip ? tooltip : "No audio\n\ntamlinux.audio v" AUDIO_VERSION;
 }
 
-void audio_update(dock_json *settings, bool active)
+void audio_update(tam_jtree *settings, bool active)
 {
 	(void)settings;
 	bool was = enabled;

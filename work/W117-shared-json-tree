@@ -1,0 +1,37 @@
+W117 SHARED JSON TREE (0.4.67)
+
+Date: 2026-12-27
+AI harness: codex 0.180.0, then Claude Code 2.1.358
+AI model: gpt-6.3-astra, then claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "Reduce duplicated code, shorten clean Grow builds and everyday
+  rebuilds, and make libtam the common foundation for functionality shared
+  across Tamlinux."
+
+  The plan is tamlinux plans/P41-faster-builds.md.
+  Codex began the work and Claude finished it.
+
+DONE
+
+  - The dock reads and writes JSON with tam_jtree from libtam. Its own copy,
+    src/dock-json.c and src/dock-json.h, is gone, over 600 lines.
+  - Test programs share objects instead of compiling the same source again,
+    and the compiler records which headers each object uses.
+  - A change to libtam or tam-atom relinks the dock.
+
+CHECKED
+
+  make test passes except for one check, below. It failed before this work
+  too.
+
+FAILED
+
+  "applet.without tam-lets the bar has no item and keeps its layout" fails
+  on a computer where Tamlinux 0.9.1 is installed. The dock also looks in
+  /usr/lib/tamlinux/current/bin (src/dock-util.c), so it finds the
+  installed tam-lets that the test means to leave out. The test needs a way
+  to hide that folder.
+
+The measurements are in tamlinux work/W145-faster-builds.

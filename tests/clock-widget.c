@@ -23,28 +23,28 @@ static void expect_format(GDateTime *date, const char *pattern, const char *expe
 
 static void calendar_helpers(const char *dir)
 {
-	dock_json *v = dock_json_new_string(" 1980 ");
+	tam_jtree *v = tam_jtree_new_string(" 1980 ");
 	assert(clock_birth_year(v, 2026) == 1980);
-	dock_json_put(v);
-	v = dock_json_new_int(1980);
+	tam_jtree_put(v);
+	v = tam_jtree_new_int(1980);
 	assert(clock_birth_year(v, 2026) == 1980);
-	dock_json_put(v);
+	tam_jtree_put(v);
 	const char *bad_years[] = { "2027", "1905", "80", "19801", "198a", "" };
 	for (size_t i = 0; i < G_N_ELEMENTS(bad_years); i++) {
-		v = dock_json_new_string(bad_years[i]);
+		v = tam_jtree_new_string(bad_years[i]);
 		assert(clock_birth_year(v, 2026) == 0);
-		dock_json_put(v);
+		tam_jtree_put(v);
 	}
 	assert(clock_birth_year(NULL, 2026) == 0);
 	assert(clock_life_expectancy(NULL) == 90);
-	v = dock_json_new_string("85");
+	v = tam_jtree_new_string("85");
 	assert(clock_life_expectancy(v) == 85);
-	dock_json_put(v);
+	tam_jtree_put(v);
 	const char *bad_spans[] = { "0", "151", "-5", "8.5", "x" };
 	for (size_t i = 0; i < G_N_ELEMENTS(bad_spans); i++) {
-		v = dock_json_new_string(bad_spans[i]);
+		v = tam_jtree_new_string(bad_spans[i]);
 		assert(clock_life_expectancy(v) == 90);
-		dock_json_put(v);
+		tam_jtree_put(v);
 	}
 	assert(clock_year_progress(2026, 1, 1) == 0);
 	assert(fabs(clock_year_progress(2024, 12, 31) - 365.0 / 366) < 1e-9);
@@ -97,7 +97,7 @@ static void calendar_helpers(const char *dir)
 	assert(!clock_add_args("m.py", "2026-12-01", long_title, true, NULL, NULL, NULL));
 	g_free(long_title);
 
-	dock_json *events = dock_json_parse("["
+	tam_jtree *events = tam_jtree_parse("["
 		"{\"summary\":\"Standup\",\"timeStr\":\"09:00 \u2013 09:15\",\"account\":\"Work\","
 		"\"dateKey\":\"2026-12-01\",\"meetingUrl\":\"https://meet.example.com/x\","
 		"\"location\":\"https://meet.example.com/x\"},"
@@ -112,31 +112,31 @@ static void calendar_helpers(const char *dir)
 	g_autofree char *none = clock_agenda_markdown(events, "2026-12-05", NULL);
 	assert(!strcmp(none, "### Saturday, December 5, 2026\n\n_No events scheduled._\n"));
 	assert(!clock_agenda_markdown(events, "bad", NULL));
-	dock_json_put(events);
+	tam_jtree_put(events);
 
 	g_autofree char *file = g_build_filename(dir, "settings.json", NULL);
-	dock_json *doc = dock_json_parse("{\"version\":1,\"entries\":{\"fred.clock\":"
+	tam_jtree *doc = tam_jtree_parse("{\"version\":1,\"entries\":{\"fred.clock\":"
 		"{\"id\":\"fred.clock\",\"format\":\"HH:mm\"},\"other\":{\"kept\":true}}}");
-	dock_json *values = dock_json_parse("{\"birthYear\":1980,\"lifeExpectancy\":85,"
+	tam_jtree *values = tam_jtree_parse("{\"birthYear\":1980,\"lifeExpectancy\":85,"
 		"\"weekStartDay\":\"sunday\",\"showYearBar\":false,\"showLifeBar\":true,"
 		"\"showWeekNumbers\":false,\"id\":\"evil\"}");
 	assert(clock_save_settings(file, doc, values));
 	assert(!clock_save_settings(file, doc, NULL));
-	dock_json_put(values);
-	dock_json_put(doc);
-	dock_json *saved = dock_json_from_file(file);
-	dock_json *entries = NULL, *entry = NULL, *field = NULL;
-	assert(dock_json_object_get_ex(saved, "entries", &entries) &&
-		dock_json_object_get_ex(entries, "fred.clock", &entry));
-	assert(dock_json_object_get_ex(entry, "birthYear", &field) && dock_json_get_int(field) == 1980);
-	assert(dock_json_object_get_ex(entry, "showYearBar", &field) && !dock_json_get_boolean(field));
-	assert(dock_json_object_get_ex(entry, "showLifeBar", &field) && dock_json_get_boolean(field));
-	assert(dock_json_object_get_ex(entry, "showWeekNumbers", &field) && !dock_json_get_boolean(field));
-	assert(dock_json_object_get_ex(entry, "format", &field) && !strcmp(dock_json_get_string(field), "HH:mm"));
-	assert(dock_json_object_get_ex(entry, "id", &field) && !strcmp(dock_json_get_string(field), "fred.clock"));
+	tam_jtree_put(values);
+	tam_jtree_put(doc);
+	tam_jtree *saved = tam_jtree_from_file(file);
+	tam_jtree *entries = NULL, *entry = NULL, *field = NULL;
+	assert(tam_jtree_object_get_ex(saved, "entries", &entries) &&
+		tam_jtree_object_get_ex(entries, "fred.clock", &entry));
+	assert(tam_jtree_object_get_ex(entry, "birthYear", &field) && tam_jtree_get_int(field) == 1980);
+	assert(tam_jtree_object_get_ex(entry, "showYearBar", &field) && !tam_jtree_get_boolean(field));
+	assert(tam_jtree_object_get_ex(entry, "showLifeBar", &field) && tam_jtree_get_boolean(field));
+	assert(tam_jtree_object_get_ex(entry, "showWeekNumbers", &field) && !tam_jtree_get_boolean(field));
+	assert(tam_jtree_object_get_ex(entry, "format", &field) && !strcmp(tam_jtree_get_string(field), "HH:mm"));
+	assert(tam_jtree_object_get_ex(entry, "id", &field) && !strcmp(tam_jtree_get_string(field), "fred.clock"));
 	assert(clock_week_start(entry) == 0);
-	assert(dock_json_object_get_ex(entries, "other", &field));
-	dock_json_put(saved);
+	assert(tam_jtree_object_get_ex(entries, "other", &field));
+	tam_jtree_put(saved);
 	assert(g_unlink(file) == 0);
 
 	/* Helper resolution honors TAMLINUX_PLUGINS_DIR and TAMLINUX_BIN and rejects relative paths. */
@@ -176,16 +176,16 @@ int main(void)
 	expect_format(date, "d MMMM 'W'ww yyyy", "1 January W53 2021");
 	expect_format(date, "'Year:' yyyy, ''yy hh:mm 'AP'", "Year: 2021, '21 13:07 AP");
 
-	dock_json *doc = dock_json_parse(
+	tam_jtree *doc = tam_jtree_parse(
 		"{\"version\":1,\"entries\":{\"fred.clock\":{\"format\":\"yyyy-MM-dd HH:mm\","
 		"\"formatAlt\":\"'Custom' HH:mm\",\"weekStartDay\":\"Sun\"},\"other\":{\"kept\":true}}}");
-	dock_json *entries = NULL, *entry = NULL;
-	assert(dock_json_object_get_ex(doc, "entries", &entries));
-	assert(dock_json_object_get_ex(entries, "fred.clock", &entry));
+	tam_jtree *entries = NULL, *entry = NULL;
+	assert(tam_jtree_object_get_ex(doc, "entries", &entries));
+	assert(tam_jtree_object_get_ex(entries, "fred.clock", &entry));
 	assert(clock_week_start(entry) == 0);
 	assert(!strcmp(clock_next_format(entry), "'Custom' HH:mm"));
 
-	dock_json *events = dock_json_parse("["
+	tam_jtree *events = tam_jtree_parse("["
 		"{\"allDay\":true,\"startTs\":0,\"endTs\":9999},"
 		"{\"summary\":\"Later\",\"startTs\":2200,\"endTs\":2800},"
 		"{\"summary\":\"Soon\",\"startTs\":1600,\"endTs\":1800,"
@@ -200,9 +200,9 @@ int main(void)
 	assert(!strcmp(soon, "Soon in 10m"));
 	assert(!strcmp(now, "Soon now") && !*disabled && !*neg && !*too_far);
 	assert(!strcmp(untitled, "Event now"));
-	assert(clock_event_on_day(dock_json_array_get_idx(events, 2), "2021-01-01"));
-	assert(!clock_event_on_day(dock_json_array_get_idx(events, 2), "2021-01-03"));
-	dock_json_put(events);
+	assert(clock_event_on_day(tam_jtree_array_get_idx(events, 2), "2021-01-01"));
+	assert(!clock_event_on_day(tam_jtree_array_get_idx(events, 2), "2021-01-03"));
+	tam_jtree_put(events);
 
 	g_autofree char *dir = g_dir_make_tmp("tam-dock-clock-XXXXXX", NULL);
 	assert(dir);
@@ -211,28 +211,28 @@ int main(void)
 	assert(tam_fs_write_atomic(file, "{", 1, 0, 0600) == 0);
 	assert(!clock_read_cache(dir));
 	assert(tam_fs_write_atomic(file, "{\"events\":[]}", 13, 0, 0600) == 0);
-	dock_json *cache = clock_read_cache(dir);
+	tam_jtree *cache = clock_read_cache(dir);
 	assert(cache);
-	dock_json_put(cache);
+	tam_jtree_put(cache);
 	int fd = open(file, O_WRONLY);
 	assert(fd >= 0 && ftruncate(fd, 4 * 1024 * 1024 + 1) == 0);
 	close(fd);
 	assert(!clock_read_cache(dir));
 	assert(clock_save_format(file, doc, clock_next_format(entry)));
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	/* Replace malformed entries before storing clock settings. */
-	dock_json *bad = dock_json_parse("{\"version\":1,\"entries\":[]}");
+	tam_jtree *bad = tam_jtree_parse("{\"version\":1,\"entries\":[]}");
 	assert(clock_save_format(file, bad, "12h"));
-	dock_json_put(bad);
+	tam_jtree_put(bad);
 	g_autofree char *saved_bad = tam_fs_read(file, 4096, NULL);
 	assert(saved_bad && strstr(saved_bad, "\"fred.clock\""));
 	/* Restore the normal save check. */
-	doc = dock_json_parse("{\"version\":1,\"entries\":{\"preview.other\":{\"kept\":true},"
+	doc = tam_jtree_parse("{\"version\":1,\"entries\":{\"preview.other\":{\"kept\":true},"
 		"\"fred.clock\":{\"format\":\"24h\",\"customFormat\":\"'Custom' HH:mm\","
 		"\"weekStartDay\":\"Sun\"}}}");
-	entry = dock_json_object_get(dock_json_object_get(doc, "entries"), "fred.clock");
+	entry = tam_jtree_object_get(tam_jtree_object_get(doc, "entries"), "fred.clock");
 	assert(clock_save_format(file, doc, clock_next_format(entry)));
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	g_autofree char *saved = tam_fs_read(file, 4096, NULL);
 	assert(saved && strstr(saved, "'Custom' HH:mm") && strstr(saved, "\"kept\":true") &&
 		strstr(saved, "\"weekStartDay\":\"Sun\""));

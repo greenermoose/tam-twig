@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-27
+Updated: 2026-12-27, with W117
 
 STATE
+
+  0.4.67 on dev (W117): JSON comes from libtam's tam_jtree; the dock's own
+  copy is gone. Behavior is unchanged. Needs libtam 0.51.0. Not installed.
 
   0.4.66 on dev (W116): tides runs in a process of its own, from the new
   repository tam-lets. Needs libtam 0.51.0, tam-atom 0.6.24, tam-pane 0.9.8

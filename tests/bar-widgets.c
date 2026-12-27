@@ -143,10 +143,10 @@ static void test_indicator_settings_stock_and_user(void)
 
 	/* User layout with string items, duplicate, and unknown ID */
 	const char *items_json = "{\"alwaysShow\":true,\"items\":[\"Dnd\",\"NightLight\",\"Dnd\",\"Unknown\",\"StayAwake\"]}";
-	dock_json *cfg = dock_json_parse_n(items_json, strlen(items_json), 0);
+	tam_jtree *cfg = tam_jtree_parse_n(items_json, strlen(items_json), 0);
 	assert(cfg != NULL);
 	bar_widgets_settings(cfg);
-	dock_json_put(cfg);
+	tam_jtree_put(cfg);
 	assert(always_show);
 	assert(order_count == 3);
 	assert(order[0] == DND);
@@ -155,10 +155,10 @@ static void test_indicator_settings_stock_and_user(void)
 
 	/* User layout with object-form `indicators` alias */
 	const char *obj_json = "{\"alwaysShow\":false,\"indicators\":[{\"id\":\"ScreenRecording\"},{\"id\":\"Reminder\"}]}";
-	cfg = dock_json_parse_n(obj_json, strlen(obj_json), 0);
+	cfg = tam_jtree_parse_n(obj_json, strlen(obj_json), 0);
 	assert(cfg != NULL);
 	bar_widgets_settings(cfg);
-	dock_json_put(cfg);
+	tam_jtree_put(cfg);
 	assert(!always_show);
 	assert(order_count == 2);
 	assert(order[0] == RECORDING);

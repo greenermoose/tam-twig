@@ -72,20 +72,20 @@ static void test_sync_aggregation(void)
 		"\"acct\":{\"providerName\":\"Acct\",\"scope\":\"account\","
 		"\"todayPrompts\":8,\"totalPrompts\":60,\"activeDays\":4}}}";
 	GPtrArray *snaps = g_ptr_array_new_with_free_func(put_json);
-	g_ptr_array_add(snaps, dock_json_parse_strict(s1, strlen(s1), DOCK_JSON_OBJECT));
-	g_ptr_array_add(snaps, dock_json_parse_strict(s2, strlen(s2), DOCK_JSON_OBJECT));
-	dock_json *agg = aggregate_snapshots(snaps, now);
+	g_ptr_array_add(snaps, tam_jtree_parse_strict(s1, strlen(s1), TAM_JTREE_OBJECT));
+	g_ptr_array_add(snaps, tam_jtree_parse_strict(s2, strlen(s2), TAM_JTREE_OBJECT));
+	tam_jtree *agg = aggregate_snapshots(snaps, now);
 	assert(agg != NULL);
 	assert(json_i64(agg, "deviceCount") == 2);
-	dock_json *provs = dock_json_member(agg, "providers");
-	dock_json *claude = dock_json_member(provs, "claude");
+	tam_jtree *provs = tam_jtree_object_get(agg, "providers");
+	tam_jtree *claude = tam_jtree_object_get(provs, "claude");
 	assert(json_i64(claude, "todayPrompts") == 17);
 	assert(json_i64(claude, "todayTotalTokens") == 1500);
 	assert(json_i64(claude, "activeDays") == 5);
-	dock_json *acct = dock_json_member(provs, "acct");
+	tam_jtree *acct = tam_jtree_object_get(provs, "acct");
 	assert(json_i64(acct, "todayPrompts") == 8);
 	assert(json_i64(acct, "totalPrompts") == 60);
-	dock_json_put(agg);
+	tam_jtree_put(agg);
 	g_ptr_array_unref(snaps);
 }
 
@@ -130,13 +130,13 @@ static void test_lifecycle_and_panel(void)
 
 	/* Disabling claude hides it and switches active provider to cursor. */
 	const char *cfg_str = "{\"providers\":{\"claude\":{\"enabled\":false}}}";
-	dock_json *cfg = dock_json_parse_strict(cfg_str, strlen(cfg_str), DOCK_JSON_OBJECT);
+	tam_jtree *cfg = tam_jtree_parse_strict(cfg_str, strlen(cfg_str), TAM_JTREE_OBJECT);
 	agents_update(cfg, true);
 	assert(agents_visible());
 	assert(agents_alarming()); /* cursor balance 4/50 <= 10% */
 	assert(!strstr(agents_tooltip(), "Claude"));
 	assert(strstr(agents_tooltip(), "Cursor 40%"));
-	dock_json_put(cfg);
+	tam_jtree_put(cfg);
 
 	/* Re-enable both and verify offscreen panel rendering, pinned tabs, and hover switching. */
 	agents_update(NULL, true);
@@ -190,9 +190,9 @@ static void test_lifecycle_and_panel(void)
 	assert(atom_win_render(win) != NULL);
 
 	/* Disabling a provider while open updates the tab bar to the remaining provider. */
-	dock_json *cfg2 = dock_json_parse_strict(cfg_str, strlen(cfg_str), DOCK_JSON_OBJECT);
+	tam_jtree *cfg2 = tam_jtree_parse_strict(cfg_str, strlen(cfg_str), TAM_JTREE_OBJECT);
 	agents_update(cfg2, true);
-	dock_json_put(cfg2);
+	tam_jtree_put(cfg2);
 	assert(open_panel->tab_buttons->len == 1);
 	assert(!strcmp(selected_provider(NULL)->id, "cursor"));
 	assert(atom_win_render(win) != NULL);
@@ -248,7 +248,7 @@ static void test_sync_settings_and_merge_end_to_end(void)
 		"{\"refreshIntervalSec\":10,\"syncMode\":\"On\",\"syncDir\":\"%s\","
 		"\"syncFileName\":\"workstation-1\",\"syncDeviceId\":\"bosgame\"}",
 		sync_dir);
-	dock_json *cfg = dock_json_parse_strict(cfg_str, strlen(cfg_str), DOCK_JSON_OBJECT);
+	tam_jtree *cfg = tam_jtree_parse_strict(cfg_str, strlen(cfg_str), TAM_JTREE_OBJECT);
 	assert(cfg != NULL);
 	agents_update(cfg, true);
 	assert(refresh_interval_sec == MIN_REFRESH_SEC);
@@ -259,14 +259,14 @@ static void test_sync_settings_and_merge_end_to_end(void)
 	struct stat st;
 	assert(stat(local_snap, &st) == 0);
 	assert((st.st_mode & 0777) == 0600);
-	dock_json *snap_doc = dock_json_read_file(local_snap, JSON_LIMIT, DOCK_JSON_OBJECT, NULL);
+	tam_jtree *snap_doc = tam_jtree_read_file(local_snap, JSON_LIMIT, TAM_JTREE_OBJECT, NULL);
 	assert(snap_doc != NULL);
-	assert(!strcmp(dock_json_str(snap_doc, "deviceId", ""), "bosgame"));
-	dock_json *snap_claude = dock_json_member(dock_json_member(snap_doc, "providers"), "claude");
+	assert(!strcmp(tam_jtree_str(snap_doc, "deviceId", ""), "bosgame"));
+	tam_jtree *snap_claude = tam_jtree_object_get(tam_jtree_object_get(snap_doc, "providers"), "claude");
 	assert(snap_claude != NULL);
-	assert(dock_json_member(snap_claude, "limits") == NULL);
-	assert(dock_json_member(snap_claude, "balance") == NULL);
-	dock_json_put(snap_doc);
+	assert(tam_jtree_object_get(snap_claude, "limits") == NULL);
+	assert(tam_jtree_object_get(snap_claude, "balance") == NULL);
+	tam_jtree_put(snap_doc);
 
 	/* Drop a hidden dotfile (must be ignored) and a peer snapshot with
 	 * disjoint activeDates, prompt-only summing, and a remote-only provider. */
@@ -315,16 +315,16 @@ static void test_sync_settings_and_merge_end_to_end(void)
 		"{\"syncMode\":\"On\",\"syncDir\":\"%s\",\"syncFileName\":\"workstation-1\","
 		"\"syncDeviceId\":\"bosgame\",\"providers\":{\"antigravity\":{\"enabled\":false}}}",
 		sync_dir);
-	dock_json *cfg_dis = dock_json_parse_strict(cfg_dis_str, strlen(cfg_dis_str), DOCK_JSON_OBJECT);
+	tam_jtree *cfg_dis = tam_jtree_parse_strict(cfg_dis_str, strlen(cfg_dis_str), TAM_JTREE_OBJECT);
 	agents_update(cfg_dis, true);
-	dock_json_put(cfg_dis);
+	tam_jtree_put(cfg_dis);
 	assert(providers->len == 2);
 
 	/* Turning syncMode off restores local-only totals. */
-	dock_json *cfg_off = dock_json_parse_strict("{\"syncMode\":\"Off\"}", 18, DOCK_JSON_OBJECT);
+	tam_jtree *cfg_off = tam_jtree_parse_strict("{\"syncMode\":\"Off\"}", 18, TAM_JTREE_OBJECT);
 	agents_update(cfg_off, true);
-	dock_json_put(cfg_off);
-	dock_json_put(cfg);
+	tam_jtree_put(cfg_off);
+	tam_jtree_put(cfg);
 	assert(providers->len == 2);
 	const struct provider *local_claude = g_ptr_array_index(providers, 0);
 	assert(!strcmp(local_claude->id, "claude") && !local_claude->sync_enabled);

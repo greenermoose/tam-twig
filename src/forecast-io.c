@@ -13,25 +13,25 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-dock_json *forecast_parse(const char *bytes, size_t n)
+tam_jtree *forecast_parse(const char *bytes, size_t n)
 {
 	if (!bytes || !n || memchr(bytes, 0, n))
 		return NULL;
-	dock_json *result = dock_json_parse_n(bytes, n, 32);
-	if (!dock_json_is_type(result, DOCK_JSON_OBJECT)) {
-		dock_json_put(result);
+	tam_jtree *result = tam_jtree_parse_n(bytes, n, 32);
+	if (!tam_jtree_is_type(result, TAM_JTREE_OBJECT)) {
+		tam_jtree_put(result);
 		result = NULL;
 	}
 	return result;
 }
 
-dock_json *forecast_cache_read(int dir, const char *name, size_t cap, bool private)
+tam_jtree *forecast_cache_read(int dir, const char *name, size_t cap, bool private)
 {
 	int fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0)
 		return NULL;
 	struct stat st;
-	dock_json *result = NULL;
+	tam_jtree *result = NULL;
 	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
 	    !(st.st_mode & (private ? 077 : 022)) && st.st_size <= (off_t)cap) {
 		size_t n;
@@ -69,7 +69,7 @@ static void make_private(const char *path)
 	close(fd);
 }
 
-void forecast_cache_write(const char *path, const char *name, size_t cap, dock_json *cache)
+void forecast_cache_write(const char *path, const char *name, size_t cap, tam_jtree *cache)
 {
 	if (!path || !tam_fs_mkdir_p(path, 0700))
 		return;
@@ -85,7 +85,7 @@ void forecast_cache_write(const char *path, const char *name, size_t cap, dock_j
 		return;
 	}
 
-	const char *bytes = dock_json_format(cache, DOCK_JSON_COMPACT);
+	const char *bytes = tam_jtree_format(cache, TAM_JTREE_COMPACT);
 	if (!bytes) {
 		close(dir);
 		return;

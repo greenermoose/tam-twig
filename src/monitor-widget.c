@@ -191,23 +191,23 @@ static struct mon_display *active_mons(size_t *out_n)
 
 static char *serialize_layout_json(const struct mon_display *mons, size_t n)
 {
-	dock_json *arr = dock_json_new_array();
+	tam_jtree *arr = tam_jtree_new_array();
 	for (size_t i = 0; i < n; i++) {
-		dock_json *o = dock_json_new_object();
-		dock_json_object_add(o, "name", dock_json_new_string(mons[i].name));
-		dock_json_object_add(o, "enabled", dock_json_new_boolean(mons[i].enabled));
-		dock_json_object_add(o, "width", dock_json_new_int(mons[i].width));
-		dock_json_object_add(o, "height", dock_json_new_int(mons[i].height));
-		dock_json_object_add(o, "refreshRate", dock_json_new_double(mons[i].refresh_rate));
-		dock_json_object_add(o, "x", dock_json_new_int(mons[i].x));
-		dock_json_object_add(o, "y", dock_json_new_int(mons[i].y));
-		dock_json_object_add(o, "scale", dock_json_new_double(mons[i].scale));
-		dock_json_object_add(o, "transform", dock_json_new_int(mons[i].transform));
-		dock_json_array_add(arr, o);
+		tam_jtree *o = tam_jtree_new_object();
+		tam_jtree_object_add(o, "name", tam_jtree_new_string(mons[i].name));
+		tam_jtree_object_add(o, "enabled", tam_jtree_new_boolean(mons[i].enabled));
+		tam_jtree_object_add(o, "width", tam_jtree_new_int(mons[i].width));
+		tam_jtree_object_add(o, "height", tam_jtree_new_int(mons[i].height));
+		tam_jtree_object_add(o, "refreshRate", tam_jtree_new_double(mons[i].refresh_rate));
+		tam_jtree_object_add(o, "x", tam_jtree_new_int(mons[i].x));
+		tam_jtree_object_add(o, "y", tam_jtree_new_int(mons[i].y));
+		tam_jtree_object_add(o, "scale", tam_jtree_new_double(mons[i].scale));
+		tam_jtree_object_add(o, "transform", tam_jtree_new_int(mons[i].transform));
+		tam_jtree_array_add(arr, o);
 	}
-	const char *s = dock_json_format(arr, DOCK_JSON_COMPACT);
+	const char *s = tam_jtree_format(arr, TAM_JTREE_COMPACT);
 	char *out = g_strdup(s ? s : "[]");
-	dock_json_put(arr);
+	tam_jtree_put(arr);
 	return out;
 }
 
@@ -215,48 +215,48 @@ static char *serialize_layout_json(const struct mon_display *mons, size_t n)
 
 static bool parse_state_json(const char *raw, size_t len)
 {
-	dock_json *doc = dock_json_parse_strict(raw, len, DOCK_JSON_OBJECT);
+	tam_jtree *doc = tam_jtree_parse_strict(raw, len, TAM_JTREE_OBJECT);
 	if (!doc)
 		return false;
-	dock_json *arr = dock_json_member(doc, "displays");
-	if (!dock_json_is_type(arr, DOCK_JSON_ARRAY)) {
-		dock_json_put(doc);
+	tam_jtree *arr = tam_jtree_object_get(doc, "displays");
+	if (!tam_jtree_is_type(arr, TAM_JTREE_ARRAY)) {
+		tam_jtree_put(doc);
 		return false;
 	}
-	size_t n = dock_json_array_length(arr);
+	size_t n = tam_jtree_array_length(arr);
 	live_count = 0;
 	for (size_t i = 0; i < n && live_count < MON_MAX; i++) {
-		dock_json *d = dock_json_array_get_idx(arr, i);
-		if (!dock_json_is_type(d, DOCK_JSON_OBJECT))
+		tam_jtree *d = tam_jtree_array_get_idx(arr, i);
+		if (!tam_jtree_is_type(d, TAM_JTREE_OBJECT))
 			continue;
-		const char *name = dock_json_str(d, "name", "");
+		const char *name = tam_jtree_str(d, "name", "");
 		if (!*name)
 			continue;
 		struct mon_display m;
 		memset(&m, 0, sizeof(m));
 		g_strlcpy(m.name, name, sizeof(m.name));
-		g_strlcpy(m.description, dock_json_str(d, "description", name), sizeof(m.description));
-		g_strlcpy(m.workspace, dock_json_str(d, "workspace", "1"), sizeof(m.workspace));
-		m.width = (int)dock_json_num(d, "width", 1920);
-		m.height = (int)dock_json_num(d, "height", 1080);
-		m.refresh_rate = dock_json_num(d, "refreshRate", 60.0);
-		m.x = (int)dock_json_num(d, "x", 0);
-		m.y = (int)dock_json_num(d, "y", 0);
-		m.scale = dock_json_num(d, "scale", 1.0);
+		g_strlcpy(m.description, tam_jtree_str(d, "description", name), sizeof(m.description));
+		g_strlcpy(m.workspace, tam_jtree_str(d, "workspace", "1"), sizeof(m.workspace));
+		m.width = (int)tam_jtree_num(d, "width", 1920);
+		m.height = (int)tam_jtree_num(d, "height", 1080);
+		m.refresh_rate = tam_jtree_num(d, "refreshRate", 60.0);
+		m.x = (int)tam_jtree_num(d, "x", 0);
+		m.y = (int)tam_jtree_num(d, "y", 0);
+		m.scale = tam_jtree_num(d, "scale", 1.0);
 		if (m.scale <= 0.1)
 			m.scale = 1.0;
-		m.transform = (int)dock_json_num(d, "transform", 0);
-		m.enabled = dock_json_get_boolean(dock_json_member(d, "enabled"));
-		m.focused = dock_json_get_boolean(dock_json_member(d, "focused"));
-		m.dpms = dock_json_get_boolean(dock_json_member(d, "dpmsStatus"));
-		m.vrr = dock_json_get_boolean(dock_json_member(d, "vrr"));
-		m.brightness_avail = dock_json_get_boolean(dock_json_member(d, "brightnessAvailable"));
-		m.brightness = (int)dock_json_num(d, "brightness", 100);
+		m.transform = (int)tam_jtree_num(d, "transform", 0);
+		m.enabled = tam_jtree_get_boolean(tam_jtree_object_get(d, "enabled"));
+		m.focused = tam_jtree_get_boolean(tam_jtree_object_get(d, "focused"));
+		m.dpms = tam_jtree_get_boolean(tam_jtree_object_get(d, "dpmsStatus"));
+		m.vrr = tam_jtree_get_boolean(tam_jtree_object_get(d, "vrr"));
+		m.brightness_avail = tam_jtree_get_boolean(tam_jtree_object_get(d, "brightnessAvailable"));
+		m.brightness = (int)tam_jtree_num(d, "brightness", 100);
 		live_mons[live_count++] = m;
 	}
 	if (live_count > 1)
 		qsort(live_mons, live_count, sizeof(live_mons[0]), cmp_mon_x);
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 
 	GString *tip = g_string_new(NULL);
 	for (size_t i = 0; i < live_count; i++) {
@@ -279,17 +279,17 @@ static bool parse_state_json(const char *raw, size_t len)
 
 static bool parse_profiles_json(const char *raw, size_t len)
 {
-	dock_json *doc = dock_json_parse_strict(raw, len, DOCK_JSON_OBJECT);
+	tam_jtree *doc = tam_jtree_parse_strict(raw, len, TAM_JTREE_OBJECT);
 	if (!doc)
 		return false;
-	dock_json *arr = dock_json_member(doc, "profiles");
+	tam_jtree *arr = tam_jtree_object_get(doc, "profiles");
 	profile_count = 0;
-	if (dock_json_is_type(arr, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(arr);
+	if (tam_jtree_is_type(arr, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(arr);
 		for (size_t i = 0; i < n && profile_count < MON_MAX_PROFILES; i++) {
-			dock_json *p = dock_json_array_get_idx(arr, i);
-			const char *id = dock_json_str(p, "id", "");
-			const char *name = dock_json_str(p, "name", id);
+			tam_jtree *p = tam_jtree_array_get_idx(arr, i);
+			const char *id = tam_jtree_str(p, "id", "");
+			const char *name = tam_jtree_str(p, "name", id);
 			if (!*id)
 				continue;
 			g_strlcpy(profiles[profile_count].id, id, sizeof(profiles[0].id));
@@ -299,7 +299,7 @@ static bool parse_profiles_json(const char *raw, size_t len)
 	}
 	if (selected_profile >= profile_count)
 		selected_profile = 0;
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return true;
 }
 
@@ -633,11 +633,11 @@ static void layout_done(tam_exec_result_t *res, void *data)
 	g_autofree char *op = data;
 	g_clear_pointer(&layout_job, tam_exec_finish);
 	if (res && res->stdout_buf && res->stdout_len > 0) {
-		dock_json *doc = dock_json_parse_strict(res->stdout_buf, res->stdout_len, DOCK_JSON_OBJECT);
+		tam_jtree *doc = tam_jtree_parse_strict(res->stdout_buf, res->stdout_len, TAM_JTREE_OBJECT);
 		if (doc) {
-			bool ok = dock_json_get_boolean(dock_json_member(doc, "ok"));
+			bool ok = tam_jtree_get_boolean(tam_jtree_object_get(doc, "ok"));
 			if (!ok) {
-				const char *err = dock_json_str(doc, "error", "Layout action failed");
+				const char *err = tam_jtree_str(doc, "error", "Layout action failed");
 				snprintf(status_msg, sizeof(status_msg), "%s", err);
 				if (!g_strcmp0(op, "keep") && !strstr(err, "recovery state preserved")) {
 					preview_token[0] = '\0';
@@ -648,8 +648,8 @@ static void layout_done(tam_exec_result_t *res, void *data)
 					poll_state();
 				}
 			} else if (!g_strcmp0(op, "preview")) {
-				g_strlcpy(preview_token, dock_json_str(doc, "token", ""), sizeof(preview_token));
-				preview_seconds = (int)dock_json_num(doc, "seconds", 15);
+				g_strlcpy(preview_token, tam_jtree_str(doc, "token", ""), sizeof(preview_token));
+				preview_seconds = (int)tam_jtree_num(doc, "seconds", 15);
 				g_strlcpy(status_msg, "Preview active — confirm within 15 seconds.", sizeof(status_msg));
 				if (open_panel) {
 					if (open_panel->preview_timer)
@@ -684,20 +684,20 @@ static void layout_done(tam_exec_result_t *res, void *data)
 				g_strlcpy(status_msg, "Deleted saved layout.", sizeof(status_msg));
 				poll_profiles();
 			} else if (!g_strcmp0(op, "profile-load")) {
-				dock_json *lay = dock_json_member(doc, "layout");
-				if (dock_json_is_type(lay, DOCK_JSON_ARRAY)) {
+				tam_jtree *lay = tam_jtree_object_get(doc, "layout");
+				if (tam_jtree_is_type(lay, TAM_JTREE_ARRAY)) {
 					ensure_staged();
-					size_t ln = dock_json_array_length(lay);
+					size_t ln = tam_jtree_array_length(lay);
 					for (size_t i = 0; i < ln; i++) {
-						dock_json *s = dock_json_array_get_idx(lay, i);
-						const char *nm = dock_json_str(s, "name", "");
+						tam_jtree *s = tam_jtree_array_get_idx(lay, i);
+						const char *nm = tam_jtree_str(s, "name", "");
 						for (size_t j = 0; j < staged_count; j++) {
 							if (strcmp(staged_mons[j].name, nm) != 0)
 								continue;
-							staged_mons[j].x = (int)dock_json_num(s, "x", staged_mons[j].x);
-							staged_mons[j].y = (int)dock_json_num(s, "y", staged_mons[j].y);
-							staged_mons[j].scale = dock_json_num(s, "scale", staged_mons[j].scale);
-							staged_mons[j].transform = (int)dock_json_num(s, "transform", staged_mons[j].transform);
+							staged_mons[j].x = (int)tam_jtree_num(s, "x", staged_mons[j].x);
+							staged_mons[j].y = (int)tam_jtree_num(s, "y", staged_mons[j].y);
+							staged_mons[j].scale = tam_jtree_num(s, "scale", staged_mons[j].scale);
+							staged_mons[j].transform = (int)tam_jtree_num(s, "transform", staged_mons[j].transform);
 						}
 					}
 					if (staged_count > 1)
@@ -705,7 +705,7 @@ static void layout_done(tam_exec_result_t *res, void *data)
 					g_strlcpy(status_msg, "Saved layout staged. Click Apply to preview.", sizeof(status_msg));
 				}
 			}
-			dock_json_put(doc);
+			tam_jtree_put(doc);
 		}
 	}
 	if (open_panel)
@@ -1294,7 +1294,7 @@ void monitor_stop(void)
 	open_panel = NULL;
 }
 
-void monitor_update(dock_json *settings, bool active)
+void monitor_update(tam_jtree *settings, bool active)
 {
 	(void)settings;
 	bool was = enabled;

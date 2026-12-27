@@ -430,48 +430,48 @@ static bool load_fixture(void)
 	const char *path = getenv("TAMLINUX_BLUETOOTH_FIXTURE");
 	if (!path || !*path)
 		return false;
-	dock_json *doc = dock_json_read_file(path, OUTPUT_LIMIT, DOCK_JSON_OBJECT, NULL);
+	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
-	adapter_present = dock_json_get_boolean(dock_json_member(doc, "adapter_present"));
-	dock_json *ap = dock_json_member(doc, "adapter_present");
-	if (!ap && dock_json_member(doc, "adapter"))
+	adapter_present = tam_jtree_get_boolean(tam_jtree_object_get(doc, "adapter_present"));
+	tam_jtree *ap = tam_jtree_object_get(doc, "adapter_present");
+	if (!ap && tam_jtree_object_get(doc, "adapter"))
 		adapter_present = true;
-	powered = dock_json_get_boolean(dock_json_member(doc, "powered"));
-	discovering = dock_json_get_boolean(dock_json_member(doc, "discovering"));
-	dock_copy(adapter_address, dock_json_str(doc, "adapter", ""), sizeof(adapter_address));
+	powered = tam_jtree_get_boolean(tam_jtree_object_get(doc, "powered"));
+	discovering = tam_jtree_get_boolean(tam_jtree_object_get(doc, "discovering"));
+	dock_copy(adapter_address, tam_jtree_str(doc, "adapter", ""), sizeof(adapter_address));
 	if (adapter_address[0])
 		adapter_present = true;
 	clear_devices();
 	if (!devices)
 		devices = dock_list_new(free_device);
-	dock_json *list = dock_json_member(doc, "devices");
-	if (dock_json_is_type(list, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(list);
+	tam_jtree *list = tam_jtree_object_get(doc, "devices");
+	if (tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(list);
 		for (size_t i = 0; i < n && i < DEVICE_LIMIT; i++) {
-			dock_json *row = dock_json_array_get_idx(list, i);
-			if (!dock_json_is_type(row, DOCK_JSON_OBJECT))
+			tam_jtree *row = tam_jtree_array_get_idx(list, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 				continue;
-			const char *addr = dock_json_str(row, "address", "");
+			const char *addr = tam_jtree_str(row, "address", "");
 			if (!valid_address(addr))
 				continue;
 			struct bt_device *dev = calloc(1, sizeof(struct bt_device));
 			dock_copy(dev->address, addr, sizeof(dev->address));
-			dock_copy(dev->name, dock_json_str(row, "name", ""), sizeof(dev->name));
-			dev->connected = dock_json_get_boolean(dock_json_member(row, "connected"));
-			dev->paired = dock_json_get_boolean(dock_json_member(row, "paired"));
-			dev->trusted = dock_json_get_boolean(dock_json_member(row, "trusted"));
-			dock_json *bat = dock_json_member(row, "battery");
-			if (bat && (dock_json_is_type(bat, DOCK_JSON_INT) ||
-				    dock_json_is_type(bat, DOCK_JSON_DOUBLE))) {
+			dock_copy(dev->name, tam_jtree_str(row, "name", ""), sizeof(dev->name));
+			dev->connected = tam_jtree_get_boolean(tam_jtree_object_get(row, "connected"));
+			dev->paired = tam_jtree_get_boolean(tam_jtree_object_get(row, "paired"));
+			dev->trusted = tam_jtree_get_boolean(tam_jtree_object_get(row, "trusted"));
+			tam_jtree *bat = tam_jtree_object_get(row, "battery");
+			if (bat && (tam_jtree_is_type(bat, TAM_JTREE_INT) ||
+				    tam_jtree_is_type(bat, TAM_JTREE_DOUBLE))) {
 				dev->battery_available = true;
-				dev->battery_percent = (int)dock_json_get_double(bat);
+				dev->battery_percent = (int)tam_jtree_get_double(bat);
 			}
 			dock_list_add(devices, dev);
 		}
 		dock_list_sort(devices, cmp_device_label);
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 	return true;
 }
@@ -1307,7 +1307,7 @@ const char *bluetooth_tooltip(void)
 		"No Bluetooth adapter\n\ntamlinux.bluetooth v" BLUETOOTH_VERSION;
 }
 
-void bluetooth_update(dock_json *settings, bool active)
+void bluetooth_update(tam_jtree *settings, bool active)
 {
 	(void)settings;
 	bool was = enabled;

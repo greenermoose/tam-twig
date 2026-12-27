@@ -95,7 +95,7 @@ static struct panel *page;
 static struct location place, choices[5];
 static char *query, *location_path, *native_cache, *stock_cache;
 static char *label, *summary, *tooltip, *notice;
-static dock_json *data[2];
+static tam_jtree *data[2];
 static gint64 timestamps[2], due[2];
 static unsigned retries[2];
 static int refresh_minutes = 15, unit;
@@ -105,35 +105,35 @@ static void (*changed_cb)(void);
 static void publish(void);
 static void reload_location(void);
 
-static dock_json *key(dock_json *object, const char *name)
+static tam_jtree *key(tam_jtree *object, const char *name)
 {
-	dock_json *value = NULL;
-	dock_json_object_get_ex(object, name, &value);
+	tam_jtree *value = NULL;
+	tam_jtree_object_get_ex(object, name, &value);
 	return value;
 }
 
-static dock_json *at(dock_json *array, size_t i)
+static tam_jtree *at(tam_jtree *array, size_t i)
 {
-	return dock_json_is_type(array, DOCK_JSON_ARRAY) ?
-		dock_json_array_get_idx(array, i) : NULL;
+	return tam_jtree_is_type(array, TAM_JTREE_ARRAY) ?
+		tam_jtree_array_get_idx(array, i) : NULL;
 }
 
-static size_t count(dock_json *array, size_t limit)
+static size_t count(tam_jtree *array, size_t limit)
 {
-	return dock_json_is_type(array, DOCK_JSON_ARRAY) ?
-		MIN(dock_json_array_length(array), limit) : 0;
+	return tam_jtree_is_type(array, TAM_JTREE_ARRAY) ?
+		MIN(tam_jtree_array_length(array), limit) : 0;
 }
 
-static const char *str(dock_json *value)
+static const char *str(tam_jtree *value)
 {
-	return dock_json_is_type(value, DOCK_JSON_STRING) ? dock_json_get_string(value) : "";
+	return tam_jtree_is_type(value, TAM_JTREE_STRING) ? tam_jtree_get_string(value) : "";
 }
 
-static double number(dock_json *value)
+static double number(tam_jtree *value)
 {
-	if (dock_json_is_type(value, DOCK_JSON_DOUBLE) ||
-	    dock_json_is_type(value, DOCK_JSON_INT))
-		return dock_json_get_double(value);
+	if (tam_jtree_is_type(value, TAM_JTREE_DOUBLE) ||
+	    tam_jtree_is_type(value, TAM_JTREE_INT))
+		return tam_jtree_get_double(value);
 	const char *s = str(value);
 	char *end;
 	double result = g_ascii_strtod(s, &end);
@@ -168,13 +168,13 @@ static char *coordinate_text(double lat, double lon)
 	return g_strdup_printf("%s,%s", a, b);
 }
 
-static bool valid_payload(enum request source, dock_json *payload)
+static bool valid_payload(enum request source, tam_jtree *payload)
 {
 	if (source == REPORT)
 		return isfinite(number(key(at(key(payload, "current_condition"), 0), "temp_C")));
-	dock_json *hourly = key(payload, "hourly");
+	tam_jtree *hourly = key(payload, "hourly");
 	double offset = number(key(payload, "utc_offset_seconds"));
-	return !dock_json_get_boolean(key(payload, "error")) &&
+	return !tam_jtree_get_boolean(key(payload, "error")) &&
 		fabs(offset) <= 86400 && count(key(hourly, "time"), 1) &&
 		count(key(hourly, "temperature_2m"), 1);
 }
@@ -184,44 +184,44 @@ static void load_cache(const char *path)
 	int dir = forecast_cache_open(path);
 	if (dir < 0)
 		return;
-	dock_json *cache = forecast_cache_read(dir, CACHE_FILE, CACHE_LIMIT, true);
+	tam_jtree *cache = forecast_cache_read(dir, CACHE_FILE, CACHE_LIMIT, true);
 	close(dir);
 	if (number(key(cache, "version")) == 1 &&
-	    dock_json_is_type(key(cache, "locationQuery"), DOCK_JSON_STRING) &&
+	    tam_jtree_is_type(key(cache, "locationQuery"), TAM_JTREE_STRING) &&
 	    !strcmp(str(key(cache, "locationQuery")), query)) {
 		for (int i = REPORT; i <= FORECAST; i++) {
-			dock_json *entry = key(cache, cache_keys[i]);
-			dock_json *payload = key(entry, "data");
+			tam_jtree *entry = key(cache, cache_keys[i]);
+			tam_jtree *payload = key(entry, "data");
 			double stamp = number(key(entry, "updatedAt"));
 			if (stamp > timestamps[i] && stamp < (double)G_MAXINT64 &&
 			    stamp <= g_get_real_time() / 1000.0 + 60000 && valid_payload(i, payload)) {
-				dock_json_put(data[i]);
-				data[i] = dock_json_get(payload);
+				tam_jtree_put(data[i]);
+				data[i] = tam_jtree_get(payload);
 				timestamps[i] = (gint64)stamp;
 			}
 		}
 	}
-	dock_json_put(cache);
+	tam_jtree_put(cache);
 }
 
 static void save_cache(void)
 {
-	dock_json *cache = dock_json_new_object();
-	dock_json_object_add(cache, "version", dock_json_new_int(1));
-	dock_json_object_add(cache, "locationQuery", dock_json_new_string(query));
+	tam_jtree *cache = tam_jtree_new_object();
+	tam_jtree_object_add(cache, "version", tam_jtree_new_int(1));
+	tam_jtree_object_add(cache, "locationQuery", tam_jtree_new_string(query));
 	for (int i = REPORT; i <= FORECAST; i++) {
-		dock_json *entry = data[i] ? dock_json_new_object() : NULL;
+		tam_jtree *entry = data[i] ? tam_jtree_new_object() : NULL;
 		if (entry) {
-			dock_json_object_add(entry, "data", dock_json_get(data[i]));
-			dock_json_object_add(entry, "updatedAt", dock_json_new_int64(timestamps[i]));
+			tam_jtree_object_add(entry, "data", tam_jtree_get(data[i]));
+			tam_jtree_object_add(entry, "updatedAt", tam_jtree_new_int64(timestamps[i]));
 		}
-		dock_json_object_add(cache, cache_keys[i], entry);
+		tam_jtree_object_add(cache, cache_keys[i], entry);
 	}
 	forecast_cache_write(native_cache, CACHE_FILE, CACHE_LIMIT, cache);
-	dock_json_put(cache);
+	tam_jtree_put(cache);
 }
 
-static dock_json *area(void)
+static tam_jtree *area(void)
 {
 	return at(key(data[REPORT], "nearest_area"), 0);
 }
@@ -373,7 +373,7 @@ static char *place_label(void)
 	return g_strdup(*city ? city : "Weather");
 }
 
-static dock_json *daily(const char *field, size_t index)
+static tam_jtree *daily(const char *field, size_t index)
 {
 	return at(key(key(data[FORECAST], "daily"), field), index);
 }
@@ -396,10 +396,10 @@ struct conditions {
 
 static struct conditions current(void)
 {
-	dock_json *meteo = key(data[FORECAST], "current");
-	dock_json *wttr = at(key(data[REPORT], "current_condition"), 0);
+	tam_jtree *meteo = key(data[FORECAST], "current");
+	tam_jtree *wttr = at(key(data[REPORT], "current_condition"), 0);
 	bool use_meteo = isfinite(number(key(meteo, "temperature_2m"))) && (place.pinned || !wttr);
-	dock_json *source = use_meteo ? meteo : wttr;
+	tam_jtree *source = use_meteo ? meteo : wttr;
 	struct conditions result = {
 		.weather = condition(number(key(source, use_meteo ? "weather_code" : "weatherCode")), use_meteo),
 		.temp = number(key(source, use_meteo ? "temperature_2m" : "temp_C")),
@@ -472,8 +472,8 @@ static size_t hourly_rows(struct forecast_row rows[260], gint64 now)
 {
 	g_autofree char *start = local_iso(now);
 	g_autofree char *end = local_iso(now + FORECAST_HOURS * 3600);
-	dock_json *hourly = key(data[FORECAST], "hourly");
-	dock_json *times = key(hourly, "time");
+	tam_jtree *hourly = key(data[FORECAST], "hourly");
+	tam_jtree *times = key(hourly, "time");
 	size_t used = 0;
 	for (size_t i = 0; i < count(times, 240); i++) {
 		const char *time = str(at(times, i));
@@ -1116,7 +1116,7 @@ static void populate_panel_data(gint64 now_sec)
 		g_snprintf(page->hero.temp_num, sizeof(page->hero.temp_num), "%.0f", round(t));
 		g_snprintf(page->hero.temp_unit, sizeof(page->hero.temp_unit), "%s", use_f ? "°F" : "°C");
 		/* Prefer specific WMO description when Open-Meteo current code is available */
-		dock_json *meteo = key(data[FORECAST], "current");
+		tam_jtree *meteo = key(data[FORECAST], "current");
 		double mcode = number(key(meteo, "weather_code"));
 		const char *desc = isfinite(mcode) ? wmo_description(mcode) : cur.description;
 		g_strlcpy(page->hero.desc, desc && *desc ? desc : "Weather", sizeof(page->hero.desc));
@@ -1160,7 +1160,7 @@ static void populate_panel_data(gint64 now_sec)
 	/* 2. Hourly strip items */
 	struct forecast_row rows[260];
 	size_t used = hourly_rows(rows, now_sec);
-	dock_json *hourly = key(data[FORECAST], "hourly");
+	tam_jtree *hourly = key(data[FORECAST], "hourly");
 	page->hourly_count = 0;
 	page->hourly_low = INFINITY;
 	page->hourly_high = -INFINITY;
@@ -1372,11 +1372,11 @@ void weather_refresh(void)
 
 static void reload_location(void)
 {
-	dock_json *config = location_path ? forecast_cache_read(AT_FDCWD, location_path, 4096, false) : NULL;
+	tam_jtree *config = location_path ? forecast_cache_read(AT_FDCWD, location_path, 4096, false) : NULL;
 	g_autofree char *name = plain(str(key(config, "name")));
 	double lat = number(key(config, "latitude")), lon = number(key(config, "longitude"));
 	bool pinned = coordinates(lat, lon);
-	dock_json_put(config);
+	tam_jtree_put(config);
 	g_autofree char *next = pinned ? coordinate_text(lat, lon) :
 		g_uri_escape_string(name, "!'()*", false);
 	bool location_changed = g_strcmp0(query, next) != 0;
@@ -1388,7 +1388,7 @@ static void reload_location(void)
 		query = g_steal_pointer(&next);
 		for (int i = REPORT; i <= FORECAST; i++) {
 			cancel(i);
-			g_clear_pointer(&data[i], dock_json_put);
+			g_clear_pointer(&data[i], tam_jtree_put);
 			timestamps[i] = due[i] = 0;
 			failed[i] = false;
 		}
@@ -1399,24 +1399,24 @@ static void reload_location(void)
 	publish();
 }
 
-static void request_finished(enum request kind, dock_json *payload)
+static void request_finished(enum request kind, tam_jtree *payload)
 {
 	bool ok = valid_payload(kind, payload);
 	gint64 delay = refresh_minutes * 60LL;
 	if (ok) {
 		if (kind == REPORT && !*query && data[REPORT]) {
-			dock_json *new_area = at(key(payload, "nearest_area"), 0);
+			tam_jtree *new_area = at(key(payload, "nearest_area"), 0);
 			double lat = number(key(new_area, "latitude")), lon = number(key(new_area, "longitude"));
 			if (coordinates(lat, lon) && (lat != number(key(area(), "latitude")) ||
 			    lon != number(key(area(), "longitude")))) {
 				cancel(FORECAST);
-				g_clear_pointer(&data[FORECAST], dock_json_put);
+				g_clear_pointer(&data[FORECAST], tam_jtree_put);
 				timestamps[FORECAST] = 0;
 				due[FORECAST] = g_get_monotonic_time();
 			}
 		}
-		dock_json_put(data[kind]);
-		data[kind] = dock_json_get(payload);
+		tam_jtree_put(data[kind]);
+		data[kind] = tam_jtree_get(payload);
 		timestamps[kind] = g_get_real_time() / 1000;
 		save_cache();
 		retries[kind] = 0;
@@ -1480,15 +1480,15 @@ static void result_choice(size_t n, const char *name, double lat, double lon)
 	button(page->choices, choices[n].name, save_choice, &choices[n]);
 }
 
-static void search_results(dock_json *response)
+static void search_results(tam_jtree *response)
 {
 	const char *input = atom_entry_text_get(page->entry);
 	g_autofree char *text = g_strdup(input);
 	bool zip = zip_code(g_strstrip(text));
-	dock_json *items = key(response, zip ? "places" : "results");
+	tam_jtree *items = key(response, zip ? "places" : "results");
 	size_t n = count(items, G_N_ELEMENTS(choices)), shown = 0;
 	for (size_t i = 0; i < n; i++) {
-		dock_json *item = at(items, i);
+		tam_jtree *item = at(items, i);
 		const char *name = str(key(item, zip ? "place name" : "name"));
 		if (!*name) continue;
 		const char *region = str(key(item, zip ? "state abbreviation" : "admin1"));
@@ -1506,7 +1506,7 @@ static void finished(tam_exec_result_t *result, void *arg)
 {
 	enum request kind = GPOINTER_TO_INT(arg);
 	bool ok = result->exit_code == 0 && !result->timed_out && !result->truncated;
-	dock_json *payload = ok && kind <= SEARCH ? forecast_parse(result->stdout_buf, result->stdout_len) : NULL;
+	tam_jtree *payload = ok && kind <= SEARCH ? forecast_parse(result->stdout_buf, result->stdout_len) : NULL;
 	cancel(kind);
 	if (kind <= FORECAST) request_finished(kind, payload);
 	if (kind == SEARCH && page) search_results(payload);
@@ -1517,7 +1517,7 @@ static void finished(tam_exec_result_t *result, void *arg)
 			if (ok) reset_choices();
 		}
 	}
-	dock_json_put(payload);
+	tam_jtree_put(payload);
 }
 
 static void search_changed(atom_widget *widget, void *arg)
@@ -1727,7 +1727,7 @@ bool weather_panel(atom_widget *parent, void (*close_cb)(void))
 
 bool weather_area(const char **name, const char **region, double *lat, double *lon)
 {
-	dock_json *nearest = area();
+	tam_jtree *nearest = area();
 	if (!nearest) return false;
 	*name = area_text("areaName");
 	*region = area_text("region");
@@ -1739,7 +1739,7 @@ bool weather_area(const char **name, const char **region, double *lat, double *l
 const char *weather_label(void) { return label ? label : "\uf185"; }
 const char *weather_tooltip(void) { return tooltip ? tooltip : "Weather"; }
 
-void weather_update(dock_json *settings, bool active)
+void weather_update(tam_jtree *settings, bool active)
 {
 	g_autofree char *raw_unit = g_strdup(str(key(settings, "unit")));
 	const char *value = g_strstrip(raw_unit);
@@ -1780,7 +1780,7 @@ void weather_stop(void)
 {
 	for (int i = 0; i < REQUEST_COUNT; i++) cancel(i);
 	for (int i = REPORT; i <= FORECAST; i++)
-		g_clear_pointer(&data[i], dock_json_put);
+		g_clear_pointer(&data[i], tam_jtree_put);
 	for (size_t i = 0; i < G_N_ELEMENTS(choices); i++)
 		g_clear_pointer(&choices[i].name, g_free);
 	g_clear_pointer(&query, g_free);

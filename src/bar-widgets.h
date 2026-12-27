@@ -3,11 +3,11 @@
 #define DOCK_BAR_WIDGETS_H
 
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 
 void bar_widgets_start(void);
 void bar_widgets_stop(void);
-void bar_widgets_settings(dock_json *settings);
+void bar_widgets_settings(tam_jtree *settings);
 void bar_widgets_refresh(bool indicators_now);
 void bar_widgets_update(void);
 /* A workspace or indicator job is running or due. */

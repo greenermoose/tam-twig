@@ -3,9 +3,9 @@
 #include "../src/weather-widget.c"
 #include <assert.h>
 
-static dock_json *fixture(const char *text)
+static tam_jtree *fixture(const char *text)
 {
-	dock_json *object = forecast_parse(text, strlen(text));
+	tam_jtree *object = forecast_parse(text, strlen(text));
 	assert(object);
 	return object;
 }
@@ -81,15 +81,15 @@ int main(void)
 	assert(chart.hourly[1].is_solar && isnan(chart.hourly[1].temp_val));
 	assert(chart.hourly[2].temp_val == 2);
 
-	dock_json *hourly = key(data[FORECAST], "hourly");
-	dock_json_object_add(hourly, "temperature_2m", dock_json_parse("[null,null,5]"));
+	tam_jtree *hourly = key(data[FORECAST], "hourly");
+	tam_jtree_object_add(hourly, "temperature_2m", tam_jtree_parse("[null,null,5]"));
 	populate_panel_data(1767226800);
 	assert(chart.hourly_low == 5 && chart.hourly_high == 5);
 	assert(chart.hourly[0].temp_val == 5 && isnan(chart.hourly[2].temp_val));
-	dock_json_object_add(hourly, "temperature_2m", NULL);
+	tam_jtree_object_add(hourly, "temperature_2m", NULL);
 	populate_panel_data(1767226800);
 	assert(!isfinite(chart.hourly_low));
-	dock_json_object_add(hourly, "temperature_2m", dock_json_parse("[1,2,3,4]"));
+	tam_jtree_object_add(hourly, "temperature_2m", tam_jtree_parse("[1,2,3,4]"));
 	page = NULL;
 
 	data[REPORT] = fixture("{\"current_condition\":[{\"temp_C\":\"0\"}],"
@@ -112,18 +112,18 @@ int main(void)
 	timestamps[REPORT] = timestamps[FORECAST] = g_get_real_time() / 1000 - 3600000;
 	assert(strstr(forecast_status(g_get_real_time()), "outdated"));
 	save_cache();
-	dock_json *old = data[REPORT];
+	tam_jtree *old = data[REPORT];
 	request_finished(REPORT, NULL);
 	assert(data[REPORT] == old && failed[REPORT] && retries[REPORT] == 1);
 
-	g_clear_pointer(&data[REPORT], dock_json_put);
-	g_clear_pointer(&data[FORECAST], dock_json_put);
+	g_clear_pointer(&data[REPORT], tam_jtree_put);
+	g_clear_pointer(&data[FORECAST], tam_jtree_put);
 	timestamps[REPORT] = timestamps[FORECAST] = 0;
 	load_cache(dir);
 	assert(data[REPORT] && data[FORECAST]);
-	dock_json *kept = dock_json_get(data[REPORT]);
+	tam_jtree *kept = tam_jtree_get(data[REPORT]);
 	assert(chmod(saved, 0644) == 0);
-	g_clear_pointer(&data[REPORT], dock_json_put);
+	g_clear_pointer(&data[REPORT], tam_jtree_put);
 	timestamps[REPORT] = 0;
 	load_cache(dir);
 	assert(!data[REPORT]);
@@ -136,7 +136,7 @@ int main(void)
 	struct stat st;
 	assert(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
 	assert(stat(saved, &st) == 0 && (st.st_mode & 0777) == 0600);
-	g_clear_pointer(&data[REPORT], dock_json_put);
+	g_clear_pointer(&data[REPORT], tam_jtree_put);
 	timestamps[REPORT] = 0;
 	load_cache(dir);
 	assert(data[REPORT]);
@@ -231,23 +231,23 @@ int main(void)
 	struct panel unit_panel = {0};
 	page = &unit_panel;
 
-	dock_json *metric_cfg = fixture("{\"unit\":\"metric\",\"refreshMinutes\":0}");
+	tam_jtree *metric_cfg = fixture("{\"unit\":\"metric\",\"refreshMinutes\":0}");
 	weather_update(metric_cfg, true);
 	assert(unit == -1 && refresh_minutes == 15);
 	populate_panel_data(1767225600);
 	assert(!strcmp(unit_panel.hero.temp_num, "10") && !strcmp(unit_panel.hero.temp_unit, "°C"));
 	assert(strstr(unit_panel.hero.wind, "km/h") && !strcmp(unit_panel.hourly[0].rain_amt, "2.5mm"));
 	assert(strstr(weather_tooltip(), "10°C"));
-	dock_json_put(metric_cfg);
+	tam_jtree_put(metric_cfg);
 
-	dock_json *imp_cfg = fixture("{\"unit\":\"imperial\",\"refreshMinutes\":9999}");
+	tam_jtree *imp_cfg = fixture("{\"unit\":\"imperial\",\"refreshMinutes\":9999}");
 	weather_update(imp_cfg, true);
 	assert(unit == 1 && refresh_minutes == 1440);
 	populate_panel_data(1767225600);
 	assert(!strcmp(unit_panel.hero.temp_num, "50") && !strcmp(unit_panel.hero.temp_unit, "°F"));
 	assert(strstr(unit_panel.hero.wind, "mph") && !strcmp(unit_panel.hourly[0].rain_amt, "0.10\""));
 	assert(strstr(weather_tooltip(), "50°F"));
-	dock_json_put(imp_cfg);
+	tam_jtree_put(imp_cfg);
 	page = NULL;
 
 	/* Stock cache fallback loads when native cache is absent. */

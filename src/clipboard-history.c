@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _GNU_SOURCE
 #include "clipboard-history.h"
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include "dock-util.h"
 
 #include <atom/atom.h>
@@ -148,10 +148,10 @@ void clipboard_store_free(struct clipboard_store *store)
 	g_free(store);
 }
 
-static struct clipboard_entry *parse_entry_json(dock_json *item)
+static struct clipboard_entry *parse_entry_json(tam_jtree *item)
 {
-	if (dock_json_is_type(item, DOCK_JSON_STRING)) {
-		const char *s = dock_json_get_string(item);
+	if (tam_jtree_is_type(item, TAM_JTREE_STRING)) {
+		const char *s = tam_jtree_get_string(item);
 		if (!text_has_non_ws(s))
 			return NULL;
 		struct clipboard_entry *e = g_new0(struct clipboard_entry, 1);
@@ -159,13 +159,13 @@ static struct clipboard_entry *parse_entry_json(dock_json *item)
 		e->text = g_strdup(s);
 		return e;
 	}
-	if (!dock_json_is_type(item, DOCK_JSON_OBJECT))
+	if (!tam_jtree_is_type(item, TAM_JTREE_OBJECT))
 		return NULL;
-	const char *type = dock_json_str(item, "type", NULL);
+	const char *type = tam_jtree_str(item, "type", NULL);
 	if (!type)
-		type = dock_json_str(item, "kind", NULL);
+		type = tam_jtree_str(item, "kind", NULL);
 	if (g_strcmp0(type, "text") == 0) {
-		const char *text = dock_json_str(item, "text", NULL);
+		const char *text = tam_jtree_str(item, "text", NULL);
 		if (!text_has_non_ws(text))
 			return NULL;
 		struct clipboard_entry *e = g_new0(struct clipboard_entry, 1);
@@ -174,14 +174,14 @@ static struct clipboard_entry *parse_entry_json(dock_json *item)
 		return e;
 	}
 	if (g_strcmp0(type, "image") == 0) {
-		const char *path = dock_json_str(item, "path", NULL);
+		const char *path = tam_jtree_str(item, "path", NULL);
 		if (!path || !*path)
 			return NULL;
 		struct clipboard_entry *e = g_new0(struct clipboard_entry, 1);
 		e->kind = CLIPBOARD_IMAGE;
 		e->path = g_strdup(path);
-		e->mime = g_strdup(dock_json_str(item, "mime", "image/png"));
-		const char *at = dock_json_str(item, "capturedAt", NULL);
+		e->mime = g_strdup(tam_jtree_str(item, "mime", "image/png"));
+		const char *at = tam_jtree_str(item, "capturedAt", NULL);
 		if (at && *at)
 			e->captured_at = g_strdup(at);
 		return e;
@@ -194,16 +194,16 @@ bool clipboard_store_load(struct clipboard_store *store)
 	if (!store || !store->history_path)
 		return false;
 	g_ptr_array_set_size(store->entries, 0);
-	dock_json *doc = dock_json_from_file(store->history_path);
+	tam_jtree *doc = tam_jtree_from_file(store->history_path);
 	if (!doc)
 		return false;
-	if (!dock_json_is_type(doc, DOCK_JSON_ARRAY)) {
-		dock_json_put(doc);
+	if (!tam_jtree_is_type(doc, TAM_JTREE_ARRAY)) {
+		tam_jtree_put(doc);
 		return false;
 	}
-	size_t n = dock_json_array_length(doc);
+	size_t n = tam_jtree_array_length(doc);
 	for (size_t i = 0; i < n && store->entries->len < store->max_entries; i++) {
-		struct clipboard_entry *e = parse_entry_json(dock_json_array_get_idx(doc, i));
+		struct clipboard_entry *e = parse_entry_json(tam_jtree_array_get_idx(doc, i));
 		if (!e)
 			continue;
 		bool dup = false;
@@ -218,7 +218,7 @@ bool clipboard_store_load(struct clipboard_store *store)
 		else
 			g_ptr_array_add(store->entries, e);
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return true;
 }
 
@@ -226,27 +226,27 @@ bool clipboard_store_save(struct clipboard_store *store)
 {
 	if (!store || !ensure_store_dirs(store))
 		return false;
-	dock_json *arr = dock_json_new_array();
+	tam_jtree *arr = tam_jtree_new_array();
 	if (!arr)
 		return false;
 	for (guint i = 0; i < store->entries->len; i++) {
 		const struct clipboard_entry *e = g_ptr_array_index(store->entries, i);
-		dock_json *obj = dock_json_new_object();
+		tam_jtree *obj = tam_jtree_new_object();
 		if (!obj)
 			continue;
 		if (e->kind == CLIPBOARD_IMAGE) {
-			dock_json_object_add(obj, "type", dock_json_new_string("image"));
-			dock_json_object_add(obj, "mime", dock_json_new_string(e->mime ? e->mime : "image/png"));
-			dock_json_object_add(obj, "path", dock_json_new_string(e->path ? e->path : ""));
+			tam_jtree_object_add(obj, "type", tam_jtree_new_string("image"));
+			tam_jtree_object_add(obj, "mime", tam_jtree_new_string(e->mime ? e->mime : "image/png"));
+			tam_jtree_object_add(obj, "path", tam_jtree_new_string(e->path ? e->path : ""));
 			if (e->captured_at && *e->captured_at)
-				dock_json_object_add(obj, "capturedAt", dock_json_new_string(e->captured_at));
+				tam_jtree_object_add(obj, "capturedAt", tam_jtree_new_string(e->captured_at));
 		} else {
-			dock_json_object_add(obj, "type", dock_json_new_string("text"));
-			dock_json_object_add(obj, "text", dock_json_new_string(e->text ? e->text : ""));
+			tam_jtree_object_add(obj, "type", tam_jtree_new_string("text"));
+			tam_jtree_object_add(obj, "text", tam_jtree_new_string(e->text ? e->text : ""));
 		}
-		dock_json_array_add(arr, obj);
+		tam_jtree_array_add(arr, obj);
 	}
-	const char *json = dock_json_format(arr, DOCK_JSON_COMPACT);
+	const char *json = tam_jtree_format(arr, TAM_JTREE_COMPACT);
 	bool ok = false;
 	if (json) {
 		g_autofree char *tmpl = g_build_filename(store->state_dir, "history.json.XXXXXX", NULL);
@@ -263,7 +263,7 @@ bool clipboard_store_save(struct clipboard_store *store)
 			}
 		}
 	}
-	dock_json_put(arr);
+	tam_jtree_put(arr);
 	return ok;
 }
 

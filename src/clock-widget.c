@@ -22,13 +22,13 @@ static const char *const formats[] = {
 	"d MMMM 'W'ww yyyy", "yyyy-MM-dd HH:mm"
 };
 
-static const char *pattern(dock_json *entry, const char *key, const char *fallback)
+static const char *pattern(tam_jtree *entry, const char *key, const char *fallback)
 {
 	const char *value = string(entry, key, fallback);
 	return *value && g_utf8_strlen(value, -1) <= 512 ? value : fallback;
 }
 
-const char *clock_next_format(dock_json *entry)
+const char *clock_next_format(tam_jtree *entry)
 {
 	const char *active = pattern(entry, "format", formats[0]);
 	const char *alt = pattern(entry, "formatAlt", formats[6]);
@@ -163,20 +163,20 @@ char *clock_format(GDateTime *date, const char *pattern_text)
 	return g_string_free(out, false);
 }
 
-char *clock_countdown(dock_json *events, time_t now, int minutes)
+char *clock_countdown(tam_jtree *events, time_t now, int minutes)
 {
 	if (minutes <= 0)
 		return g_strdup("");
-	dock_json *candidate = NULL;
+	tam_jtree *candidate = NULL;
 	int64_t nearest = (int64_t)minutes + 1;
 	for (size_t i = 0; i < event_count(events); i++) {
-		dock_json *ev = dock_json_array_get_idx(events, i);
-		dock_json *start = member(ev, "startTs"), *end = member(ev, "endTs");
-		if (dock_json_get_boolean(member(ev, "allDay")) ||
-		    !dock_json_is_type(start, DOCK_JSON_INT) ||
-		    !dock_json_is_type(end, DOCK_JSON_INT))
+		tam_jtree *ev = tam_jtree_array_get_idx(events, i);
+		tam_jtree *start = member(ev, "startTs"), *end = member(ev, "endTs");
+		if (tam_jtree_get_boolean(member(ev, "allDay")) ||
+		    !tam_jtree_is_type(start, TAM_JTREE_INT) ||
+		    !tam_jtree_is_type(end, TAM_JTREE_INT))
 			continue;
-		int64_t from = dock_json_get_int64(start), until = dock_json_get_int64(end);
+		int64_t from = tam_jtree_get_int64(start), until = tam_jtree_get_int64(end);
 		if (from <= now && now < until) {
 			candidate = ev;
 			nearest = 0;
@@ -199,7 +199,7 @@ char *clock_countdown(dock_json *events, time_t now, int minutes)
 		g_strdup_printf("%s now", summary);
 }
 
-dock_json *clock_read_cache(const char *dir)
+tam_jtree *clock_read_cache(const char *dir)
 {
 	int dfd = dir ? open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
 	if (dfd < 0)
@@ -219,48 +219,48 @@ dock_json *clock_read_cache(const char *dir)
 	close(fd);
 	if (!bytes || memchr(bytes, 0, len))
 		return NULL;
-	dock_json *doc = dock_json_parse_n(bytes, len, 0);
-	if (!dock_json_is_type(member(doc, "events"), DOCK_JSON_ARRAY)) {
-		dock_json_put(doc);
+	tam_jtree *doc = tam_jtree_parse_n(bytes, len, 0);
+	if (!tam_jtree_is_type(member(doc, "events"), TAM_JTREE_ARRAY)) {
+		tam_jtree_put(doc);
 		doc = NULL;
 	}
 	return doc;
 }
 
-bool clock_save_settings(const char *path, dock_json *doc, dock_json *values)
+bool clock_save_settings(const char *path, tam_jtree *doc, tam_jtree *values)
 {
-	dock_json *next = NULL;
-	if (!dock_json_is_type(values, DOCK_JSON_OBJECT) ||
-	    (doc ? !(next = dock_json_clone(doc)) : !(next = dock_json_new_object())))
+	tam_jtree *next = NULL;
+	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
+	    (doc ? !(next = tam_jtree_clone(doc)) : !(next = tam_jtree_new_object())))
 		return false;
-	dock_json *entries = member(next, "entries");
-	if (!dock_json_is_type(entries, DOCK_JSON_OBJECT)) {
-		dock_json_object_add(next, "version", dock_json_new_int(1));
-		entries = dock_json_new_object();
-		dock_json_object_add(next, "entries", entries);
+	tam_jtree *entries = member(next, "entries");
+	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
+		entries = tam_jtree_new_object();
+		tam_jtree_object_add(next, "entries", entries);
 	}
-	dock_json *entry = member(entries, CLOCK_ID);
-	if (!dock_json_is_type(entry, DOCK_JSON_OBJECT)) {
-		entry = dock_json_new_object();
-		dock_json_object_add(entries, CLOCK_ID, entry);
-		dock_json_object_add(entry, "id", dock_json_new_string(CLOCK_ID));
+	tam_jtree *entry = member(entries, CLOCK_ID);
+	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
+		entry = tam_jtree_new_object();
+		tam_jtree_object_add(entries, CLOCK_ID, entry);
+		tam_jtree_object_add(entry, "id", tam_jtree_new_string(CLOCK_ID));
 	}
-	dock_json_object_foreach(values, key, value) {
+	tam_jtree_object_foreach(values, key, value) {
 		if (!strcmp(key, "id"))
 			continue;
-		dock_json_object_add(entry, key, dock_json_get(value));
+		tam_jtree_object_add(entry, key, tam_jtree_get(value));
 	}
-	g_autofree char *bytes = g_strconcat(dock_json_format(next, DOCK_JSON_PRETTY), "\n", NULL);
-	dock_json_put(next);
+	g_autofree char *bytes = g_strconcat(tam_jtree_format(next, TAM_JTREE_PRETTY), "\n", NULL);
+	tam_jtree_put(next);
 	return tam_fs_write_atomic(path, bytes, strlen(bytes), TAM_FS_KEEP_MODE, 0600) >= 0;
 }
 
-bool clock_save_format(const char *path, dock_json *doc, const char *format)
+bool clock_save_format(const char *path, tam_jtree *doc, const char *format)
 {
-	dock_json *values = dock_json_new_object();
-	dock_json_object_add(values, "format", dock_json_new_string(format));
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree_object_add(values, "format", tam_jtree_new_string(format));
 	bool saved = clock_save_settings(path, doc, values);
-	dock_json_put(values);
+	tam_jtree_put(values);
 	return saved;
 }
 
@@ -272,7 +272,7 @@ struct file_state {
 
 static char *cache_dir, *cache_path, *feeds, *local_ics, *label, *tooltip;
 static struct file_state cache_state, feed_state, local_state, zone_state;
-static dock_json *cache;
+static tam_jtree *cache;
 static tam_loop_t *loop;
 static tam_exec_proc_t *fetch;
 static gint64 last_fetch;
@@ -432,7 +432,7 @@ void clock_stop(void)
 	g_clear_pointer(&loop, tam_loop_free);
 	jobs = 0;
 	fetch_pending = false;
-	g_clear_pointer(&cache, dock_json_put);
+	g_clear_pointer(&cache, tam_jtree_put);
 	g_clear_pointer(&cache_dir, free);
 	g_clear_pointer(&cache_path, g_free);
 	g_clear_pointer(&feeds, free);
@@ -441,7 +441,7 @@ void clock_stop(void)
 	g_clear_pointer(&tooltip, g_free);
 }
 
-dock_json *clock_cached_events(void)
+tam_jtree *clock_cached_events(void)
 {
 	return member(cache, "events");
 }
@@ -459,7 +459,7 @@ void clock_refetch_agenda(void)
 
 void clock_refresh_on_open(void)
 {
-	int64_t updated = dock_json_get_int64(member(cache, "updatedAt"));
+	int64_t updated = tam_jtree_get_int64(member(cache, "updatedAt"));
 	time_t now = time(NULL);
 	if (!fetch && (!updated || updated < now - 300)) {
 		fetch_pending = true;
@@ -479,7 +479,7 @@ static void reread_zone(void)
 	tzset();
 }
 
-bool clock_update(dock_json *entry, bool enabled)
+bool clock_update(tam_jtree *entry, bool enabled)
 {
 	bool feeds_changed = changed(feeds, &feed_state);
 	bool local_changed = changed(local_ics, &local_state);
@@ -491,7 +491,7 @@ bool clock_update(dock_json *entry, bool enabled)
 	}
 	request_fetch();
 	if (changed(cache_path, &cache_state)) {
-		dock_json_put(cache);
+		tam_jtree_put(cache);
 		cache = clock_read_cache(cache_dir);
 		calendar_refresh();
 	}
@@ -499,8 +499,8 @@ bool clock_update(dock_json *entry, bool enabled)
 	g_autoptr(GDateTime) date = g_date_time_new_now_local();
 	if (!date)
 		return false;
-	dock_json *badge_setting = member(entry, "badgeMinutes");
-	int minutes = badge_setting ? dock_json_get_int(badge_setting) : 60;
+	tam_jtree *badge_setting = member(entry, "badgeMinutes");
+	int minutes = badge_setting ? tam_jtree_get_int(badge_setting) : 60;
 	g_autofree char *text = clock_format(date, pattern(entry, "format", formats[0]));
 	g_autofree char *badge = clock_countdown(member(cache, "events"),
 		g_date_time_to_unix(date), minutes);

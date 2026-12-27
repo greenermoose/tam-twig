@@ -186,22 +186,22 @@ static bool parse_gamma(const char *raw, unsigned *temp, bool *on)
 /* Parses `tam-toggle-nightlight --status` JSON. Returns false on garbage. */
 static bool parse_nightlight(const char *raw, bool *on, unsigned *temp)
 {
-	dock_json *doc = dock_json_parse_strict(raw ? raw : "", raw ? strlen(raw) : 0,
-		DOCK_JSON_OBJECT);
+	tam_jtree *doc = tam_jtree_parse_strict(raw ? raw : "", raw ? strlen(raw) : 0,
+		TAM_JTREE_OBJECT);
 	if (!doc)
 		return false;
-	dock_json *flag = dock_json_member(doc, "enabled");
+	tam_jtree *flag = tam_jtree_object_get(doc, "enabled");
 	bool value = false;
-	if (dock_json_is_type(flag, DOCK_JSON_BOOL))
-		value = dock_json_get_boolean(flag);
-	else if (dock_json_is_type(flag, DOCK_JSON_INT))
-		value = dock_json_get_int(flag) != 0;
+	if (tam_jtree_is_type(flag, TAM_JTREE_BOOL))
+		value = tam_jtree_get_boolean(flag);
+	else if (tam_jtree_is_type(flag, TAM_JTREE_INT))
+		value = tam_jtree_get_int(flag) != 0;
 	else {
-		dock_json_put(doc);
+		tam_jtree_put(doc);
 		return false;
 	}
-	long long v = (long long)dock_json_num(doc, "temperature", -1.0);
-	dock_json_put(doc);
+	long long v = (long long)tam_jtree_num(doc, "temperature", -1.0);
+	tam_jtree_put(doc);
 	if (v <= 0)
 		return false;
 	*on = value;
@@ -541,73 +541,73 @@ static bool load_fixture(void)
 	const char *path = g_getenv("TAMLINUX_DISPLAY_FIXTURE");
 	if (!path || !*path)
 		return false;
-	dock_json *doc = dock_json_read_file(path, OUTPUT_LIMIT, DOCK_JSON_OBJECT, NULL);
+	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
 	clear_outputs();
 	if (!outputs)
 		outputs = g_ptr_array_new_with_free_func(g_free);
-	dock_json *mons = dock_json_member(doc, "monitors");
-	if (dock_json_is_type(mons, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(mons);
+	tam_jtree *mons = tam_jtree_object_get(doc, "monitors");
+	if (tam_jtree_is_type(mons, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(mons);
 		for (size_t i = 0; i < n && outputs->len < OUTPUT_MAX; i++) {
-			dock_json *row = dock_json_array_get_idx(mons, i);
-			if (!dock_json_is_type(row, DOCK_JSON_OBJECT))
+			tam_jtree *row = tam_jtree_array_get_idx(mons, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 				continue;
-			const char *name = dock_json_str(row, "name", "");
+			const char *name = tam_jtree_str(row, "name", "");
 			if (!name || !*name)
 				continue;
 			struct display_output *out = g_new0(struct display_output, 1);
 			g_strlcpy(out->name, name, sizeof(out->name));
-			g_strlcpy(out->description, dock_json_str(row, "description", ""),
+			g_strlcpy(out->description, tam_jtree_str(row, "description", ""),
 				sizeof(out->description));
-			out->w = (int)dock_json_num(row, "w", 0);
-			out->h = (int)dock_json_num(row, "h", 0);
-			out->phys_w = (int)dock_json_num(row, "phys_w", 0);
-			out->phys_h = (int)dock_json_num(row, "phys_h", 0);
-			out->refresh = (int)dock_json_num(row, "refresh", 0);
-			out->scale = dock_json_num(row, "scale", 1.0);
+			out->w = (int)tam_jtree_num(row, "w", 0);
+			out->h = (int)tam_jtree_num(row, "h", 0);
+			out->phys_w = (int)tam_jtree_num(row, "phys_w", 0);
+			out->phys_h = (int)tam_jtree_num(row, "phys_h", 0);
+			out->refresh = (int)tam_jtree_num(row, "refresh", 0);
+			out->scale = tam_jtree_num(row, "scale", 1.0);
 			if (out->scale <= 0.0)
 				out->scale = 1.0;
-			dock_json *flag = dock_json_member(row, "focused");
-			out->focused = dock_json_is_type(flag, DOCK_JSON_BOOL) &&
-				dock_json_get_boolean(flag);
-			flag = dock_json_member(row, "dpms");
-			out->dpms = !dock_json_is_type(flag, DOCK_JSON_BOOL) ||
-				dock_json_get_boolean(flag);
-			flag = dock_json_member(row, "enabled");
-			out->enabled = !dock_json_is_type(flag, DOCK_JSON_BOOL) ||
-				dock_json_get_boolean(flag);
+			tam_jtree *flag = tam_jtree_object_get(row, "focused");
+			out->focused = tam_jtree_is_type(flag, TAM_JTREE_BOOL) &&
+				tam_jtree_get_boolean(flag);
+			flag = tam_jtree_object_get(row, "dpms");
+			out->dpms = !tam_jtree_is_type(flag, TAM_JTREE_BOOL) ||
+				tam_jtree_get_boolean(flag);
+			flag = tam_jtree_object_get(row, "enabled");
+			out->enabled = !tam_jtree_is_type(flag, TAM_JTREE_BOOL) ||
+				tam_jtree_get_boolean(flag);
 			g_ptr_array_add(outputs, out);
 		}
 	}
-	dock_json *gamma = dock_json_member(doc, "gamma");
-	if (dock_json_is_type(gamma, DOCK_JSON_OBJECT)) {
-		gamma_temp = (unsigned)dock_json_num(gamma, "temperature", 6500);
+	tam_jtree *gamma = tam_jtree_object_get(doc, "gamma");
+	if (tam_jtree_is_type(gamma, TAM_JTREE_OBJECT)) {
+		gamma_temp = (unsigned)tam_jtree_num(gamma, "temperature", 6500);
 	}
-	dock_json *night = dock_json_member(doc, "nightlight");
-	if (dock_json_is_type(night, DOCK_JSON_OBJECT)) {
-		dock_json *flag = dock_json_member(night, "enabled");
-		night_enabled = dock_json_is_type(flag, DOCK_JSON_BOOL) &&
-			dock_json_get_boolean(flag);
-		night_temp = (unsigned)dock_json_num(night, "temperature", 6500);
+	tam_jtree *night = tam_jtree_object_get(doc, "nightlight");
+	if (tam_jtree_is_type(night, TAM_JTREE_OBJECT)) {
+		tam_jtree *flag = tam_jtree_object_get(night, "enabled");
+		night_enabled = tam_jtree_is_type(flag, TAM_JTREE_BOOL) &&
+			tam_jtree_get_boolean(flag);
+		night_temp = (unsigned)tam_jtree_num(night, "temperature", 6500);
 	}
 	bright_supported = false;
 	bright_percent = -1;
-	dock_json *bright = dock_json_member(doc, "brightness");
-	if (dock_json_is_type(bright, DOCK_JSON_OBJECT)) {
-		dock_json *flag = dock_json_member(bright, "supported");
-		bright_supported = dock_json_is_type(flag, DOCK_JSON_BOOL) &&
-			dock_json_get_boolean(flag);
+	tam_jtree *bright = tam_jtree_object_get(doc, "brightness");
+	if (tam_jtree_is_type(bright, TAM_JTREE_OBJECT)) {
+		tam_jtree *flag = tam_jtree_object_get(bright, "supported");
+		bright_supported = tam_jtree_is_type(flag, TAM_JTREE_BOOL) &&
+			tam_jtree_get_boolean(flag);
 		if (bright_supported) {
-			bright_percent = (int)dock_json_num(bright, "percent", 0);
+			bright_percent = (int)tam_jtree_num(bright, "percent", 0);
 			if (bright_percent < 0)
 				bright_percent = 0;
 			if (bright_percent > 100)
 				bright_percent = 100;
 		}
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 	return true;
 }
@@ -856,7 +856,7 @@ const char *display_tooltip(void)
 	return tooltip ? tooltip : "No outputs\n\ntamlinux.display v" DISPLAY_VERSION;
 }
 
-void display_update(dock_json *settings, bool active)
+void display_update(tam_jtree *settings, bool active)
 {
 	(void)settings;
 	bool was = enabled;

@@ -32,26 +32,26 @@ static void test_formatters(void)
 	assert(usage > 80.0 && usage < 85.0);
 	assert(cpu_usage_from_delta(prev, prev, 5) < 0.0);
 
-	dock_json *doc = dock_json_new_object();
-	dock_json *system = dock_json_new_object();
+	tam_jtree *doc = tam_jtree_new_object();
+	tam_jtree *system = tam_jtree_new_object();
 	set_str(system, "vendor", "ASRock");
 	set_str(system, "product", "B550M");
-	dock_json_object_add(doc, "system", system);
-	dock_json *cpu = dock_json_new_object();
+	tam_jtree_object_add(doc, "system", system);
+	tam_jtree *cpu = tam_jtree_new_object();
 	set_double(cpu, "usage_percent", 12.5);
-	dock_json_object_add(doc, "cpu", cpu);
-	dock_json *memory = dock_json_new_object();
+	tam_jtree_object_add(doc, "cpu", cpu);
+	tam_jtree *memory = tam_jtree_new_object();
 	set_double(memory, "avail_gb", 8.0);
-	dock_json_object_add(doc, "memory", memory);
-	dock_json *storage = dock_json_new_object();
+	tam_jtree_object_add(doc, "memory", memory);
+	tam_jtree *storage = tam_jtree_new_object();
 	set_double(storage, "free_gb", 120.5);
-	dock_json_object_add(doc, "storage", storage);
-	dock_json *network = dock_json_new_object();
-	dock_json_object_add(network, "available", dock_json_new_boolean(true));
+	tam_jtree_object_add(doc, "storage", storage);
+	tam_jtree *network = tam_jtree_new_object();
+	tam_jtree_object_add(network, "available", tam_jtree_new_boolean(true));
 	set_str(network, "iface", "enp1s0");
 	set_double(network, "rx_kbps", 1.5);
 	set_double(network, "tx_kbps", 0.5);
-	dock_json_object_add(doc, "network", network);
+	tam_jtree_object_add(doc, "network", network);
 	g_autofree char *tip = build_tooltip(doc);
 	assert(strstr(tip, "ASRock B550M"));
 	assert(strstr(tip, "CPU 12.5%"));
@@ -59,11 +59,11 @@ static void test_formatters(void)
 	assert(strstr(tip, "120.5 GB free"));
 	assert(strstr(tip, "enp1s0"));
 	assert(strstr(tip, "fred.sysinfo v" SYSINFO_VERSION));
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 
 	/* Unavailable sensors / network fallback in tooltip and temp formatter */
-	dock_json *empty = dock_json_new_object();
-	dock_json *temps = dock_json_new_object();
+	tam_jtree *empty = tam_jtree_new_object();
+	tam_jtree *temps = tam_jtree_new_object();
 	set_null(temps, "cpu");
 	set_double(temps, "gpu", 51.2);
 	g_autofree char *t_null = format_temp(temps, "cpu");
@@ -72,14 +72,14 @@ static void test_formatters(void)
 	assert(!strcmp(t_null, "--"));
 	assert(!strcmp(t_miss, "--"));
 	assert(!strcmp(t_gpu, "51.2\xc2\xb0""C"));
-	dock_json_put(temps);
+	tam_jtree_put(temps);
 	g_autofree char *empty_tip = build_tooltip(empty);
 	assert(strstr(empty_tip, "System Hardware"));
 	assert(strstr(empty_tip, "CPU --"));
 	assert(strstr(empty_tip, "RAM --"));
 	assert(strstr(empty_tip, "Disk --"));
 	assert(strstr(empty_tip, "net unavailable"));
-	dock_json_put(empty);
+	tam_jtree_put(empty);
 }
 
 static void test_secure_cache(void)
@@ -177,7 +177,7 @@ static void test_offline_panel_and_actions(void)
 	g_setenv("TAMLINUX_SYSINFO_OFFLINE", "1", true);
 	g_setenv("TAMLINUX_SYSINFO_FIXTURE", fixture, true);
 
-	dock_json *settings = dock_json_new_object();
+	tam_jtree *settings = tam_jtree_new_object();
 	sysinfo_start(NULL);
 	sysinfo_update(settings, true);
 	const char *tip = sysinfo_tooltip();
@@ -268,7 +268,7 @@ static void test_offline_panel_and_actions(void)
 	sysinfo_update(settings, false);
 	sysinfo_update(settings, true);
 	sysinfo_stop();
-	dock_json_put(settings);
+	tam_jtree_put(settings);
 
 	g_unsetenv("TAMLINUX_SYSINFO_OFFLINE");
 	g_unsetenv("TAMLINUX_SYSINFO_FIXTURE");

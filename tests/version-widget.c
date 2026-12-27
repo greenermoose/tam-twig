@@ -85,24 +85,24 @@ int main(void)
 	check(version_widget_notes(),
 		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
 
-	dock_json *s_match = dock_json_parse("{\"milestoneVersion\":\"0.7.22\"}");
+	tam_jtree *s_match = tam_jtree_parse("{\"milestoneVersion\":\"0.7.22\"}");
 	g_assert_nonnull(s_match);
 	version_widget_settings(s_match);
-	dock_json_put(s_match);
+	tam_jtree_put(s_match);
 	check(version_widget_notes(),
 		"Tamlinux 0.7.22 version notes\n\n\xe2\x80\xa2 Milestone note.");
 
-	dock_json *s_other = dock_json_parse("{\"milestoneVersion\":\"0.7.21\"}");
+	tam_jtree *s_other = tam_jtree_parse("{\"milestoneVersion\":\"0.7.21\"}");
 	g_assert_nonnull(s_other);
 	version_widget_settings(s_other);
-	dock_json_put(s_other);
+	tam_jtree_put(s_other);
 	check(version_widget_notes(),
 		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
 
-	dock_json *s_bad = dock_json_parse("{\"milestoneVersion\":722}");
+	tam_jtree *s_bad = tam_jtree_parse("{\"milestoneVersion\":722}");
 	g_assert_nonnull(s_bad);
 	version_widget_settings(s_bad);
-	dock_json_put(s_bad);
+	tam_jtree_put(s_bad);
 	check(version_widget_notes(),
 		"Tamlinux 0.7.22a version notes\n\nNo version notes recorded for this version.");
 
@@ -147,9 +147,9 @@ int main(void)
 	g_unsetenv("TAMLINUX_VERSION");
 	write_file(notes_file, "Tamlinux unknown version notes\n\n- Should not show.\n");
 	version_widget_start();
-	dock_json *s_unknown = dock_json_parse("{\"milestoneVersion\":\"0.7.22\"}");
+	tam_jtree *s_unknown = tam_jtree_parse("{\"milestoneVersion\":\"0.7.22\"}");
 	version_widget_settings(s_unknown);
-	dock_json_put(s_unknown);
+	tam_jtree_put(s_unknown);
 	check(version_widget_notes(),
 		"Tamlinux unknown version notes\n\nNo version notes recorded for this version.");
 

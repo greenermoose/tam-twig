@@ -11,7 +11,7 @@ static const char *const weekdays[] = {
 };
 
 /* Internal clock and calendar helpers. Cache data is borrowed. */
-dock_json *clock_cached_events(void);
+tam_jtree *clock_cached_events(void);
 const char *clock_local_ics(void);
 void clock_refetch_agenda(void);
 void clock_refresh_on_open(void);
@@ -25,27 +25,27 @@ tam_exec_proc_t *clock_run(const char *const env_keys[], const char *const args[
 	int deadline, tam_exec_done_fn done, void *data);
 void clock_finish_job(tam_exec_proc_t **job);
 
-static inline dock_json *member(dock_json *obj, const char *key)
+static inline tam_jtree *member(tam_jtree *obj, const char *key)
 {
-	dock_json *value = NULL;
-	dock_json_object_get_ex(obj, key, &value);
+	tam_jtree *value = NULL;
+	tam_jtree_object_get_ex(obj, key, &value);
 	return value;
 }
 
-static inline const char *string(dock_json *obj, const char *key, const char *fallback)
+static inline const char *string(tam_jtree *obj, const char *key, const char *fallback)
 {
-	dock_json *value = member(obj, key);
-	if (!dock_json_is_type(value, DOCK_JSON_STRING) ||
-	    (size_t)dock_json_get_string_len(value) > 4096)
+	tam_jtree *value = member(obj, key);
+	if (!tam_jtree_is_type(value, TAM_JTREE_STRING) ||
+	    (size_t)tam_jtree_get_string_len(value) > 4096)
 		return fallback;
-	const char *str = dock_json_get_string(value);
-	return strlen(str) == (size_t)dock_json_get_string_len(value) ? str : fallback;
+	const char *str = tam_jtree_get_string(value);
+	return strlen(str) == (size_t)tam_jtree_get_string_len(value) ? str : fallback;
 }
 
-static inline size_t event_count(dock_json *events)
+static inline size_t event_count(tam_jtree *events)
 {
-	return dock_json_is_type(events, DOCK_JSON_ARRAY) ?
-		MIN(dock_json_array_length(events), 5000) : 0;
+	return tam_jtree_is_type(events, TAM_JTREE_ARRAY) ?
+		MIN(tam_jtree_array_length(events), 5000) : 0;
 }
 
 static inline atom_widget *button_add(atom_widget *parent, const char *text, atom_cb action, void *data)

@@ -3,7 +3,7 @@
 #define DOCK_MONITOR_WIDGET_H
 
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 #define MONITOR_ID "fred.monitor"
@@ -12,7 +12,7 @@
 
 void monitor_start(void (*changed)(void));
 void monitor_stop(void);
-void monitor_update(dock_json *settings, bool active);
+void monitor_update(tam_jtree *settings, bool active);
 const char *monitor_label(void);
 const char *monitor_tooltip(void);
 void monitor_refresh(void);

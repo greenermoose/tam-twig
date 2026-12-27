@@ -4,14 +4,14 @@
 #ifndef DOCK_OSD_H
 #define DOCK_OSD_H
 
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 /* Theme classes the display uses; add to the dock's theme once. */
 extern const char osd_style[];
 /* Show tam-osd's request: icon, message, value, max, progressText and
  * duration (ms), each a string or a number. Replaces what is showing. */
-bool osd_show(dock_json *request, const char *output, bool at_bottom);
+bool osd_show(tam_jtree *request, const char *output, bool at_bottom);
 void osd_close(void);
 bool osd_open(void);
 

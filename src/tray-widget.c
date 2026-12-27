@@ -114,30 +114,30 @@ static bool item_named(const char *id, const char *title, const char *name)
 	return str_has(id, name) || str_has(title, name);
 }
 
-static bool entry_has_id(dock_json *entry, const char *id)
+static bool entry_has_id(tam_jtree *entry, const char *id)
 {
-	if (!dock_json_is_type(entry, DOCK_JSON_OBJECT) || !id)
+	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT) || !id)
 		return false;
-	const char *eid = dock_json_str(entry, "id", "");
+	const char *eid = tam_jtree_str(entry, "id", "");
 	return eid[0] && !strcmp(eid, id);
 }
 
 /* Mirrors TrayModel.js layoutHasWidget over the layout document. */
-static bool layout_has_widget(dock_json *layout, const char *id)
+static bool layout_has_widget(tam_jtree *layout, const char *id)
 {
-	dock_json *sections = dock_json_member(layout, "layout");
-	if (!dock_json_is_type(sections, DOCK_JSON_OBJECT))
+	tam_jtree *sections = tam_jtree_object_get(layout, "layout");
+	if (!tam_jtree_is_type(sections, TAM_JTREE_OBJECT))
 		return false;
 	static const char *const names[] = {"left", "center", "right", NULL};
 	for (size_t s = 0; names[s]; s++) {
-		dock_json *list = dock_json_member(sections, names[s]);
-		if (!dock_json_is_type(list, DOCK_JSON_ARRAY))
+		tam_jtree *list = tam_jtree_object_get(sections, names[s]);
+		if (!tam_jtree_is_type(list, TAM_JTREE_ARRAY))
 			continue;
-		size_t n = dock_json_array_length(list);
+		size_t n = tam_jtree_array_length(list);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *entry = dock_json_array_get_idx(list, i);
-			if (dock_json_is_type(entry, DOCK_JSON_STRING)) {
-				const char *str = dock_json_get_string(entry);
+			tam_jtree *entry = tam_jtree_array_get_idx(list, i);
+			if (tam_jtree_is_type(entry, TAM_JTREE_STRING)) {
+				const char *str = tam_jtree_get_string(entry);
 				if (str && !strcmp(str, id))
 					return true;
 			} else if (entry_has_id(entry, id)) {
@@ -416,32 +416,32 @@ static void publish(void)
 
 /* ---------- settings ---------- */
 
-static void parse_settings(dock_json *settings)
+static void parse_settings(tam_jtree *settings)
 {
 	dock_list_trim(pinned, 0);
 	dock_list_trim(hidden, 0);
-	if (!dock_json_is_type(settings, DOCK_JSON_OBJECT))
+	if (!tam_jtree_is_type(settings, TAM_JTREE_OBJECT))
 		return;
-	dock_json *list = dock_json_member(settings, "pinned");
-	if (dock_json_is_type(list, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(list);
+	tam_jtree *list = tam_jtree_object_get(settings, "pinned");
+	if (tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(list);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *row = dock_json_array_get_idx(list, i);
-			if (!dock_json_is_type(row, DOCK_JSON_STRING))
+			tam_jtree *row = tam_jtree_array_get_idx(list, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_STRING))
 				continue;
-			const char *str = dock_json_get_string(row);
+			const char *str = tam_jtree_get_string(row);
 			if (str && *str)
 				dock_list_add(pinned, dock_duplicate(str));
 		}
 	}
-	list = dock_json_member(settings, "hidden");
-	if (dock_json_is_type(list, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(list);
+	list = tam_jtree_object_get(settings, "hidden");
+	if (tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(list);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *row = dock_json_array_get_idx(list, i);
-			if (!dock_json_is_type(row, DOCK_JSON_STRING))
+			tam_jtree *row = tam_jtree_array_get_idx(list, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_STRING))
 				continue;
-			const char *str = dock_json_get_string(row);
+			const char *str = tam_jtree_get_string(row);
 			if (str && *str)
 				dock_list_add(hidden, dock_duplicate(str));
 		}
@@ -776,32 +776,32 @@ static void load_fixture(void)
 		publish();
 		return;
 	}
-	dock_json *doc = dock_json_read_file(path, 1 << 20, DOCK_JSON_OBJECT,
+	tam_jtree *doc = tam_jtree_read_file(path, 1 << 20, TAM_JTREE_OBJECT,
 		NULL);
 	if (!doc) {
 		publish();
 		return;
 	}
-	dock_json *list = dock_json_member(doc, "items");
-	if (dock_json_is_type(list, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(list);
+	tam_jtree *list = tam_jtree_object_get(doc, "items");
+	if (tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(list);
 		for (size_t i = 0; i < n && items->len < ITEM_LIMIT; i++) {
-			dock_json *row = dock_json_array_get_idx(list, i);
-			if (!dock_json_is_type(row, DOCK_JSON_OBJECT))
+			tam_jtree *row = tam_jtree_array_get_idx(list, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 				continue;
-			const char *id = dock_json_str(row, "id", "");
+			const char *id = tam_jtree_str(row, "id", "");
 			if (!id || !*id)
 				continue;
 			struct tray_item *item = calloc(1, sizeof(struct tray_item));
 			item->service = dock_format("fixture.%s", id);
 			item->path = dock_duplicate(DEFAULT_ITEM_PATH);
 			item->id = dock_duplicate(id);
-			item->title = dock_duplicate(dock_json_str(row, "title", id));
-			item->status = dock_duplicate(dock_json_str(row, "status", "Active"));
+			item->title = dock_duplicate(tam_jtree_str(row, "title", id));
+			item->status = dock_duplicate(tam_jtree_str(row, "status", "Active"));
 			item->category = dock_duplicate("ApplicationStatus");
-			item->item_is_menu = dock_json_is_type(
-				dock_json_member(row, "menu"), DOCK_JSON_BOOL) &&
-				dock_json_get_boolean(dock_json_member(row, "menu"));
+			item->item_is_menu = tam_jtree_is_type(
+				tam_jtree_object_get(row, "menu"), TAM_JTREE_BOOL) &&
+				tam_jtree_get_boolean(tam_jtree_object_get(row, "menu"));
 			if (item->item_is_menu)
 				item->menu_path = dock_duplicate("/FixtureMenu");
 			placeholder_icon(id, &item->icon);
@@ -809,7 +809,7 @@ static void load_fixture(void)
 			dock_list_add(items, item);
 		}
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 }
 
@@ -1703,55 +1703,55 @@ bool tray_toggle_hide(const char *id)
 	return true;
 }
 
-dock_json *tray_settings_values(void)
+tam_jtree *tray_settings_values(void)
 {
-	dock_json *values = dock_json_new_object();
-	dock_json *pin = dock_json_new_array();
-	dock_json *hide = dock_json_new_array();
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree *pin = tam_jtree_new_array();
+	tam_jtree *hide = tam_jtree_new_array();
 	if (pinned) {
 		for (size_t i = 0; i < pinned->len; i++)
-			dock_json_array_add(pin,
-				dock_json_new_string((pinned)->data[i]));
+			tam_jtree_array_add(pin,
+				tam_jtree_new_string((pinned)->data[i]));
 	}
 	if (hidden) {
 		for (size_t i = 0; i < hidden->len; i++)
-			dock_json_array_add(hide,
-				dock_json_new_string((hidden)->data[i]));
+			tam_jtree_array_add(hide,
+				tam_jtree_new_string((hidden)->data[i]));
 	}
-	dock_json_object_add(values, "pinned", pin);
-	dock_json_object_add(values, "hidden", hide);
+	tam_jtree_object_add(values, "pinned", pin);
+	tam_jtree_object_add(values, "hidden", hide);
 	return values;
 }
 
 /* Mirrors clock_save_settings: deep-copy the settings doc, replace the
  * tray entry keys, and write atomically. */
-bool tray_save_settings(const char *path, dock_json *doc,
-	dock_json *values)
+bool tray_save_settings(const char *path, tam_jtree *doc,
+	tam_jtree *values)
 {
-	dock_json *next = NULL;
-	if (!dock_json_is_type(values, DOCK_JSON_OBJECT) ||
-	    (doc ? !(next = dock_json_clone(doc)) :
-	    !(next = dock_json_new_object())))
+	tam_jtree *next = NULL;
+	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
+	    (doc ? !(next = tam_jtree_clone(doc)) :
+	    !(next = tam_jtree_new_object())))
 		return false;
-	dock_json *entries = dock_json_member(next, "entries");
-	if (!dock_json_is_type(entries, DOCK_JSON_OBJECT)) {
-		dock_json_object_add(next, "version", dock_json_new_int(1));
-		entries = dock_json_new_object();
-		dock_json_object_add(next, "entries", entries);
+	tam_jtree *entries = tam_jtree_object_get(next, "entries");
+	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
+		entries = tam_jtree_new_object();
+		tam_jtree_object_add(next, "entries", entries);
 	}
-	dock_json *entry = dock_json_member(entries, TRAY_ID);
-	if (!dock_json_is_type(entry, DOCK_JSON_OBJECT)) {
-		entry = dock_json_new_object();
-		dock_json_object_add(entries, TRAY_ID, entry);
-		dock_json_object_add(entry, "id", dock_json_new_string(TRAY_ID));
+	tam_jtree *entry = tam_jtree_object_get(entries, TRAY_ID);
+	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
+		entry = tam_jtree_new_object();
+		tam_jtree_object_add(entries, TRAY_ID, entry);
+		tam_jtree_object_add(entry, "id", tam_jtree_new_string(TRAY_ID));
 	}
-	dock_json_object_foreach(values, key, value) {
+	tam_jtree_object_foreach(values, key, value) {
 		if (!strcmp(key, "id"))
 			continue;
-		dock_json_object_add(entry, key, dock_json_get(value));
+		tam_jtree_object_add(entry, key, tam_jtree_get(value));
 	}
-	DOCK_OWNED(char) *bytes = dock_format("%s\n", dock_json_format(next, DOCK_JSON_PRETTY));
-	dock_json_put(next);
+	DOCK_OWNED(char) *bytes = dock_format("%s\n", tam_jtree_format(next, TAM_JTREE_PRETTY));
+	tam_jtree_put(next);
 	return tam_fs_write_atomic(path, bytes, strlen(bytes), TAM_FS_KEEP_MODE,
 		0600) >= 0;
 }
@@ -1899,7 +1899,7 @@ const char *tray_tooltip(void)
 	return tooltip ? tooltip : "No tray items\n\ntamlinux.tray v" TRAY_VERSION;
 }
 
-void tray_update(dock_json *settings, dock_json *layout, bool active)
+void tray_update(tam_jtree *settings, tam_jtree *layout, bool active)
 {
 	bool was = enabled;
 	enabled = active;

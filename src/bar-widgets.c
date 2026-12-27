@@ -401,29 +401,29 @@ static enum state indicator_state(struct indicator *indicator, tam_exec_result_t
 		g_strstrip(value);
 		return !strcmp(value, "on") ? ACTIVE : !strcmp(value, "off") ? INACTIVE : UNAVAILABLE;
 	}
-	dock_json *doc = dock_json_parse_n(text, res->stdout_len, 0);
+	tam_jtree *doc = tam_jtree_parse_n(text, res->stdout_len, 0);
 	if (!doc)
 		return UNAVAILABLE;
-	dock_json *value = NULL;
+	tam_jtree *value = NULL;
 	enum state state = UNAVAILABLE;
 	if (indicator == &indicators[REMINDER]) {
-		if (dock_json_object_get_ex(doc, "count", &value) &&
-		    dock_json_is_type(value, DOCK_JSON_INT) && dock_json_get_int64(value) >= 0)
-			state = dock_json_get_int64(value) ? ACTIVE : INACTIVE;
+		if (tam_jtree_object_get_ex(doc, "count", &value) &&
+		    tam_jtree_is_type(value, TAM_JTREE_INT) && tam_jtree_get_int64(value) >= 0)
+			state = tam_jtree_get_int64(value) ? ACTIVE : INACTIVE;
 		indicator->tip[0] = 0;
-		if (dock_json_object_get_ex(doc, "tooltip", &value) &&
-		    dock_json_is_type(value, DOCK_JSON_STRING)) {
-			size_t len = dock_json_get_string_len(value);
+		if (tam_jtree_object_get_ex(doc, "tooltip", &value) &&
+		    tam_jtree_is_type(value, TAM_JTREE_STRING)) {
+			size_t len = tam_jtree_get_string_len(value);
 			if (len >= sizeof(indicator->tip))
 				len = sizeof(indicator->tip) - 1;
-			memcpy(indicator->tip, dock_json_get_string(value), len);
+			memcpy(indicator->tip, tam_jtree_get_string(value), len);
 			indicator->tip[len] = 0;
 		}
-	} else if (dock_json_object_get_ex(doc, "enabled", &value) &&
-	    dock_json_is_type(value, DOCK_JSON_BOOL)) {
-		state = dock_json_get_boolean(value) ? ACTIVE : INACTIVE;
+	} else if (tam_jtree_object_get_ex(doc, "enabled", &value) &&
+	    tam_jtree_is_type(value, TAM_JTREE_BOOL)) {
+		state = tam_jtree_get_boolean(value) ? ACTIVE : INACTIVE;
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return state;
 }
 
@@ -546,24 +546,24 @@ void bar_widgets_stop(void)
 	g_clear_pointer(&views, g_ptr_array_unref);
 }
 
-void bar_widgets_settings(dock_json *settings)
+void bar_widgets_settings(tam_jtree *settings)
 {
-	dock_json *items = NULL, *always = NULL;
-	dock_json_object_get_ex(settings, "items", &items);
-	if (!dock_json_is_type(items, DOCK_JSON_ARRAY) || !dock_json_array_length(items))
-		dock_json_object_get_ex(settings, "indicators", &items);
-	size_t count = dock_json_is_type(items, DOCK_JSON_ARRAY) ? dock_json_array_length(items) : 0;
-	dock_json_object_get_ex(settings, "alwaysShow", &always);
+	tam_jtree *items = NULL, *always = NULL;
+	tam_jtree_object_get_ex(settings, "items", &items);
+	if (!tam_jtree_is_type(items, TAM_JTREE_ARRAY) || !tam_jtree_array_length(items))
+		tam_jtree_object_get_ex(settings, "indicators", &items);
+	size_t count = tam_jtree_is_type(items, TAM_JTREE_ARRAY) ? tam_jtree_array_length(items) : 0;
+	tam_jtree_object_get_ex(settings, "alwaysShow", &always);
 	next_probe = 0;
-	always_show = dock_json_is_type(always, DOCK_JSON_BOOL) && dock_json_get_boolean(always);
+	always_show = tam_jtree_is_type(always, TAM_JTREE_BOOL) && tam_jtree_get_boolean(always);
 	order_count = 0;
 	unsigned seen = 0;
 	for (size_t i = 0; i < (count ? count : INDICATOR_COUNT); i++) {
-		dock_json *entry = count ? dock_json_array_get_idx(items, i) : NULL;
-		if (dock_json_is_type(entry, DOCK_JSON_OBJECT))
-			dock_json_object_get_ex(entry, "id", &entry);
+		tam_jtree *entry = count ? tam_jtree_array_get_idx(items, i) : NULL;
+		if (tam_jtree_is_type(entry, TAM_JTREE_OBJECT))
+			tam_jtree_object_get_ex(entry, "id", &entry);
 		const char *id = count ?
-			(dock_json_is_type(entry, DOCK_JSON_STRING) ? dock_json_get_string(entry) : "") :
+			(tam_jtree_is_type(entry, TAM_JTREE_STRING) ? tam_jtree_get_string(entry) : "") :
 			indicators[i].id;
 		for (unsigned j = 0; j < INDICATOR_COUNT; j++) {
 			if (!(seen & (1u << j)) && !strcmp(id, indicators[j].id)) {

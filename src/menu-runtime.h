@@ -2,17 +2,17 @@
 #ifndef DOCK_MENU_RUNTIME_H
 #define DOCK_MENU_RUNTIME_H
 
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 void menu_runtime_start(void (*changed)(void));
 void menu_runtime_stop(void);
-void menu_runtime_catalog(dock_json *rows);
+void menu_runtime_catalog(tam_jtree *rows);
 void menu_runtime_evaluate(void);
 /* A check or list is running or waiting to run. */
 bool menu_runtime_pending(void);
 void menu_runtime_provider(const char *name, bool refresh);
-dock_json *menu_runtime_provider_rows(const char *name);
-dock_json *menu_runtime_guards(void);
+tam_jtree *menu_runtime_provider_rows(const char *name);
+tam_jtree *menu_runtime_guards(void);
 bool menu_runtime_checked(const char *id);
 #endif

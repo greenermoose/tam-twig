@@ -5,7 +5,7 @@
 
 #include <ctype.h>
 #include <glib.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -300,83 +300,83 @@ static bool load_board_json(const char *path, struct kb_board *board, bool exact
 	gsize len = 0;
 	if (!path || !g_file_get_contents(path, &raw, &len, NULL) || !raw)
 		return false;
-	dock_json *doc = dock_json_parse_strict(raw, len, DOCK_JSON_OBJECT);
+	tam_jtree *doc = tam_jtree_parse_strict(raw, len, TAM_JTREE_OBJECT);
 	if (!doc)
 		return false;
 	memset(board, 0, sizeof(*board));
-	g_strlcpy(board->layout_id, dock_json_str(doc, "id", "pc104"), sizeof(board->layout_id));
-	g_strlcpy(board->layout_name, dock_json_str(doc, "name", board->layout_id), sizeof(board->layout_name));
+	g_strlcpy(board->layout_id, tam_jtree_str(doc, "id", "pc104"), sizeof(board->layout_id));
+	g_strlcpy(board->layout_name, tam_jtree_str(doc, "name", board->layout_id), sizeof(board->layout_name));
 	g_strlcpy(board->match_kind, match_kind ? match_kind : "fallback", sizeof(board->match_kind));
 	board->exact = exact;
 
-	dock_json *rows = dock_json_member(doc, "rows");
-	dock_json *row_heights = dock_json_member(doc, "rowHeights");
-	dock_json *row_gaps = dock_json_member(doc, "rowGaps");
-	if (!dock_json_is_type(rows, DOCK_JSON_ARRAY)) {
-		dock_json_put(doc);
+	tam_jtree *rows = tam_jtree_object_get(doc, "rows");
+	tam_jtree *row_heights = tam_jtree_object_get(doc, "rowHeights");
+	tam_jtree *row_gaps = tam_jtree_object_get(doc, "rowGaps");
+	if (!tam_jtree_is_type(rows, TAM_JTREE_ARRAY)) {
+		tam_jtree_put(doc);
 		return false;
 	}
 	double y_cursor = 0.0;
-	size_t nrows = dock_json_array_length(rows);
+	size_t nrows = tam_jtree_array_length(rows);
 	for (size_t r = 0; r < nrows; r++) {
-		dock_json *row = dock_json_array_get_idx(rows, r);
-		if (!dock_json_is_type(row, DOCK_JSON_ARRAY))
+		tam_jtree *row = tam_jtree_array_get_idx(rows, r);
+		if (!tam_jtree_is_type(row, TAM_JTREE_ARRAY))
 			continue;
 		double row_h = 1.0;
-		if (dock_json_is_type(row_heights, DOCK_JSON_ARRAY) &&
-		    r < dock_json_array_length(row_heights)) {
-			double v = dock_json_get_double(dock_json_array_get_idx(row_heights, r));
+		if (tam_jtree_is_type(row_heights, TAM_JTREE_ARRAY) &&
+		    r < tam_jtree_array_length(row_heights)) {
+			double v = tam_jtree_get_double(tam_jtree_array_get_idx(row_heights, r));
 			if (v > 0)
 				row_h = v;
 		}
 		double gap_after = 0.0;
-		if (dock_json_is_type(row_gaps, DOCK_JSON_ARRAY) &&
-		    r < dock_json_array_length(row_gaps))
-			gap_after = dock_json_get_double(dock_json_array_get_idx(row_gaps, r));
+		if (tam_jtree_is_type(row_gaps, TAM_JTREE_ARRAY) &&
+		    r < tam_jtree_array_length(row_gaps))
+			gap_after = tam_jtree_get_double(tam_jtree_array_get_idx(row_gaps, r));
 
 		double x = 0.0;
-		size_t ncols = dock_json_array_length(row);
+		size_t ncols = tam_jtree_array_length(row);
 		for (size_t c = 0; c < ncols && board->cell_count < KB_MAX_CELLS; c++) {
-			dock_json *cj = dock_json_array_get_idx(row, c);
-			if (!dock_json_is_type(cj, DOCK_JSON_OBJECT))
+			tam_jtree *cj = tam_jtree_array_get_idx(row, c);
+			if (!tam_jtree_is_type(cj, TAM_JTREE_OBJECT))
 				continue;
-			dock_json *xj = dock_json_member(cj, "x");
+			tam_jtree *xj = tam_jtree_object_get(cj, "x");
 			if (xj)
-				x = dock_json_get_double(xj);
+				x = tam_jtree_get_double(xj);
 			else
-				x += dock_json_num(cj, "gap", 0.0);
-			double w = dock_json_num(cj, "w", 1.0);
+				x += tam_jtree_num(cj, "gap", 0.0);
+			double w = tam_jtree_num(cj, "w", 1.0);
 			if (w <= 0)
 				w = 1.0;
-			double h = dock_json_num(cj, "h", row_h);
+			double h = tam_jtree_num(cj, "h", row_h);
 			if (h <= 0)
 				h = row_h;
-			double y_off = dock_json_num(cj, "y", 0.0);
+			double y_off = tam_jtree_num(cj, "y", 0.0);
 
 			struct kb_cell *cell = &board->cells[board->cell_count++];
 			memset(cell, 0, sizeof(*cell));
-			g_strlcpy(cell->id, dock_json_str(cj, "id", ""), sizeof(cell->id));
-			const char *lbl = dock_json_str(cj, "label", NULL);
+			g_strlcpy(cell->id, tam_jtree_str(cj, "id", ""), sizeof(cell->id));
+			const char *lbl = tam_jtree_str(cj, "label", NULL);
 			g_strlcpy(cell->label, lbl ? lbl : cell->id, sizeof(cell->label));
-			g_strlcpy(cell->secondary, dock_json_str(cj, "secondaryLabel", ""), sizeof(cell->secondary));
-			g_strlcpy(cell->led, dock_json_str(cj, "led", ""), sizeof(cell->led));
+			g_strlcpy(cell->secondary, tam_jtree_str(cj, "secondaryLabel", ""), sizeof(cell->secondary));
+			g_strlcpy(cell->led, tam_jtree_str(cj, "led", ""), sizeof(cell->led));
 			cell->is_led = cell->led[0] != '\0';
-			dock_json *code_j = dock_json_member(cj, "code");
-			if (code_j && (dock_json_is_type(code_j, DOCK_JSON_INT) ||
-			    dock_json_is_type(code_j, DOCK_JSON_DOUBLE)))
-				cell->code = dock_json_get_int(code_j);
+			tam_jtree *code_j = tam_jtree_object_get(cj, "code");
+			if (code_j && (tam_jtree_is_type(code_j, TAM_JTREE_INT) ||
+			    tam_jtree_is_type(code_j, TAM_JTREE_DOUBLE)))
+				cell->code = tam_jtree_get_int(code_j);
 			else
 				cell->code = -1;
 			cell->is_dead = !cell->is_led && cell->code < 0;
 
-			dock_json *acts = dock_json_member(cj, "actions");
-			if (dock_json_is_type(acts, DOCK_JSON_ARRAY)) {
-				size_t na = dock_json_array_length(acts);
+			tam_jtree *acts = tam_jtree_object_get(cj, "actions");
+			if (tam_jtree_is_type(acts, TAM_JTREE_ARRAY)) {
+				size_t na = tam_jtree_array_length(acts);
 				for (size_t a = 0; a < na && cell->extra_count < KB_MAX_ACTIONS; a++) {
-					dock_json *aj = dock_json_array_get_idx(acts, a);
-					dock_json *ac = dock_json_member(aj, "code");
-					if (ac && dock_json_is_type(ac, DOCK_JSON_INT))
-						cell->extra_codes[cell->extra_count++] = dock_json_get_int(ac);
+					tam_jtree *aj = tam_jtree_array_get_idx(acts, a);
+					tam_jtree *ac = tam_jtree_object_get(aj, "code");
+					if (ac && tam_jtree_is_type(ac, TAM_JTREE_INT))
+						cell->extra_codes[cell->extra_count++] = tam_jtree_get_int(ac);
 				}
 			}
 
@@ -394,7 +394,7 @@ static bool load_board_json(const char *path, struct kb_board *board, bool exact
 		if (y_cursor > board->height_units)
 			board->height_units = y_cursor;
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return board->cell_count > 0;
 }
 
@@ -410,41 +410,41 @@ static bool resolve_board_from_dir(const char *dir, const char *sys_vendor,
 		g_autofree char *fb = g_build_filename(dir, "pc104-standin.json", NULL);
 		return load_board_json(fb, board, false, "fallback");
 	}
-	dock_json *reg = dock_json_parse_strict(raw, len, DOCK_JSON_OBJECT);
-	dock_json *entries = dock_json_member(reg, "layouts");
+	tam_jtree *reg = tam_jtree_parse_strict(raw, len, TAM_JTREE_OBJECT);
+	tam_jtree *entries = tam_jtree_object_get(reg, "layouts");
 	const char *chosen_file = NULL;
 	const char *match_kind = "fallback";
 	bool exact = false;
 
-	if (has_dev && dock_json_is_type(entries, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(entries);
+	if (has_dev && tam_jtree_is_type(entries, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(entries);
 		/* 1. USB vendor:product */
 		for (size_t i = 0; i < n && !chosen_file; i++) {
-			dock_json *e = dock_json_array_get_idx(entries, i);
-			dock_json *m = dock_json_member(e, "match");
-			const char *v = dock_json_str(m, "vendor", "");
-			const char *p = dock_json_str(m, "product", "");
+			tam_jtree *e = tam_jtree_array_get_idx(entries, i);
+			tam_jtree *m = tam_jtree_object_get(e, "match");
+			const char *v = tam_jtree_str(m, "vendor", "");
+			const char *p = tam_jtree_str(m, "product", "");
 			if (*v && *p && !g_ascii_strcasecmp(v, cur_dev.vendor) &&
 			    !g_ascii_strcasecmp(p, cur_dev.product)) {
-				chosen_file = dock_json_str(e, "file", NULL);
+				chosen_file = tam_jtree_str(e, "file", NULL);
 				match_kind = "usb-id";
 				exact = true;
 			}
 		}
 		/* 2. Laptop system SKU + bus + name */
 		for (size_t i = 0; i < n && !chosen_file; i++) {
-			dock_json *e = dock_json_array_get_idx(entries, i);
-			dock_json *m = dock_json_member(e, "match");
-			const char *sv = dock_json_str(m, "systemVendor", "");
-			const char *ss = dock_json_str(m, "systemSku", "");
-			const char *mb = dock_json_str(m, "bus", "");
-			const char *np = dock_json_str(m, "namePattern", "");
+			tam_jtree *e = tam_jtree_array_get_idx(entries, i);
+			tam_jtree *m = tam_jtree_object_get(e, "match");
+			const char *sv = tam_jtree_str(m, "systemVendor", "");
+			const char *ss = tam_jtree_str(m, "systemSku", "");
+			const char *mb = tam_jtree_str(m, "bus", "");
+			const char *np = tam_jtree_str(m, "namePattern", "");
 			if (*sv && *ss && *mb && *np && sys_vendor && sys_sku &&
 			    !g_ascii_strcasecmp(sv, sys_vendor) &&
 			    !g_ascii_strcasecmp(ss, sys_sku) &&
 			    !g_ascii_strcasecmp(mb, cur_dev.bus) &&
 			    !g_ascii_strcasecmp(np, cur_dev.name)) {
-				chosen_file = dock_json_str(e, "file", NULL);
+				chosen_file = tam_jtree_str(e, "file", NULL);
 				match_kind = "system-sku";
 				exact = true;
 			}
@@ -452,14 +452,14 @@ static bool resolve_board_from_dir(const char *dir, const char *sys_vendor,
 		/* 3. Name pattern */
 		g_autofree char *low_name = g_ascii_strdown(cur_dev.name, -1);
 		for (size_t i = 0; i < n && !chosen_file; i++) {
-			dock_json *e = dock_json_array_get_idx(entries, i);
-			dock_json *m = dock_json_member(e, "match");
-			const char *ss = dock_json_str(m, "systemSku", "");
-			const char *np = dock_json_str(m, "namePattern", "");
+			tam_jtree *e = tam_jtree_array_get_idx(entries, i);
+			tam_jtree *m = tam_jtree_object_get(e, "match");
+			const char *ss = tam_jtree_str(m, "systemSku", "");
+			const char *np = tam_jtree_str(m, "namePattern", "");
 			if (!*ss && *np) {
 				g_autofree char *low_np = g_ascii_strdown(np, -1);
 				if (strstr(low_name, low_np)) {
-					chosen_file = dock_json_str(e, "file", NULL);
+					chosen_file = tam_jtree_str(e, "file", NULL);
 					match_kind = "name-pattern";
 					exact = true;
 				}
@@ -470,7 +470,7 @@ static bool resolve_board_from_dir(const char *dir, const char *sys_vendor,
 	g_autofree char *file_path = g_build_filename(dir,
 		chosen_file ? chosen_file : "pc104-standin.json", NULL);
 	bool ok = load_board_json(file_path, board, exact, match_kind);
-	dock_json_put(reg);
+	tam_jtree_put(reg);
 	return ok;
 }
 

@@ -3,40 +3,12 @@
 #define DOCK_UTIL_H
 
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
-
-static inline dock_json *dock_json_member(dock_json *obj, const char *key)
-{
-	dock_json *value = NULL;
-	dock_json_object_get_ex(obj, key, &value);
-	return value;
-}
-
-static inline const char *dock_json_str(dock_json *obj, const char *key,
-	const char *fallback)
-{
-	dock_json *value = dock_json_member(obj, key);
-	if (!dock_json_is_type(value, DOCK_JSON_STRING))
-		return fallback;
-	size_t len = (size_t)dock_json_get_string_len(value);
-	const char *str = dock_json_get_string(value);
-	return str && strlen(str) == len ? str : fallback;
-}
-
-static inline bool dock_same_file(const struct stat *a, const struct stat *b)
-{
-	return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
-		a->st_size == b->st_size &&
-		a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
-		a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-		a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
-		a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-}
 
 static inline atom_widget *dock_button_add(atom_widget *parent, const char *text,
 	atom_cb cb, void *data)
@@ -48,11 +20,6 @@ static inline atom_widget *dock_button_add(atom_widget *parent, const char *text
 	}
 	return button;
 }
-
-double dock_json_num(dock_json *obj, const char *key, double fallback);
-dock_json *dock_json_parse_strict(const char *bytes, size_t len, enum dock_json_kind expected);
-dock_json *dock_json_read_file(const char *path, size_t limit,
-	enum dock_json_kind expected, struct stat *stamp);
 
 /* Progressive bar rows keep the center anchor plus the last keep other
  * controls in layout order. Fills kept[] for count controls; anchor ==

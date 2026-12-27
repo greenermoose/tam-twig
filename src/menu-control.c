@@ -27,8 +27,8 @@ static char *socket_path;
 static int listener = -1;
 static struct peer peers[PEER_LIMIT];
 static dock_menu_cb menu_handler;
-static bool (*open_prompt)(dock_json *, const char *);
-static bool (*show_osd)(dock_json *, const char *);
+static bool (*open_prompt)(tam_jtree *, const char *);
+static bool (*show_osd)(tam_jtree *, const char *);
 static void (*close_menu)(void);
 static dock_shell_cb shell_handler;
 
@@ -132,16 +132,16 @@ void dock_compositor_focused_output(char output[64])
 	compositor_output(false, output);
 }
 
-static dock_json *parse_prompt(const char *text)
+static tam_jtree *parse_prompt(const char *text)
 {
 	size_t size = strlen(text);
 	if (size >= PAYLOAD_LIMIT)
 		return NULL;
-	dock_json *doc = dock_json_parse_n(text, size, 0);
-	bool ok = dock_json_is_type(doc, DOCK_JSON_OBJECT);
+	tam_jtree *doc = tam_jtree_parse_n(text, size, 0);
+	bool ok = tam_jtree_is_type(doc, TAM_JTREE_OBJECT);
 	if (ok)
 		return doc;
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return NULL;
 }
 
@@ -225,21 +225,21 @@ int dock_menu_send_verb(const char *verb, const char *route)
 /* Send one JSON object for the focused output. what names it in messages. */
 static int send_payload(const char *verb, const char *what, const char *payload)
 {
-	dock_json *doc = parse_prompt(payload);
+	tam_jtree *doc = parse_prompt(payload);
 	if (!doc) {
 		fprintf(stderr, "tam-dock: invalid %s JSON\n", what);
 		return 2;
 	}
-	const char *compact = dock_json_format(doc, DOCK_JSON_COMPACT);
+	const char *compact = tam_jtree_format(doc, TAM_JTREE_COMPACT);
 	if (!compact || strlen(compact) >= PAYLOAD_LIMIT) {
-		dock_json_put(doc);
+		tam_jtree_put(doc);
 		fprintf(stderr, "tam-dock: %s is too large\n", what);
 		return 2;
 	}
 	char focused[64] = "";
 	compositor_output(false, focused);
 	g_autofree char *request = g_strdup_printf("\t%s\t%s\t%s\n", verb, focused, compact);
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	g_autofree char *failure = g_strdup_printf("could not open %s", what);
 	return send_request(request, failure);
 }
@@ -344,9 +344,9 @@ static bool dispatch_request(char *request, char *reply, size_t reply_size)
 		*payload++ = 0;
 		if (!output_name_valid(output))
 			return false;
-		dock_json *doc = parse_prompt(payload);
+		tam_jtree *doc = parse_prompt(payload);
 		bool ok = doc && (osd ? show_osd : open_prompt)(doc, output);
-		dock_json_put(doc);
+		tam_jtree_put(doc);
 		return ok;
 	}
 	char *output = strchr(request, '\t');
@@ -447,8 +447,8 @@ static void accept_peers(int fd, unsigned events, void *data)
 }
 
 bool dock_menu_listen(dock_menu_cb menu_cmd,
-	bool (*prompt)(dock_json *, const char *),
-	bool (*osd)(dock_json *, const char *),
+	bool (*prompt)(tam_jtree *, const char *),
+	bool (*osd)(tam_jtree *, const char *),
 	void (*close_current)(void), dock_shell_cb shell_cmd)
 {
 	for (size_t i = 0; i < G_N_ELEMENTS(peers); i++)

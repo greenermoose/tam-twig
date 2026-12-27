@@ -35,18 +35,18 @@ struct menu_prompt {
 	atom_widget *entry, *list, *left_space, *right_space, *edge_space;
 };
 
-static const char *json_text(dock_json *value)
+static const char *json_text(tam_jtree *value)
 {
-	if (!dock_json_is_type(value, DOCK_JSON_STRING))
+	if (!tam_jtree_is_type(value, TAM_JTREE_STRING))
 		return NULL;
-	const char *text = dock_json_get_string(value);
-	size_t len = (size_t)dock_json_get_string_len(value);
+	const char *text = tam_jtree_get_string(value);
+	size_t len = (size_t)tam_jtree_get_string_len(value);
 	return strlen(text) == len && g_utf8_validate(text, len, NULL) ? text : NULL;
 }
 
-static const char *field(dock_json *object, const char *key)
+static const char *field(tam_jtree *object, const char *key)
 {
-	return json_text(dock_json_object_get(object, key));
+	return json_text(tam_jtree_object_get(object, key));
 }
 
 static bool destination_open(struct destination *dest, const char *path, bool done)
@@ -98,16 +98,16 @@ static void option_free(void *data)
 	g_free(row);
 }
 
-static int size_field(dock_json *payload, const char *key, int fallback)
+static int size_field(tam_jtree *payload, const char *key, int fallback)
 {
-	dock_json *value = dock_json_object_get(payload, key);
-	if (!dock_json_is_type(value, DOCK_JSON_INT))
+	tam_jtree *value = tam_jtree_object_get(payload, key);
+	if (!tam_jtree_is_type(value, TAM_JTREE_INT))
 		return fallback;
-	int64_t number = dock_json_get_int64(value);
+	int64_t number = tam_jtree_get_int64(value);
 	return number > 0 ? (int)MIN(number, G_MAXINT) : fallback;
 }
 
-struct menu_prompt *menu_prompt_new(dock_json *payload, const struct menu_prompt *active)
+struct menu_prompt *menu_prompt_new(tam_jtree *payload, const struct menu_prompt *active)
 {
 	const char *mode = field(payload, "mode");
 	if (!mode || (strcmp(mode, "input") && strcmp(mode, "select")))
@@ -122,11 +122,11 @@ struct menu_prompt *menu_prompt_new(dock_json *payload, const struct menu_prompt
 	prompt->options = g_ptr_array_new_with_free_func(option_free);
 	prompt->matches = g_ptr_array_new();
 	if (!prompt->input) {
-		dock_json *options = dock_json_object_get(payload, "options");
-		if (!dock_json_is_type(options, DOCK_JSON_ARRAY))
+		tam_jtree *options = tam_jtree_object_get(payload, "options");
+		if (!tam_jtree_is_type(options, TAM_JTREE_ARRAY))
 			goto invalid;
-		for (size_t i = 0; i < dock_json_array_length(options); i++) {
-			const char *text = json_text(dock_json_array_get_idx(options, i));
+		for (size_t i = 0; i < tam_jtree_array_length(options); i++) {
+			const char *text = json_text(tam_jtree_array_get_idx(options, i));
 			if (!text)
 				goto invalid;
 			g_auto(GStrv) parts = g_strsplit(text, "\t", 3);

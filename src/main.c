@@ -33,7 +33,7 @@
 
 #include <atom/atom.h>
 #include <gio/gdesktopappinfo.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <tam.h>
 /* tam_link, the connection to the applets, came with libtam 0.51.0. */
 #if TAM_VERSION_MAJOR == 0 && TAM_VERSION_MINOR < 51
@@ -154,7 +154,7 @@ static struct {
 	struct atom_output_info outputs[MAX_OUTPUTS];
 	size_t count;
 } desktop_go;
-static dock_json *layout, *settings, *menu_data;
+static tam_jtree *layout, *settings, *menu_data;
 static struct menu_model *catalog;
 static bool bottom, exclusive = true, hidden;
 static const char *edge_override, *output_selection;
@@ -167,18 +167,18 @@ static struct dock *applet_dock;
 static char open_panel_id[64];
 static GPtrArray *menu_callback_data;
 
-static dock_json *member(dock_json *obj, const char *name)
+static tam_jtree *member(tam_jtree *obj, const char *name)
 {
-	dock_json *value = NULL;
-	dock_json_object_get_ex(obj, name, &value);
+	tam_jtree *value = NULL;
+	tam_jtree_object_get_ex(obj, name, &value);
 	return value;
 }
 
-static const char *string(dock_json *obj, const char *name)
+static const char *string(tam_jtree *obj, const char *name)
 {
-	dock_json *value = member(obj, name);
-	return dock_json_is_type(value, DOCK_JSON_STRING) ?
-		dock_json_get_string(value) : "";
+	tam_jtree *value = member(obj, name);
+	return tam_jtree_is_type(value, TAM_JTREE_STRING) ?
+		tam_jtree_get_string(value) : "";
 }
 
 static bool same_file(const struct stat *a, const struct stat *b)
@@ -192,14 +192,14 @@ static bool same_file(const struct stat *a, const struct stat *b)
 }
 
 /* Open without blocking on special files and bound bytes even on a growing file. */
-static dock_json *load_object(const char *path, struct stat *stamp)
+static tam_jtree *load_object(const char *path, struct stat *stamp)
 {
 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
 		return NULL;
 	struct stat info;
 	char *bytes = NULL;
-	dock_json *obj = NULL;
+	tam_jtree *obj = NULL;
 	if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size > FILE_LIMIT)
 		goto out;
 	if (stamp && same_file(stamp, &info))
@@ -229,9 +229,9 @@ static dock_json *load_object(const char *path, struct stat *stamp)
 	if (memchr(bytes, 0, len))
 		goto out;
 	bytes[len] = 0;
-	obj = dock_json_parse_n(bytes, len, 0);
-	if (!dock_json_is_type(obj, DOCK_JSON_OBJECT)) {
-		dock_json_put(obj);
+	obj = tam_jtree_parse_n(bytes, len, 0);
+	if (!tam_jtree_is_type(obj, TAM_JTREE_OBJECT)) {
+		tam_jtree_put(obj);
 		obj = NULL;
 	}
 out:
@@ -383,7 +383,7 @@ static void menu_action(atom_widget *widget, void *data)
 {
 	(void)widget;
 	const char *id = data;
-	dock_json *row = member(menu_data, id);
+	tam_jtree *row = member(menu_data, id);
 	const char *action = string(row, "action"), *target = string(row, "target");
 	if (*action) {
 		run_menu_action(action);
@@ -422,7 +422,7 @@ static void add_menu_button(atom_widget *rows, const char *id, const char *label
 static void add_start_rows(atom_widget *rows, const char *query)
 {
 	bool heading = false;
-	dock_json_object_foreach(menu_data, id, row) {
+	tam_jtree_object_foreach(menu_data, id, row) {
 		const char *label = string(row, "label");
 		if (strcmp(string(row, "parent"), "quicklaunch") ||
 		    !menu_visible(menu_data, menu_runtime_guards(), id) || !menu_matches(row, id, label, query))
@@ -473,15 +473,15 @@ static void add_apps(atom_widget *rows, const char *query)
 		GDesktopAppInfo *entry = G_IS_DESKTOP_APP_INFO(app) ? G_DESKTOP_APP_INFO(app) : NULL;
 		const char *generic = entry ? g_desktop_app_info_get_generic_name(entry) : NULL;
 		const char *const *keywords = entry ? g_desktop_app_info_get_keywords(entry) : NULL;
-		dock_json *row = dock_json_new_object();
-		dock_json *aliases = dock_json_new_array();
+		tam_jtree *row = tam_jtree_new_object();
+		tam_jtree *aliases = tam_jtree_new_array();
 		if (generic)
-			dock_json_array_add(aliases, dock_json_new_string(generic));
+			tam_jtree_array_add(aliases, tam_jtree_new_string(generic));
 		for (size_t i = 0; keywords && keywords[i]; i++)
-			dock_json_array_add(aliases, dock_json_new_string(keywords[i]));
-		dock_json_object_add(row, "aliases", aliases);
+			tam_jtree_array_add(aliases, tam_jtree_new_string(keywords[i]));
+		tam_jtree_object_add(row, "aliases", aliases);
 		bool matches = menu_matches(row, id, name, query);
-		dock_json_put(row);
+		tam_jtree_put(row);
 		if (matches) {
 			char *stable_id = g_strdup(id);
 			g_ptr_array_add(menu_callback_data, stable_id);
@@ -498,13 +498,13 @@ static void add_provider_rows(atom_widget *rows, const char *provider, const cha
 		return;
 	}
 	menu_runtime_provider(provider, false);
-	dock_json *entries = menu_runtime_provider_rows(provider);
-	for (size_t i = 0; entries && i < dock_json_array_length(entries); i++) {
-		dock_json *row = dock_json_array_get_idx(entries, i);
+	tam_jtree *entries = menu_runtime_provider_rows(provider);
+	for (size_t i = 0; entries && i < tam_jtree_array_length(entries); i++) {
+		tam_jtree *row = tam_jtree_array_get_idx(entries, i);
 		const char *label = string(row, "label");
 		if (!menu_matches(row, "", label, query))
 			continue;
-		g_autofree char *marked = dock_json_get_boolean(member(row, "checked")) ?
+		g_autofree char *marked = tam_jtree_get_boolean(member(row, "checked")) ?
 			g_strconcat(label, " ✓", NULL) : NULL;
 		atom_widget *button = atom_button_add(rows, marked ? marked : label);
 		if (button) {
@@ -527,7 +527,7 @@ static void add_menu_rows(atom_widget *rows, const char *route, const char *quer
 		return;
 	}
 	for (int descendants = 0; descendants <= (*query != 0); descendants++) {
-		dock_json_object_foreach(menu_data, id, row) {
+		tam_jtree_object_foreach(menu_data, id, row) {
 			bool child = strcmp(string(row, "parent"), route) == 0;
 			if ((!descendants && !child) ||
 			    (descendants && (child || !menu_descendant(menu_data, id, route))) ||
@@ -541,7 +541,7 @@ static void add_menu_rows(atom_widget *rows, const char *route, const char *quer
 	add_provider_rows(rows, string(member(menu_data, route), "provider"), query);
 	if (!*query)
 		return;
-	dock_json_object_foreach(menu_data, id, row) {
+	tam_jtree_object_foreach(menu_data, id, row) {
 		const char *provider = string(row, "provider");
 		if (*provider && menu_descendant(menu_data, id, route) &&
 		    menu_visible(menu_data, menu_runtime_guards(), id))
@@ -987,8 +987,8 @@ static bool handle_menu_cmd(const char *verb, const char *route,
 	}
 	if (strcmp(verb, "status") == 0) {
 		refresh_catalog();
-		size_t rows = menu_data && dock_json_is_type(menu_data, DOCK_JSON_OBJECT) ?
-			(size_t)dock_json_object_length(menu_data) : 0;
+		size_t rows = menu_data && tam_jtree_is_type(menu_data, TAM_JTREE_OBJECT) ?
+			(size_t)tam_jtree_object_length(menu_data) : 0;
 		snprintf(reply, reply_size, "rows=%zu owner=tam-dock", rows);
 		return true;
 	}
@@ -1007,7 +1007,7 @@ static bool handle_menu_cmd(const char *verb, const char *route,
 	return false;
 }
 
-static bool open_prompt_menu(dock_json *payload, const char *focused)
+static bool open_prompt_menu(tam_jtree *payload, const char *focused)
 {
 	struct dock *dock = find_dock(focused);
 	if (!dock)
@@ -1098,22 +1098,22 @@ static void show_bar_notes(atom_widget *button, void *data)
 	atom_tooltip_show(button, notes);
 }
 
-static dock_json *clock_entry(void);
+static tam_jtree *clock_entry(void);
 static void update_clock(void);
 static void refresh_settings(void);
 
 /* Write fred.clock settings. values is borrowed; NULL cycles the format. */
-static bool save_clock_settings(dock_json *values)
+static bool save_clock_settings(tam_jtree *values)
 {
 	if (!settings_path)
 		return false;
 	/* Read the current document again so another widget's edit is retained. */
 	struct stat stamp = {0};
-	dock_json *latest = load_object(settings_path, &stamp);
-	dock_json *version = member(latest, "version");
-	dock_json *entries = member(latest, "entries");
-	bool valid = dock_json_is_type(version, DOCK_JSON_INT) &&
-		dock_json_get_int(version) == 1 && dock_json_is_type(entries, DOCK_JSON_OBJECT);
+	tam_jtree *latest = load_object(settings_path, &stamp);
+	tam_jtree *version = member(latest, "version");
+	tam_jtree *entries = member(latest, "entries");
+	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
+		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
 	struct stat current;
 	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
 	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
@@ -1128,7 +1128,7 @@ static bool save_clock_settings(dock_json *values)
 				clock_save_format(settings_path, latest,
 					clock_next_format(member(entries, "fred.clock")));
 	}
-	dock_json_put(latest);
+	tam_jtree_put(latest);
 	if (saved) {
 		refresh_settings();
 		update_clock();
@@ -2338,10 +2338,10 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	return true;
 }
 
-static const char *entry_id(dock_json *entry)
+static const char *entry_id(tam_jtree *entry)
 {
-	return dock_json_is_type(entry, DOCK_JSON_STRING) ?
-		dock_json_get_string(entry) : string(entry, "id");
+	return tam_jtree_is_type(entry, TAM_JTREE_STRING) ?
+		tam_jtree_get_string(entry) : string(entry, "id");
 }
 
 static GDesktopAppInfo *pin_info(const char *id)
@@ -2501,8 +2501,8 @@ static const char *const groups[] = { "left", "center", "right" };
 
 static atom_widget *add_group(struct dock *dock, atom_widget *row, size_t group)
 {
-	dock_json *sections = member(layout, "layout");
-	dock_json *entries = member(sections, groups[group]);
+	tam_jtree *sections = member(layout, "layout");
+	tam_jtree *entries = member(sections, groups[group]);
 	if (!sections && group == 1) {
 		atom_widget *clock = add_control(dock, row, "fred.clock");
 		if (clock) {
@@ -2514,14 +2514,14 @@ static atom_widget *add_group(struct dock *dock, atom_widget *row, size_t group)
 		}
 		return clock;
 	}
-	if (!dock_json_is_type(entries, DOCK_JSON_ARRAY))
+	if (!tam_jtree_is_type(entries, TAM_JTREE_ARRAY))
 		return NULL;
 	atom_widget *configured = NULL, *clock = NULL;
 	size_t configured_index = SIZE_MAX, clock_index = SIZE_MAX;
 	const char *wanted = string(layout, "centerAnchor");
-	size_t n = dock_json_array_length(entries);
+	size_t n = tam_jtree_array_length(entries);
 	for (size_t i = 0; i < n && i < GROUP_LIMIT; i++) {
-		const char *id = entry_id(dock_json_array_get_idx(entries, i));
+		const char *id = entry_id(tam_jtree_array_get_idx(entries, i));
 		atom_widget *control = add_control(dock, row, id);
 		if (!control)
 			continue;
@@ -2546,7 +2546,7 @@ static atom_widget *add_group(struct dock *dock, atom_widget *row, size_t group)
 	return configured ? configured : clock;
 }
 
-static dock_json *clock_entry(void)
+static tam_jtree *clock_entry(void)
 {
 	return member(member(settings, "entries"), "fred.clock");
 }
@@ -2555,16 +2555,16 @@ static bool clock_enabled(void)
 {
 	if (hidden)
 		return false;
-	dock_json *sections = member(layout, "layout");
+	tam_jtree *sections = member(layout, "layout");
 	if (!sections)
 		return true;
 	for (size_t i = 0; i < G_N_ELEMENTS(groups); i++) {
-		dock_json *entries = member(sections, groups[i]);
-		if (!dock_json_is_type(entries, DOCK_JSON_ARRAY))
+		tam_jtree *entries = member(sections, groups[i]);
+		if (!tam_jtree_is_type(entries, TAM_JTREE_ARRAY))
 			continue;
-		size_t count = MIN(dock_json_array_length(entries), GROUP_LIMIT);
+		size_t count = MIN(tam_jtree_array_length(entries), GROUP_LIMIT);
 		for (size_t j = 0; j < count; j++)
-			if (!strcmp(entry_id(dock_json_array_get_idx(entries, j)), "fred.clock"))
+			if (!strcmp(entry_id(tam_jtree_array_get_idx(entries, j)), "fred.clock"))
 				return true;
 	}
 	return false;
@@ -2779,11 +2779,11 @@ bool power_request_save(void)
 		return false;
 	/* Read the current document again so another widget's edit is retained. */
 	struct stat stamp = {0};
-	dock_json *latest = load_object(settings_path, &stamp);
-	dock_json *version = member(latest, "version");
-	dock_json *entries = member(latest, "entries");
-	bool valid = dock_json_is_type(version, DOCK_JSON_INT) &&
-		dock_json_get_int(version) == 1 && dock_json_is_type(entries, DOCK_JSON_OBJECT);
+	tam_jtree *latest = load_object(settings_path, &stamp);
+	tam_jtree *version = member(latest, "version");
+	tam_jtree *entries = member(latest, "entries");
+	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
+		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
 	struct stat current;
 	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
 	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
@@ -2794,12 +2794,12 @@ bool power_request_save(void)
 			absent = tam_fs_mkdir_p(dir, 0700);
 		}
 		if (absent || unchanged) {
-			dock_json *values = power_settings_values();
+			tam_jtree *values = power_settings_values();
 			saved = power_save_settings(settings_path, latest, values);
-			dock_json_put(values);
+			tam_jtree_put(values);
 		}
 	}
-	dock_json_put(latest);
+	tam_jtree_put(latest);
 	if (saved)
 		refresh_settings();
 	return saved;
@@ -2813,11 +2813,11 @@ bool tray_request_save(void)
 		return false;
 	/* Read the current document again so another widget's edit is retained. */
 	struct stat stamp = {0};
-	dock_json *latest = load_object(settings_path, &stamp);
-	dock_json *version = member(latest, "version");
-	dock_json *entries = member(latest, "entries");
-	bool valid = dock_json_is_type(version, DOCK_JSON_INT) &&
-		dock_json_get_int(version) == 1 && dock_json_is_type(entries, DOCK_JSON_OBJECT);
+	tam_jtree *latest = load_object(settings_path, &stamp);
+	tam_jtree *version = member(latest, "version");
+	tam_jtree *entries = member(latest, "entries");
+	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
+		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
 	struct stat current;
 	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
 	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
@@ -2828,12 +2828,12 @@ bool tray_request_save(void)
 			absent = tam_fs_mkdir_p(dir, 0700);
 		}
 		if (absent || unchanged) {
-			dock_json *values = tray_settings_values();
+			tam_jtree *values = tray_settings_values();
 			saved = tray_save_settings(settings_path, latest, values);
-			dock_json_put(values);
+			tam_jtree_put(values);
 		}
 	}
-	dock_json_put(latest);
+	tam_jtree_put(latest);
 	if (saved)
 		refresh_settings();
 	return saved;
@@ -2897,15 +2897,15 @@ static atom_widget *gap_add(atom_widget *row)
 /* A center group without a rendered anchor is centered as a unit. */
 static bool has_center_anchor(void)
 {
-	dock_json *sections = member(layout, "layout");
+	tam_jtree *sections = member(layout, "layout");
 	if (!sections)
 		return true;
-	dock_json *entries = member(sections, "center");
-	if (!dock_json_is_type(entries, DOCK_JSON_ARRAY))
+	tam_jtree *entries = member(sections, "center");
+	if (!tam_jtree_is_type(entries, TAM_JTREE_ARRAY))
 		return false;
 	const char *wanted = string(layout, "centerAnchor");
-	for (size_t i = 0; i < dock_json_array_length(entries) && i < GROUP_LIMIT; i++) {
-		const char *id = entry_id(dock_json_array_get_idx(entries, i));
+	for (size_t i = 0; i < tam_jtree_array_length(entries) && i < GROUP_LIMIT; i++) {
+		const char *id = entry_id(tam_jtree_array_get_idx(entries, i));
 		if (strcmp(id, "fred.clock") == 0)
 			return true;
 		if (strcmp(id, wanted) == 0) {
@@ -3191,23 +3191,23 @@ static bool add_dock(struct dock *dock)
 	return true;
 }
 
-static bool valid_layout(dock_json *doc)
+static bool valid_layout(tam_jtree *doc)
 {
 	if (!doc)
 		return false;
-	dock_json *sections = NULL, *position = NULL, *anchor = NULL;
-	bool has_sections = dock_json_object_get_ex(doc, "layout", &sections);
-	bool has_position = dock_json_object_get_ex(doc, "position", &position);
+	tam_jtree *sections = NULL, *position = NULL, *anchor = NULL;
+	bool has_sections = tam_jtree_object_get_ex(doc, "layout", &sections);
+	bool has_position = tam_jtree_object_get_ex(doc, "position", &position);
 	if (!(has_sections || has_position) ||
-	    (has_sections && !dock_json_is_type(sections, DOCK_JSON_OBJECT)) ||
-	    (has_position && position && !dock_json_is_type(position, DOCK_JSON_STRING)) ||
-	    (dock_json_object_get_ex(doc, "centerAnchor", &anchor) &&
-	     !dock_json_is_type(anchor, DOCK_JSON_STRING)))
+	    (has_sections && !tam_jtree_is_type(sections, TAM_JTREE_OBJECT)) ||
+	    (has_position && position && !tam_jtree_is_type(position, TAM_JTREE_STRING)) ||
+	    (tam_jtree_object_get_ex(doc, "centerAnchor", &anchor) &&
+	     !tam_jtree_is_type(anchor, TAM_JTREE_STRING)))
 		return false;
 	for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
-		dock_json *entries = NULL;
-		if (dock_json_object_get_ex(sections, groups[i], &entries) &&
-		    !dock_json_is_type(entries, DOCK_JSON_ARRAY))
+		tam_jtree *entries = NULL;
+		if (tam_jtree_object_get_ex(sections, groups[i], &entries) &&
+		    !tam_jtree_is_type(entries, TAM_JTREE_ARRAY))
 			return false;
 	}
 	return true;
@@ -3215,17 +3215,17 @@ static bool valid_layout(dock_json *doc)
 
 static void refresh_settings(void)
 {
-	dock_json *next = settings_path ? load_object(settings_path, &settings_stamp) : NULL;
-	dock_json *version = member(next, "version");
-	dock_json *entries = member(next, "entries");
-	if (dock_json_is_type(version, DOCK_JSON_INT) && dock_json_get_int(version) == 1 &&
-	    dock_json_is_type(entries, DOCK_JSON_OBJECT) && !dock_json_equal(settings, next)) {
-		dock_json *indicator = member(entries, "tamlinux.indicators");
-		dock_json *version_widget = member(entries, "fred.tamversion");
-		dock_json *previous = member(settings, "entries");
-		bool indicators_changed = !dock_json_equal(indicator,
+	tam_jtree *next = settings_path ? load_object(settings_path, &settings_stamp) : NULL;
+	tam_jtree *version = member(next, "version");
+	tam_jtree *entries = member(next, "entries");
+	if (tam_jtree_is_type(version, TAM_JTREE_INT) && tam_jtree_get_int(version) == 1 &&
+	    tam_jtree_is_type(entries, TAM_JTREE_OBJECT) && !tam_jtree_equal(settings, next)) {
+		tam_jtree *indicator = member(entries, "tamlinux.indicators");
+		tam_jtree *version_widget = member(entries, "fred.tamversion");
+		tam_jtree *previous = member(settings, "entries");
+		bool indicators_changed = !tam_jtree_equal(indicator,
 			member(previous, "tamlinux.indicators"));
-		bool version_changed = !dock_json_equal(version_widget,
+		bool version_changed = !tam_jtree_equal(version_widget,
 			member(previous, "fred.tamversion"));
 		if (indicators_changed || version_changed) {
 			for (size_t i = 0; i < MAX_OUTPUTS; i++)
@@ -3236,28 +3236,28 @@ static void refresh_settings(void)
 			if (version_changed)
 				version_widget_settings(version_widget);
 		}
-		dock_json_put(settings);
+		tam_jtree_put(settings);
 		settings = next;
 	} else {
-		dock_json_put(next);
+		tam_jtree_put(next);
 	}
 }
 
 /* The new layout differs from the current one only in its edge. */
-static bool same_but_edge(dock_json *next)
+static bool same_but_edge(tam_jtree *next)
 {
-	const char *text = dock_json_format(next, DOCK_JSON_COMPACT);
-	dock_json *copy = text ? dock_json_parse_strict(text, strlen(text),
-		DOCK_JSON_OBJECT) : NULL;
+	const char *text = tam_jtree_format(next, TAM_JTREE_COMPACT);
+	tam_jtree *copy = text ? tam_jtree_parse_strict(text, strlen(text),
+		TAM_JTREE_OBJECT) : NULL;
 	if (!copy)
 		return false;
-	dock_json_object_del(copy, "position");
-	dock_json *was = member(layout, "position");
-	if (dock_json_is_type(was, DOCK_JSON_STRING))
-		dock_json_object_add(copy, "position",
-			dock_json_new_string(dock_json_get_string(was)));
-	bool same = dock_json_equal(copy, layout);
-	dock_json_put(copy);
+	tam_jtree_object_del(copy, "position");
+	tam_jtree *was = member(layout, "position");
+	if (tam_jtree_is_type(was, TAM_JTREE_STRING))
+		tam_jtree_object_add(copy, "position",
+			tam_jtree_new_string(tam_jtree_get_string(was)));
+	bool same = tam_jtree_equal(copy, layout);
+	tam_jtree_put(copy);
 	return same;
 }
 
@@ -3283,18 +3283,18 @@ static void move_docks(void)
 static void refresh_layout(void)
 {
 	bool was_bottom = bottom;
-	dock_json *next = layout_path ? load_object(layout_path, &layout_stamp) : NULL;
-	if (valid_layout(next) && !dock_json_equal(next, layout)) {
+	tam_jtree *next = layout_path ? load_object(layout_path, &layout_stamp) : NULL;
+	if (valid_layout(next) && !tam_jtree_equal(next, layout)) {
 		desktop_surface_closed(NULL, NULL);
 		applets_forgive();
 		bool keep = same_but_edge(next);
 		for (size_t i = 0; i < MAX_OUTPUTS && !keep; i++)
 			if (docks[i].window)
 				dock_closed(docks[i].window, &docks[i]);
-		dock_json_put(layout);
+		tam_jtree_put(layout);
 		layout = next;
 	} else {
-		dock_json_put(next);
+		tam_jtree_put(next);
 	}
 	bottom = strcmp(edge_override ? edge_override : string(layout, "position"),
 		"bottom") == 0;
@@ -3386,7 +3386,7 @@ static bool refresh_outputs(void *unused)
 		for (size_t j = 0; j < docks[i].panel_count; j++)
 			present[docks[i].panels[j].kind] = true;
 
-	dock_json *entries = member(settings, "entries");
+	tam_jtree *entries = member(settings, "entries");
 	weather_update(member(entries, WEATHER_ID), present[PANEL_WEATHER]);
 	agents_update(member(entries, AGENTS_ID), present[PANEL_AGENTS]);
 	sysinfo_update(member(entries, SYSINFO_ID), present[PANEL_SYSINFO]);
@@ -3576,19 +3576,19 @@ static bool save_layout_field(const char *position_val, int transparent_val)
 	if (!layout_path)
 		return false;
 	struct stat stamp = {0};
-	dock_json *doc = load_object(layout_path, &stamp);
+	tam_jtree *doc = load_object(layout_path, &stamp);
 	if (!valid_layout(doc)) {
-		dock_json_put(doc);
+		tam_jtree_put(doc);
 		if (layout) {
-			const char *serialized = dock_json_format(layout, DOCK_JSON_COMPACT);
-			doc = serialized ? dock_json_parse_strict(serialized, strlen(serialized),
-				DOCK_JSON_OBJECT) : NULL;
+			const char *serialized = tam_jtree_format(layout, TAM_JTREE_COMPACT);
+			doc = serialized ? tam_jtree_parse_strict(serialized, strlen(serialized),
+				TAM_JTREE_OBJECT) : NULL;
 		} else if (stat(layout_path, &stamp) < 0 && errno == ENOENT) {
 			/* Nothing saved yet: start the file with the edge in use. */
-			doc = dock_json_new_object();
+			doc = tam_jtree_new_object();
 			if (doc)
-				dock_json_object_add(doc, "position",
-					dock_json_new_string(bottom ? "bottom" : "top"));
+				tam_jtree_object_add(doc, "position",
+					tam_jtree_new_string(bottom ? "bottom" : "top"));
 		} else {
 			return false;
 		}
@@ -3596,11 +3596,11 @@ static bool save_layout_field(const char *position_val, int transparent_val)
 			return false;
 	}
 	if (position_val)
-		dock_json_object_add(doc, "position", dock_json_new_string(position_val));
+		tam_jtree_object_add(doc, "position", tam_jtree_new_string(position_val));
 	if (transparent_val >= 0)
-		dock_json_object_add(doc, "transparent",
-			dock_json_new_boolean(transparent_val != 0));
-	const char *json = dock_json_format(doc, DOCK_JSON_PRETTY_SPACED);
+		tam_jtree_object_add(doc, "transparent",
+			tam_jtree_new_boolean(transparent_val != 0));
+	const char *json = tam_jtree_format(doc, TAM_JTREE_PRETTY_SPACED);
 	g_autofree char *bytes = json ? g_strdup_printf("%s\n", json) : NULL;
 	bool ok = false;
 	if (bytes) {
@@ -3609,7 +3609,7 @@ static bool save_layout_field(const char *position_val, int transparent_val)
 			ok = tam_fs_write_atomic(layout_path, bytes, strlen(bytes),
 				TAM_FS_KEEP_MODE, 0600) >= 0;
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	if (ok) {
 		memset(&layout_stamp, 0, sizeof(layout_stamp));
 		refresh_outputs(NULL);
@@ -3688,9 +3688,9 @@ static bool handle_shell_cmd(const char *focused, int argc,
 	}
 
 	if (strcmp(method, "toggleBarTransparency") == 0) {
-		dock_json *cur = member(layout, "transparent");
-		bool next = !(dock_json_is_type(cur, DOCK_JSON_BOOL) &&
-			dock_json_get_boolean(cur));
+		tam_jtree *cur = member(layout, "transparent");
+		bool next = !(tam_jtree_is_type(cur, TAM_JTREE_BOOL) &&
+			tam_jtree_get_boolean(cur));
 		save_layout_field(NULL, next ? 1 : 0);
 		g_strlcpy(reply, next ? "transparent" : "opaque", reply_size);
 		return true;
@@ -3839,19 +3839,19 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "unknown", reply_size);
 			return true;
 		}
-		dock_json *groups = member(layout, "layout");
-		dock_json *list = member(groups, section);
-		if (!dock_json_is_type(list, DOCK_JSON_ARRAY)) {
+		tam_jtree *groups = member(layout, "layout");
+		tam_jtree *list = member(groups, section);
+		if (!tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
 			g_strlcpy(reply, "unknown", reply_size);
 			return true;
 		}
 		long seen = 0;
 		const char *picked = NULL;
-		size_t n = (size_t)dock_json_array_length(list);
+		size_t n = (size_t)tam_jtree_array_length(list);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *item = dock_json_array_get_idx(list, i);
-			const char *id = dock_json_is_type(item, DOCK_JSON_STRING) ?
-				dock_json_get_string(item) : string(item, "id");
+			tam_jtree *item = tam_jtree_array_get_idx(list, i);
+			const char *id = tam_jtree_is_type(item, TAM_JTREE_STRING) ?
+				tam_jtree_get_string(item) : string(item, "id");
 			if (!is_bar_panel_id(id))
 				continue;
 			seen++;
@@ -3876,7 +3876,7 @@ static bool handle_shell_cmd(const char *focused, int argc,
 	return false;
 }
 
-static bool show_osd(dock_json *request, const char *focused)
+static bool show_osd(tam_jtree *request, const char *focused)
 {
 	return osd_show(request, focused, bottom);
 }
@@ -4132,10 +4132,10 @@ int main(int argc, char **argv)
 		version_widget_stop();
 	}
 	menu_model_free(catalog);
-	dock_json_put(layout);
+	tam_jtree_put(layout);
 	free(hidden_path);
 	free(layout_path);
 	free(settings_path);
-	dock_json_put(settings);
+	tam_jtree_put(settings);
 	return status;
 }

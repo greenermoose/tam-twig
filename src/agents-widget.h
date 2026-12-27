@@ -3,7 +3,7 @@
 #define DOCK_AGENTS_WIDGET_H
 
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 #define AGENTS_ID "fred.agents"
@@ -11,7 +11,7 @@
 
 void agents_start(void (*changed)(void));
 void agents_stop(void);
-void agents_update(dock_json *settings, bool enabled);
+void agents_update(tam_jtree *settings, bool enabled);
 bool agents_visible(void);
 bool agents_alarming(void);
 const char *agents_tooltip(void);

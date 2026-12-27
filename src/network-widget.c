@@ -703,99 +703,99 @@ static bool load_fixture(void)
 	const char *path = getenv("TAMLINUX_NETWORK_FIXTURE");
 	if (!path || !*path)
 		return false;
-	dock_json *doc = dock_json_read_file(path, OUTPUT_LIMIT, DOCK_JSON_OBJECT, NULL);
+	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
 	memset(&status, 0, sizeof(status));
 	memset(&details, 0, sizeof(details));
 	memset(&band, 0, sizeof(band));
-	dock_copy(status.kind, dock_json_str(doc, "kind", "disconnected"), sizeof(status.kind));
-	dock_copy(status.label, dock_json_str(doc, "label", ""), sizeof(status.label));
-	status.strength = (int)dock_json_num(doc, "signal", -1);
-	dock_copy(status.frequency, dock_json_str(doc, "frequency", ""), sizeof(status.frequency));
-	const char *iface = dock_json_str(doc, "iface", "");
+	dock_copy(status.kind, tam_jtree_str(doc, "kind", "disconnected"), sizeof(status.kind));
+	dock_copy(status.label, tam_jtree_str(doc, "label", ""), sizeof(status.label));
+	status.strength = (int)tam_jtree_num(doc, "signal", -1);
+	dock_copy(status.frequency, tam_jtree_str(doc, "frequency", ""), sizeof(status.frequency));
+	const char *iface = tam_jtree_str(doc, "iface", "");
 	if (*iface) {
 		details.present = true;
 		dock_copy(details.iface, iface, sizeof(details.iface));
-		dock_copy(details.type, dock_json_str(doc, "type", status.kind), sizeof(details.type));
-		dock_copy(details.ip, dock_json_str(doc, "ip", ""), sizeof(details.ip));
-		dock_copy(details.gateway, dock_json_str(doc, "gateway", ""), sizeof(details.gateway));
-		dock_copy(details.ssid, dock_json_str(doc, "ssid", ""), sizeof(details.ssid));
-		dock_copy(details.speed, dock_json_str(doc, "speed", ""), sizeof(details.speed));
-		details.has_rx = dock_json_member(doc, "rx_bytes") != NULL;
-		details.rx_bytes = dock_json_num(doc, "rx_bytes", 0);
-		details.tx_bytes = dock_json_num(doc, "tx_bytes", 0);
-		dock_json *rp = dock_json_member(doc, "router_ping_ms");
+		dock_copy(details.type, tam_jtree_str(doc, "type", status.kind), sizeof(details.type));
+		dock_copy(details.ip, tam_jtree_str(doc, "ip", ""), sizeof(details.ip));
+		dock_copy(details.gateway, tam_jtree_str(doc, "gateway", ""), sizeof(details.gateway));
+		dock_copy(details.ssid, tam_jtree_str(doc, "ssid", ""), sizeof(details.ssid));
+		dock_copy(details.speed, tam_jtree_str(doc, "speed", ""), sizeof(details.speed));
+		details.has_rx = tam_jtree_object_get(doc, "rx_bytes") != NULL;
+		details.rx_bytes = tam_jtree_num(doc, "rx_bytes", 0);
+		details.tx_bytes = tam_jtree_num(doc, "tx_bytes", 0);
+		tam_jtree *rp = tam_jtree_object_get(doc, "router_ping_ms");
 		if (rp) {
 			details.has_router_key = true;
-			if (dock_json_is_type(rp, DOCK_JSON_STRING))
-				dock_copy(details.router_ping_raw, dock_json_get_string(rp),
+			if (tam_jtree_is_type(rp, TAM_JTREE_STRING))
+				dock_copy(details.router_ping_raw, tam_jtree_get_string(rp),
 					sizeof(details.router_ping_raw));
-			else if (dock_json_is_type(rp, DOCK_JSON_DOUBLE) ||
-				 dock_json_is_type(rp, DOCK_JSON_INT))
+			else if (tam_jtree_is_type(rp, TAM_JTREE_DOUBLE) ||
+				 tam_jtree_is_type(rp, TAM_JTREE_INT))
 				snprintf(details.router_ping_raw, sizeof(details.router_ping_raw),
-					"%g", dock_json_get_double(rp));
+					"%g", tam_jtree_get_double(rp));
 		}
-		dock_json *ip = dock_json_member(doc, "internet_ping_ms");
+		tam_jtree *ip = tam_jtree_object_get(doc, "internet_ping_ms");
 		if (ip) {
 			details.has_internet_key = true;
-			if (dock_json_is_type(ip, DOCK_JSON_NULL))
+			if (tam_jtree_is_type(ip, TAM_JTREE_NULL))
 				details.internet_ping_raw[0] = '\0';
-			else if (dock_json_is_type(ip, DOCK_JSON_STRING))
-				dock_copy(details.internet_ping_raw, dock_json_get_string(ip),
+			else if (tam_jtree_is_type(ip, TAM_JTREE_STRING))
+				dock_copy(details.internet_ping_raw, tam_jtree_get_string(ip),
 					sizeof(details.internet_ping_raw));
 			else
 				snprintf(details.internet_ping_raw, sizeof(details.internet_ping_raw),
-					"%g", dock_json_get_double(ip));
+					"%g", tam_jtree_get_double(ip));
 		}
 	}
-	dock_json *b = dock_json_member(doc, "band");
-	if (dock_json_is_type(b, DOCK_JSON_OBJECT)) {
-		dock_copy(band.band, dock_json_str(b, "current", ""), sizeof(band.band));
-		dock_copy(band.selected, dock_json_str(b, "selected", "auto"), sizeof(band.selected));
-		dock_json *av = dock_json_member(b, "available");
-		if (dock_json_is_type(av, DOCK_JSON_ARRAY)) {
-			size_t n = dock_json_array_length(av);
+	tam_jtree *b = tam_jtree_object_get(doc, "band");
+	if (tam_jtree_is_type(b, TAM_JTREE_OBJECT)) {
+		dock_copy(band.band, tam_jtree_str(b, "current", ""), sizeof(band.band));
+		dock_copy(band.selected, tam_jtree_str(b, "selected", "auto"), sizeof(band.selected));
+		tam_jtree *av = tam_jtree_object_get(b, "available");
+		if (tam_jtree_is_type(av, TAM_JTREE_ARRAY)) {
+			size_t n = tam_jtree_array_length(av);
 			for (size_t i = 0; i < n && band.available_count < TAM_ARRAY_LEN(band.available); i++) {
-				dock_json *item = dock_json_array_get_idx(av, i);
-				if (!dock_json_is_type(item, DOCK_JSON_STRING))
+				tam_jtree *item = tam_jtree_array_get_idx(av, i);
+				if (!tam_jtree_is_type(item, TAM_JTREE_STRING))
 					continue;
 				dock_copy(band.available[band.available_count],
-					dock_json_get_string(item), sizeof(band.available[0]));
+					tam_jtree_get_string(item), sizeof(band.available[0]));
 				band.available_count++;
 			}
 		}
 	}
-	dock_copy(dns_provider, dock_json_str(doc, "dns", "DHCP"), sizeof(dns_provider));
-	wifi_station = dock_json_get_boolean(dock_json_member(doc, "wifi_station")) ||
-		dock_json_member(doc, "wifi_station") == NULL;
-	dock_json *we = dock_json_member(doc, "wifi_enabled");
-	wifi_enabled = we ? dock_json_get_boolean(we) : true;
-	dock_json *nm = dock_json_member(doc, "nm_available");
-	nm_available = nm ? dock_json_get_boolean(nm) : true;
+	dock_copy(dns_provider, tam_jtree_str(doc, "dns", "DHCP"), sizeof(dns_provider));
+	wifi_station = tam_jtree_get_boolean(tam_jtree_object_get(doc, "wifi_station")) ||
+		tam_jtree_object_get(doc, "wifi_station") == NULL;
+	tam_jtree *we = tam_jtree_object_get(doc, "wifi_enabled");
+	wifi_enabled = we ? tam_jtree_get_boolean(we) : true;
+	tam_jtree *nm = tam_jtree_object_get(doc, "nm_available");
+	nm_available = nm ? tam_jtree_get_boolean(nm) : true;
 	clear_wifi();
 	if (!wifi_nets)
 		wifi_nets = dock_list_new(free_wifi_net);
-	dock_json *nets = dock_json_member(doc, "networks");
-	if (dock_json_is_type(nets, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(nets);
+	tam_jtree *nets = tam_jtree_object_get(doc, "networks");
+	if (tam_jtree_is_type(nets, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(nets);
 		for (size_t i = 0; i < n && i < WIFI_LIST_LIMIT; i++) {
-			dock_json *row = dock_json_array_get_idx(nets, i);
-			if (!dock_json_is_type(row, DOCK_JSON_OBJECT))
+			tam_jtree *row = tam_jtree_array_get_idx(nets, i);
+			if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 				continue;
 			struct wifi_net *net = calloc(1, sizeof(struct wifi_net));
-			dock_copy(net->ssid, dock_json_str(row, "ssid", ""), sizeof(net->ssid));
-			net->strength = (int)dock_json_num(row, "signal", 0);
-			dock_copy(net->security, dock_json_str(row, "security", ""), sizeof(net->security));
-			net->connected = dock_json_get_boolean(dock_json_member(row, "connected"));
-			net->known = dock_json_get_boolean(dock_json_member(row, "known"));
+			dock_copy(net->ssid, tam_jtree_str(row, "ssid", ""), sizeof(net->ssid));
+			net->strength = (int)tam_jtree_num(row, "signal", 0);
+			dock_copy(net->security, tam_jtree_str(row, "security", ""), sizeof(net->security));
+			net->connected = tam_jtree_get_boolean(tam_jtree_object_get(row, "connected"));
+			net->known = tam_jtree_get_boolean(tam_jtree_object_get(row, "known"));
 			dock_list_add(wifi_nets, net);
 		}
 		dock_list_sort(wifi_nets, cmp_wifi);
 	}
 	apply_throughput(&details);
 	apply_ping(&details);
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 	return true;
 }
@@ -827,9 +827,9 @@ static void route_done(tam_exec_result_t *res, void *data)
 	clear_job(JOB_STATUS);
 	if (!res)
 		return;
-	dock_json *routes = !res->exit_code && !res->truncated ?
-		dock_json_parse_strict(res->stdout_buf, res->stdout_len, DOCK_JSON_ARRAY) : NULL;
-	const char *iface = dock_json_str(dock_json_array_get_idx(routes, 0), "dev", "");
+	tam_jtree *routes = !res->exit_code && !res->truncated ?
+		tam_jtree_parse_strict(res->stdout_buf, res->stdout_len, TAM_JTREE_ARRAY) : NULL;
+	const char *iface = tam_jtree_str(tam_jtree_array_get_idx(routes, 0), "dev", "");
 	memset(&status, 0, sizeof status);
 	status.strength = -1;
 	dock_copy(route_iface, iface, sizeof route_iface);
@@ -845,7 +845,7 @@ static void route_done(tam_exec_result_t *res, void *data)
 		apply_throughput(NULL);
 		apply_ping(NULL);
 	}
-	dock_json_put(routes);
+	tam_jtree_put(routes);
 	publish();
 	if (open_panel && !open_panel->pass_entry)
 		render_panel();
@@ -1903,7 +1903,7 @@ const char *network_tooltip(void)
 	return tooltip ? tooltip : "Disconnected\n\ntamlinux.network v" NETWORK_VERSION;
 }
 
-void network_update(dock_json *settings, bool active)
+void network_update(tam_jtree *settings, bool active)
 {
 	(void)settings;
 	bool was = enabled;

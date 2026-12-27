@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #include "notify-server.h"
 #include "dock-bus.h"
-#include "dock-json.h"
+#include <tam_jtree.h>
 
 #include <glib.h>
 #include <tam.h>
@@ -155,23 +155,23 @@ static char **exec_words(const char *json)
 	size_t size = json ? strlen(json) : 0;
 	if (!size || size > EXEC_BYTES)
 		return NULL;
-	dock_json *doc = dock_json_parse_n(json, size, 2);
-	size_t count = dock_json_is_type(doc, DOCK_JSON_ARRAY) ? dock_json_array_length(doc) : 0;
+	tam_jtree *doc = tam_jtree_parse_n(json, size, 2);
+	size_t count = tam_jtree_is_type(doc, TAM_JTREE_ARRAY) ? tam_jtree_array_length(doc) : 0;
 	char **words = NULL;
 	if (count && count <= EXEC_ARGS) {
 		words = g_new0(char *, count + 1);
 		for (size_t i = 0; i < count; i++) {
-			dock_json *word = dock_json_array_get_idx(doc, i);
-			const char *text = dock_json_is_type(word, DOCK_JSON_STRING) ?
-				dock_json_get_string(word) : NULL;
-			if (!text || strlen(text) != dock_json_get_string_len(word) || (!i && !*text)) {
+			tam_jtree *word = tam_jtree_array_get_idx(doc, i);
+			const char *text = tam_jtree_is_type(word, TAM_JTREE_STRING) ?
+				tam_jtree_get_string(word) : NULL;
+			if (!text || strlen(text) != tam_jtree_get_string_len(word) || (!i && !*text)) {
 				g_clear_pointer(&words, g_strfreev);
 				break;
 			}
 			words[i] = g_strdup(text);
 		}
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return words;
 }
 

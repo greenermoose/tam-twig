@@ -19,7 +19,7 @@ static bool valid_day(const char *key)
 	return g_date_valid_dmy(atoi(key + 8), atoi(key + 5), atoi(key));
 }
 
-bool clock_event_on_day(dock_json *event, const char *day)
+bool clock_event_on_day(tam_jtree *event, const char *day)
 {
 	const char *start = string(event, "dateKey", "");
 	const char *end = string(event, "endDateKey", start);
@@ -27,11 +27,11 @@ bool clock_event_on_day(dock_json *event, const char *day)
 		strcmp(start, day) <= 0 && strcmp(day, end) <= 0;
 }
 
-int clock_week_start(dock_json *entry)
+int clock_week_start(tam_jtree *entry)
 {
-	dock_json *field = member(entry, "weekStartDay");
-	if (dock_json_is_type(field, DOCK_JSON_INT)) {
-		int day = dock_json_get_int(field) % 7;
+	tam_jtree *field = member(entry, "weekStartDay");
+	if (tam_jtree_is_type(field, TAM_JTREE_INT)) {
+		int day = tam_jtree_get_int(field) % 7;
 		return (day + 7) % 7;
 	}
 	g_autofree char *name = g_ascii_strdown(string(entry, "weekStartDay", ""), -1);
@@ -56,15 +56,15 @@ int clock_week_start(dock_json *entry)
 	return 1;
 }
 
-static char *setting_text(dock_json *value)
+static char *setting_text(tam_jtree *value)
 {
-	if (!value || dock_json_is_type(value, DOCK_JSON_NULL))
+	if (!value || tam_jtree_is_type(value, TAM_JTREE_NULL))
 		return g_strdup("");
-	if (dock_json_is_type(value, DOCK_JSON_INT))
-		return g_strdup_printf("%" PRId64, dock_json_get_int64(value));
-	if (!dock_json_is_type(value, DOCK_JSON_STRING))
+	if (tam_jtree_is_type(value, TAM_JTREE_INT))
+		return g_strdup_printf("%" PRId64, tam_jtree_get_int64(value));
+	if (!tam_jtree_is_type(value, TAM_JTREE_STRING))
 		return g_strdup("");
-	return g_strstrip(g_strdup(dock_json_get_string(value)));
+	return g_strstrip(g_strdup(tam_jtree_get_string(value)));
 }
 
 static bool all_digits(const char *s, size_t max)
@@ -78,7 +78,7 @@ static bool all_digits(const char *s, size_t max)
 	return true;
 }
 
-int clock_birth_year(dock_json *value, int current_year)
+int clock_birth_year(tam_jtree *value, int current_year)
 {
 	g_autofree char *text = setting_text(value);
 	if (strlen(text) != 4 || !all_digits(text, 4))
@@ -87,7 +87,7 @@ int clock_birth_year(dock_json *value, int current_year)
 	return year > current_year || year < current_year - 120 ? 0 : year;
 }
 
-int clock_life_expectancy(dock_json *value)
+int clock_life_expectancy(tam_jtree *value)
 {
 	g_autofree char *text = setting_text(value);
 	if (!all_digits(text, 9))
@@ -151,7 +151,7 @@ bool clock_time_ok(const char *t)
 		atoi(t) <= 23 && atoi(t + 3) <= 59;
 }
 
-char *clock_agenda_markdown(dock_json *events, const char *day, const char *account)
+char *clock_agenda_markdown(tam_jtree *events, const char *day, const char *account)
 {
 	if (!day || !valid_day(day))
 		return NULL;
@@ -161,13 +161,13 @@ char *clock_agenda_markdown(dock_json *events, const char *day, const char *acco
 	g_string_append_printf(md, "### %s\n\n", title);
 	bool any = false;
 	for (size_t i = 0; i < event_count(events); i++) {
-		dock_json *ev = dock_json_array_get_idx(events, i);
+		tam_jtree *ev = tam_jtree_array_get_idx(events, i);
 		if (!clock_event_on_day(ev, day) ||
 		    (account && strcmp(account, string(ev, "account", ""))))
 			continue;
 		const char *time_text = string(ev, "timeStr", "");
 		if (!*time_text)
-			time_text = dock_json_get_boolean(member(ev, "allDay")) ? "All Day" : "";
+			time_text = tam_jtree_get_boolean(member(ev, "allDay")) ? "All Day" : "";
 		const char *summary = string(ev, "summary", "");
 		const char *url = string(ev, "meetingUrl", "");
 		const char *location = string(ev, "location", "");
@@ -503,16 +503,16 @@ static void free_accounts(atom_widget *dropdown, void *data)
 	g_ptr_array_unref(data);
 }
 
-static bool account_matches(struct agenda *agenda, dock_json *event)
+static bool account_matches(struct agenda *agenda, tam_jtree *event)
 {
 	return !agenda->account || !strcmp(agenda->account, string(event, "account", ""));
 }
 
 /* ---- Settings written back through the dock: week start and the life bar. */
-static bool save_values(struct agenda *agenda, dock_json *values)
+static bool save_values(struct agenda *agenda, tam_jtree *values)
 {
 	bool saved = agenda->save && agenda->save(values);
-	dock_json_put(values);
+	tam_jtree_put(values);
 	if (!saved)
 		set_message(agenda, "Could not save the calendar settings.");
 	return saved;
@@ -524,8 +524,8 @@ static void set_week_start(struct agenda *agenda, unsigned next)
 	next = next ? 1 : 0;
 	if (agenda->week_start == next)
 		return;
-	dock_json *values = dock_json_new_object();
-	dock_json_object_add(values, "weekStartDay", dock_json_new_string(names[next]));
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree_object_add(values, "weekStartDay", tam_jtree_new_string(names[next]));
 	/* Applied here as well, so the grid follows even without a layout entry. */
 	save_values(agenda, values);
 	agenda->week_start = next;
@@ -608,16 +608,16 @@ static void commit_life(atom_widget *widget, void *data)
 	struct agenda *agenda = data;
 	if (!agenda->born || !agenda->span)
 		return;
-	dock_json *born_text = dock_json_new_string(atom_entry_text_get(agenda->born));
-	dock_json *span_text = dock_json_new_string(atom_entry_text_get(agenda->span));
+	tam_jtree *born_text = tam_jtree_new_string(atom_entry_text_get(agenda->born));
+	tam_jtree *span_text = tam_jtree_new_string(atom_entry_text_get(agenda->span));
 	int born = clock_birth_year(born_text, current_year(agenda));
 	int span = clock_life_expectancy(span_text);
-	dock_json_put(born_text);
-	dock_json_put(span_text);
+	tam_jtree_put(born_text);
+	tam_jtree_put(span_text);
 	if (born != agenda->birth_year || span != agenda->expectancy) {
-		dock_json *values = dock_json_new_object();
-		dock_json_object_add(values, "birthYear", dock_json_new_int(born));
-		dock_json_object_add(values, "lifeExpectancy", dock_json_new_int(span));
+		tam_jtree *values = tam_jtree_new_object();
+		tam_jtree_object_add(values, "birthYear", tam_jtree_new_int(born));
+		tam_jtree_object_add(values, "lifeExpectancy", tam_jtree_new_int(span));
 		if (save_values(agenda, values)) {
 			agenda->birth_year = born;
 			agenda->expectancy = span;
@@ -631,8 +631,8 @@ static void clear_life(struct agenda *agenda)
 {
 	if (agenda->birth_year <= 0)
 		return;
-	dock_json *values = dock_json_new_object();
-	dock_json_object_add(values, "birthYear", dock_json_new_int(0));
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree_object_add(values, "birthYear", tam_jtree_new_int(0));
 	if (save_values(agenda, values))
 		agenda->birth_year = 0;
 	end_editing(agenda);
@@ -1274,7 +1274,7 @@ static void free_cal_grid(atom_widget *widget, void *data)
 	g_free(data);
 }
 
-static atom_widget *calendar_grid(atom_widget *parent, struct agenda *agenda, dock_json *events)
+static atom_widget *calendar_grid(atom_widget *parent, struct agenda *agenda, tam_jtree *events)
 {
 	struct cal_grid *g = g_new0(struct cal_grid, 1);
 	g->agenda = agenda;
@@ -1317,7 +1317,7 @@ static atom_widget *calendar_grid(atom_widget *parent, struct agenda *agenda, do
 			cell->is_selected = !strcmp(key, selected);
 
 			for (size_t i = 0; i < n_ev && cell->dot_count < 4; i++) {
-				dock_json *ev = dock_json_array_get_idx(events, i);
+				tam_jtree *ev = tam_jtree_array_get_idx(events, i);
 				if (!clock_event_on_day(ev, key) || !account_matches(agenda, ev))
 					continue;
 				const char *cs = string(ev, "color", "");
@@ -1353,7 +1353,7 @@ static atom_widget *calendar_grid(atom_widget *parent, struct agenda *agenda, do
 }
 
 /* manage-event.lua deletes from local.ics only, so other files keep their events. */
-static bool from_local_ics(dock_json *event)
+static bool from_local_ics(tam_jtree *event)
 {
 	const char *path = string(event, "localPath", "");
 	const char *local_ics = clock_local_ics();
@@ -1370,10 +1370,10 @@ static void free_text(atom_widget *widget, void *data)
 	g_free(atom_data_get(widget));
 }
 
-static void event_row(atom_widget *parent, struct agenda *agenda, dock_json *event)
+static void event_row(atom_widget *parent, struct agenda *agenda, tam_jtree *event)
 {
 	const char *time_text = string(event, "timeStr",
-		dock_json_get_boolean(member(event, "allDay")) ? "All Day" : "");
+		tam_jtree_get_boolean(member(event, "allDay")) ? "All Day" : "");
 	const char *summary = string(event, "summary", "Event");
 	const char *account = string(event, "account", "");
 	const char *location = string(event, "location", "");
@@ -1384,7 +1384,7 @@ static void event_row(atom_widget *parent, struct agenda *agenda, dock_json *eve
 		*location ? "\n" : "", location, NULL);
 	atom_label_wrap_set(atom_label_add(parent, line), true);
 	bool join = clock_meeting_url_ok(url);
-	bool removable = !clock_offline() && dock_json_get_boolean(member(event, "isLocal")) &&
+	bool removable = !clock_offline() && tam_jtree_get_boolean(member(event, "isLocal")) &&
 		uid_ok(uid) && from_local_ics(event);
 	if (!join && !removable)
 		return;
@@ -1652,8 +1652,8 @@ static atom_widget *add_hdr_widget(atom_widget *parent, struct agenda *agenda,
 
 static void save_bool_setting(struct agenda *agenda, const char *key, bool val)
 {
-	dock_json *values = dock_json_new_object();
-	dock_json_object_add(values, key, dock_json_new_boolean(val));
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree_object_add(values, key, tam_jtree_new_boolean(val));
 	save_values(agenda, values);
 }
 
@@ -1992,7 +1992,7 @@ static bool render_agenda(struct agenda *agenda)
 	atom_box_padding_set(col, 3);
 	atom_widget *mid = section(fixed, agenda, true);
 
-	dock_json *events = clock_cached_events();
+	tam_jtree *events = clock_cached_events();
 	atom_widget *grid_canvas = calendar_grid(mid, agenda, events);
 
 	atom_widget *nav = atom_box_add(mid, ATOM_HORIZONTAL);
@@ -2060,7 +2060,7 @@ static bool render_agenda(struct agenda *agenda)
 	g_ptr_array_add(accounts, g_strdup("All calendars"));
 	size_t selected = 0;
 	for (size_t i = 0; i < event_count(events); i++) {
-		const char *account = string(dock_json_array_get_idx(events, i), "account", "");
+		const char *account = string(tam_jtree_array_get_idx(events, i), "account", "");
 		if (*account && !has_account(accounts, account)) {
 			if (!g_strcmp0(account, agenda->account))
 				selected = accounts->len;
@@ -2084,7 +2084,7 @@ static bool render_agenda(struct agenda *agenda)
 	g_autofree char *key = g_date_time_format(agenda->day, "%F");
 	bool any = false;
 	for (size_t i = 0; i < event_count(events); i++) {
-		dock_json *event = dock_json_array_get_idx(events, i);
+		tam_jtree *event = tam_jtree_array_get_idx(events, i);
 		if (!clock_event_on_day(event, key) || !account_matches(agenda, event))
 			continue;
 		event_row(bottom, agenda, event);
@@ -2095,7 +2095,7 @@ static bool render_agenda(struct agenda *agenda)
 	return previous && next && today_btn;
 }
 
-bool clock_agenda(atom_widget *parent, dock_json *entry, clock_save_fn save,
+bool clock_agenda(atom_widget *parent, tam_jtree *entry, clock_save_fn save,
 	void (*close)(void))
 {
 	struct agenda *agenda = g_new0(struct agenda, 1);
@@ -2107,12 +2107,12 @@ bool clock_agenda(atom_widget *parent, dock_json *entry, clock_save_fn save,
 	agenda->week_start = clock_week_start(entry);
 	agenda->birth_year = clock_birth_year(member(entry, "birthYear"), current_year(agenda));
 	agenda->expectancy = clock_life_expectancy(member(entry, "lifeExpectancy"));
-	dock_json *sy = member(entry, "showYearBar");
-	agenda->show_year_bar = dock_json_is_type(sy, DOCK_JSON_BOOL) ? dock_json_get_boolean(sy) : true;
-	dock_json *sl = member(entry, "showLifeBar");
-	agenda->show_life_bar = dock_json_is_type(sl, DOCK_JSON_BOOL) ? dock_json_get_boolean(sl) : true;
-	dock_json *sw = member(entry, "showWeekNumbers");
-	agenda->show_week_numbers = dock_json_is_type(sw, DOCK_JSON_BOOL) ? dock_json_get_boolean(sw) : true;
+	tam_jtree *sy = member(entry, "showYearBar");
+	agenda->show_year_bar = tam_jtree_is_type(sy, TAM_JTREE_BOOL) ? tam_jtree_get_boolean(sy) : true;
+	tam_jtree *sl = member(entry, "showLifeBar");
+	agenda->show_life_bar = tam_jtree_is_type(sl, TAM_JTREE_BOOL) ? tam_jtree_get_boolean(sl) : true;
+	tam_jtree *sw = member(entry, "showWeekNumbers");
+	agenda->show_week_numbers = tam_jtree_is_type(sw, TAM_JTREE_BOOL) ? tam_jtree_get_boolean(sw) : true;
 	agenda->save = save;
 	agenda->close = close;
 	agenda->root = parent;

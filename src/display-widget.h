@@ -3,7 +3,7 @@
 #define DOCK_DISPLAY_WIDGET_H
 
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 #define DISPLAY_ID "tamlinux.display"
@@ -11,7 +11,7 @@
 
 void display_start(void (*changed)(void));
 void display_stop(void);
-void display_update(dock_json *settings, bool enabled);
+void display_update(tam_jtree *settings, bool enabled);
 bool display_visible(void);
 const char *display_label(void);
 const char *display_tooltip(void);

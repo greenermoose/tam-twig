@@ -417,13 +417,13 @@ static void update_tooltip(void)
 		atom_tooltip_set(g_ptr_array_index(hover_buttons, i), tooltip);
 }
 
-void version_widget_settings(dock_json *settings)
+void version_widget_settings(tam_jtree *settings)
 {
-	dock_json *milestone = NULL;
-	dock_json_object_get_ex(settings, "milestoneVersion", &milestone);
+	tam_jtree *milestone = NULL;
+	tam_jtree_object_get_ex(settings, "milestoneVersion", &milestone);
 	g_free(display);
-	display = version_display(installed, dock_json_is_type(milestone, DOCK_JSON_STRING) ?
-		dock_json_get_string(milestone) : NULL);
+	display = version_display(installed, tam_jtree_is_type(milestone, TAM_JTREE_STRING) ?
+		tam_jtree_get_string(milestone) : NULL);
 	g_free(label);
 	label = g_strconcat("Tamlinux ", display, NULL);
 	g_clear_pointer(&tooltip, g_free);

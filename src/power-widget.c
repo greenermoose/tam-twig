@@ -464,50 +464,50 @@ static bool load_fixture(void)
 	const char *path = getenv("TAMLINUX_POWER_FIXTURE");
 	if (!path || !*path)
 		return false;
-	dock_json *doc = dock_json_read_file(path, OUTPUT_LIMIT,
-		DOCK_JSON_OBJECT, NULL);
+	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT,
+		TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
 	/* No "battery" member means no battery on the fixture machine. */
-	dock_json *bat = dock_json_member(doc, "battery");
-	if (!dock_json_is_type(bat, DOCK_JSON_OBJECT)) {
+	tam_jtree *bat = tam_jtree_object_get(doc, "battery");
+	if (!tam_jtree_is_type(bat, TAM_JTREE_OBJECT)) {
 		present = false;
 		state = POWER_UNKNOWN;
 		percentage = -1;
 		clear_profiles();
-		dock_json_put(doc);
+		tam_jtree_put(doc);
 		publish();
 		return true;
 	}
 	DOCK_OWNED(char) *raw = dock_format(
 		"percentage\t%s\nstate\t%s\nrate\t%s\nsize\t%s\n"
 		"time\t%s\ncycles\t%s\nthreshold\t%s\n",
-		dock_json_str(bat, "percentage", ""),
-		dock_json_str(bat, "state", ""),
-		dock_json_str(bat, "rate", ""),
-		dock_json_str(bat, "size", ""),
-		dock_json_str(bat, "time", ""),
-		dock_json_str(bat, "cycles", ""),
-		dock_json_str(bat, "threshold", ""));
+		tam_jtree_str(bat, "percentage", ""),
+		tam_jtree_str(bat, "state", ""),
+		tam_jtree_str(bat, "rate", ""),
+		tam_jtree_str(bat, "size", ""),
+		tam_jtree_str(bat, "time", ""),
+		tam_jtree_str(bat, "cycles", ""),
+		tam_jtree_str(bat, "threshold", ""));
 	parse_battery(raw);
-	dock_json *profs = dock_json_member(doc, "profiles");
+	tam_jtree *profs = tam_jtree_object_get(doc, "profiles");
 	long previous = profile_cursor;
 	clear_profiles();
-	if (dock_json_is_type(profs, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(profs);
+	if (tam_jtree_is_type(profs, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(profs);
 		for (size_t i = 0; i < n && i < PROFILE_LIMIT; i++) {
-			const char *name = dock_json_get_string(
-				dock_json_array_get_idx(profs, i));
+			const char *name = tam_jtree_get_string(
+				tam_jtree_array_get_idx(profs, i));
 			if (!name || !*name)
 				continue;
 			profiles[profile_count++] = dock_duplicate(name);
 		}
 		dock_copy(active_profile,
-			dock_json_str(doc, "active_profile", ""),
+			tam_jtree_str(doc, "active_profile", ""),
 			sizeof(active_profile));
 		profile_cursor = clamp_index((int)previous, profile_count);
 	}
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	publish();
 	return true;
 }
@@ -585,44 +585,44 @@ static void toggle_clicked(atom_widget *button, void *data)
 
 /* ---------- settings persistence ---------- */
 
-dock_json *power_settings_values(void)
+tam_jtree *power_settings_values(void)
 {
-	dock_json *values = dock_json_new_object();
-	dock_json_object_add(values, "showPercentage",
-		dock_json_new_boolean(show_percentage));
+	tam_jtree *values = tam_jtree_new_object();
+	tam_jtree_object_add(values, "showPercentage",
+		tam_jtree_new_boolean(show_percentage));
 	return values;
 }
 
 /* Mirrors tray_save_settings: deep-copy the settings doc, replace the
  * power entry keys, and write atomically. */
-bool power_save_settings(const char *path, dock_json *doc,
-	dock_json *values)
+bool power_save_settings(const char *path, tam_jtree *doc,
+	tam_jtree *values)
 {
-	dock_json *next = NULL;
-	if (!dock_json_is_type(values, DOCK_JSON_OBJECT) ||
-	    (doc ? !(next = dock_json_clone(doc)) :
-	    !(next = dock_json_new_object())))
+	tam_jtree *next = NULL;
+	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
+	    (doc ? !(next = tam_jtree_clone(doc)) :
+	    !(next = tam_jtree_new_object())))
 		return false;
-	dock_json *entries = dock_json_member(next, "entries");
-	if (!dock_json_is_type(entries, DOCK_JSON_OBJECT)) {
-		dock_json_object_add(next, "version", dock_json_new_int(1));
-		entries = dock_json_new_object();
-		dock_json_object_add(next, "entries", entries);
+	tam_jtree *entries = tam_jtree_object_get(next, "entries");
+	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
+		entries = tam_jtree_new_object();
+		tam_jtree_object_add(next, "entries", entries);
 	}
-	dock_json *entry = dock_json_member(entries, POWER_ID);
-	if (!dock_json_is_type(entry, DOCK_JSON_OBJECT)) {
-		entry = dock_json_new_object();
-		dock_json_object_add(entries, POWER_ID, entry);
-		dock_json_object_add(entry, "id",
-			dock_json_new_string(POWER_ID));
+	tam_jtree *entry = tam_jtree_object_get(entries, POWER_ID);
+	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
+		entry = tam_jtree_new_object();
+		tam_jtree_object_add(entries, POWER_ID, entry);
+		tam_jtree_object_add(entry, "id",
+			tam_jtree_new_string(POWER_ID));
 	}
-	dock_json_object_foreach(values, key, value) {
+	tam_jtree_object_foreach(values, key, value) {
 		if (!strcmp(key, "id"))
 			continue;
-		dock_json_object_add(entry, key, dock_json_get(value));
+		tam_jtree_object_add(entry, key, tam_jtree_get(value));
 	}
-	DOCK_OWNED(char) *bytes = dock_format("%s\n", dock_json_format(next, DOCK_JSON_PRETTY));
-	dock_json_put(next);
+	DOCK_OWNED(char) *bytes = dock_format("%s\n", tam_jtree_format(next, TAM_JTREE_PRETTY));
+	tam_jtree_put(next);
 	if (!bytes)
 		return false;
 	return tam_fs_write_atomic(path, bytes, strlen(bytes), TAM_FS_KEEP_MODE,
@@ -811,11 +811,11 @@ void power_refresh(void)
 		render_panel();
 }
 
-void power_update(dock_json *settings, bool active)
+void power_update(tam_jtree *settings, bool active)
 {
-	dock_json *show = dock_json_member(settings, "showPercentage");
-	if (dock_json_is_type(show, DOCK_JSON_BOOL))
-		show_percentage = dock_json_get_boolean(show);
+	tam_jtree *show = tam_jtree_object_get(settings, "showPercentage");
+	if (tam_jtree_is_type(show, TAM_JTREE_BOOL))
+		show_percentage = tam_jtree_get_boolean(show);
 	bool was = enabled;
 	enabled = active;
 	offline = dock_strcmp(getenv("TAMLINUX_POWER_OFFLINE"), "1") == 0;

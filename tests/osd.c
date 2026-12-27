@@ -8,10 +8,10 @@
 static double value_of(const char *json, bool *ok)
 {
 	double value = 0;
-	dock_json *doc = dock_json_parse(json);
+	tam_jtree *doc = tam_jtree_parse(json);
 	assert(doc);
 	*ok = number(doc, "v", &value);
-	dock_json_put(doc);
+	tam_jtree_put(doc);
 	return value;
 }
 

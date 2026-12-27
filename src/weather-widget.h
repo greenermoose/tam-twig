@@ -2,13 +2,13 @@
 #ifndef DOCK_WEATHER_WIDGET_H
 #define DOCK_WEATHER_WIDGET_H
 #include <atom/atom.h>
-#include "dock-json.h"
+#include <tam_jtree.h>
 #include <stdbool.h>
 
 #define WEATHER_ID "fred.weather"
 void weather_start(void (*changed)(void));
 void weather_stop(void);
-void weather_update(dock_json *settings, bool enabled);
+void weather_update(tam_jtree *settings, bool enabled);
 void weather_refresh(void);
 void weather_notify(void);
 const char *weather_label(void);

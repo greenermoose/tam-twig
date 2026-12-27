@@ -87,7 +87,7 @@ struct provider {
 struct local_record {
 	char *id;
 	struct stat stamp;
-	dock_json *doc;
+	tam_jtree *doc;
 };
 
 struct panel_view {
@@ -135,7 +135,7 @@ static char *sync_dir_cfg;
 static char *sync_file_cfg;
 static char *sync_device_cfg;
 static char *sync_status;
-static dock_json *aggregate_data;
+static tam_jtree *aggregate_data;
 static bool sync_dirty;
 
 static struct panel_view *open_panel;
@@ -145,21 +145,21 @@ static gint64 now_ms(void)
 	return g_get_real_time() / 1000;
 }
 
-static gint64 json_i64(dock_json *obj, const char *key)
+static gint64 json_i64(tam_jtree *obj, const char *key)
 {
-	double v = dock_json_num(obj, key, 0.0);
+	double v = tam_jtree_num(obj, key, 0.0);
 	return isfinite(v) ? (gint64)llround(v) : 0;
 }
 
-static bool json_flag(dock_json *obj, const char *key, bool fallback)
+static bool json_flag(tam_jtree *obj, const char *key, bool fallback)
 {
-	dock_json *v = dock_json_member(obj, key);
-	return dock_json_is_type(v, DOCK_JSON_BOOL) ? dock_json_get_boolean(v) : fallback;
+	tam_jtree *v = tam_jtree_object_get(obj, key);
+	return tam_jtree_is_type(v, TAM_JTREE_BOOL) ? tam_jtree_get_boolean(v) : fallback;
 }
 
 static void put_json(void *ptr)
 {
-	dock_json_put(ptr);
+	tam_jtree_put(ptr);
 }
 
 static gint64 parse_iso_ms(const char *iso)
@@ -392,7 +392,7 @@ static void free_local_record(void *ptr)
 {
 	struct local_record *r = ptr;
 	g_free(r->id);
-	dock_json_put(r->doc);
+	tam_jtree_put(r->doc);
 	g_free(r);
 }
 
@@ -441,35 +441,35 @@ static int compare_models(const void *a, const void *b)
 	return g_strcmp0(ma->name, mb->name);
 }
 
-static struct provider *build_provider(dock_json *record, dock_json *synced,
+static struct provider *build_provider(tam_jtree *record, tam_jtree *synced,
 	int synced_devices, gint64 current_ms)
 {
-	const char *id = dock_json_str(record, "id", "");
+	const char *id = tam_jtree_str(record, "id", "");
 	if (!*id)
 		return NULL;
 	struct provider *p = g_new0(struct provider, 1);
 	p->id = g_strdup(id);
-	const char *name = dock_json_str(record, "name", "");
+	const char *name = tam_jtree_str(record, "name", "");
 	if (!*name && synced)
-		name = dock_json_str(synced, "providerName", "");
+		name = tam_jtree_str(synced, "providerName", "");
 	p->name = g_strdup(*name ? name : id);
 	p->ready = json_flag(record, "ready", false) || synced != NULL;
-	p->tier_label = g_strdup(dock_json_str(record, "tierLabel", ""));
-	p->usage_status = g_strdup(dock_json_str(record, "usageStatusText", ""));
-	p->auth_help = g_strdup(dock_json_str(record, "authHelpText", ""));
+	p->tier_label = g_strdup(tam_jtree_str(record, "tierLabel", ""));
+	p->usage_status = g_strdup(tam_jtree_str(record, "usageStatusText", ""));
+	p->auth_help = g_strdup(tam_jtree_str(record, "authHelpText", ""));
 	p->limits_stale = json_flag(record, "limitsStale", false);
-	p->limits_updated_at = g_strdup(dock_json_str(record, "limitsUpdatedAt", ""));
+	p->limits_updated_at = g_strdup(tam_jtree_str(record, "limitsUpdatedAt", ""));
 
 	/* Limits and balance stay per-account and are never merged across devices. */
 	p->limits = g_array_new(false, true, sizeof(struct limit_window));
 	g_array_set_clear_func(p->limits, clear_limit);
-	dock_json *limits = dock_json_member(record, "limits");
-	if (dock_json_is_type(limits, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(limits);
+	tam_jtree *limits = tam_jtree_object_get(record, "limits");
+	if (tam_jtree_is_type(limits, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(limits);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *entry = dock_json_array_get_idx(limits, i);
-			double pct = dock_json_num(entry, "percent", -1.0);
-			const char *resets = dock_json_str(entry, "resetsAt", "");
+			tam_jtree *entry = tam_jtree_array_get_idx(limits, i);
+			double pct = tam_jtree_num(entry, "percent", -1.0);
+			const char *resets = tam_jtree_str(entry, "resetsAt", "");
 			gint64 rms = parse_iso_ms(resets);
 			if (rms > 0 && rms <= current_ms)
 				continue;
@@ -478,8 +478,8 @@ static struct provider *build_provider(dock_json *record, dock_json *synced,
 			if (pct < 0.0)
 				continue;
 			struct limit_window w = {
-				.title = window_title(dock_json_str(entry, "label", ""),
-					dock_json_str(entry, "title", "")),
+				.title = window_title(tam_jtree_str(entry, "label", ""),
+					tam_jtree_str(entry, "title", "")),
 				.percent = pct,
 				.reset_at = g_strdup(resets),
 				.reset_ms = rms,
@@ -488,23 +488,23 @@ static struct provider *build_provider(dock_json *record, dock_json *synced,
 		}
 	}
 
-	dock_json *bal = dock_json_member(record, "balance");
-	if (dock_json_is_type(bal, DOCK_JSON_OBJECT)) {
-		double rem = dock_json_num(bal, "remaining", -1.0);
+	tam_jtree *bal = tam_jtree_object_get(record, "balance");
+	if (tam_jtree_is_type(bal, TAM_JTREE_OBJECT)) {
+		double rem = tam_jtree_num(bal, "remaining", -1.0);
 		if (isfinite(rem) && rem >= 0.0) {
-			double funded = dock_json_num(bal, "funded", 0.0);
-			double spent = dock_json_num(bal, "spent", 0.0);
+			double funded = tam_jtree_num(bal, "funded", 0.0);
+			double spent = tam_jtree_num(bal, "spent", 0.0);
 			p->balance.present = true;
 			p->balance.remaining = rem;
 			p->balance.funded = funded > 0.0 ? funded : 0.0;
 			p->balance.spent = spent > 0.0 ? spent : 0.0;
 			p->balance.estimated = json_flag(bal, "estimated", false);
-			g_strlcpy(p->balance.currency, dock_json_str(bal, "currency", "USD"),
+			g_strlcpy(p->balance.currency, tam_jtree_str(bal, "currency", "USD"),
 				sizeof(p->balance.currency));
 		}
 	}
 
-	dock_json *src = synced ? synced : record;
+	tam_jtree *src = synced ? synced : record;
 	p->sync_enabled = synced != NULL;
 	p->sync_device_count = synced ? synced_devices : 0;
 	p->has_local_stats = json_flag(src, "hasLocalStats", true);
@@ -518,13 +518,13 @@ static struct provider *build_provider(dock_json *record, dock_json *synced,
 	p->active_days = json_i64(src, "activeDays");
 
 	p->recent_days = g_array_new(false, true, sizeof(struct day_row));
-	dock_json *days = dock_json_member(src, "recentDays");
-	if (dock_json_is_type(days, DOCK_JSON_ARRAY)) {
-		size_t n = dock_json_array_length(days);
+	tam_jtree *days = tam_jtree_object_get(src, "recentDays");
+	if (tam_jtree_is_type(days, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(days);
 		for (size_t i = 0; i < n; i++) {
-			dock_json *d = dock_json_array_get_idx(days, i);
+			tam_jtree *d = tam_jtree_array_get_idx(days, i);
 			struct day_row row = {0};
-			g_strlcpy(row.date, dock_json_str(d, "date", ""), sizeof(row.date));
+			g_strlcpy(row.date, tam_jtree_str(d, "date", ""), sizeof(row.date));
 			row.count = json_i64(d, "messageCount");
 			g_array_append_val(p->recent_days, row);
 		}
@@ -532,10 +532,10 @@ static struct provider *build_provider(dock_json *record, dock_json *synced,
 
 	p->models = g_array_new(false, true, sizeof(struct model_row));
 	g_array_set_clear_func(p->models, clear_model);
-	dock_json *usage = dock_json_member(src, "modelUsage");
-	if (dock_json_is_type(usage, DOCK_JSON_OBJECT)) {
-		dock_json_object_foreach(usage, mid, bucket) {
-			if (!dock_json_is_type(bucket, DOCK_JSON_OBJECT))
+	tam_jtree *usage = tam_jtree_object_get(src, "modelUsage");
+	if (tam_jtree_is_type(usage, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_foreach(usage, mid, bucket) {
+			if (!tam_jtree_is_type(bucket, TAM_JTREE_OBJECT))
 				continue;
 			gint64 in = json_i64(bucket, "inputTokens");
 			gint64 out = json_i64(bucket, "outputTokens");
@@ -604,13 +604,13 @@ static char *format_bar_hover(void)
 
 /* ---------------- Multi-device sync ---------------- */
 
-static bool parse_sync_enabled(dock_json *val)
+static bool parse_sync_enabled(tam_jtree *val)
 {
-	if (dock_json_is_type(val, DOCK_JSON_BOOL))
-		return dock_json_get_boolean(val);
-	if (!dock_json_is_type(val, DOCK_JSON_STRING))
+	if (tam_jtree_is_type(val, TAM_JTREE_BOOL))
+		return tam_jtree_get_boolean(val);
+	if (!tam_jtree_is_type(val, TAM_JTREE_STRING))
 		return false;
-	g_autofree char *s = g_ascii_strdown(dock_json_get_string(val), -1);
+	g_autofree char *s = g_ascii_strdown(tam_jtree_get_string(val), -1);
 	g_strstrip(s);
 	return !strcmp(s, "on") || !strcmp(s, "enabled") || !strcmp(s, "true") ||
 		!strcmp(s, "yes") || !strcmp(s, "1");
@@ -694,7 +694,7 @@ static gint64 combine_num(bool additive, gint64 cur, gint64 val)
 	return additive ? cur + val : MAX(cur, val);
 }
 
-static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
+static tam_jtree *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 {
 	char dates[7][16];
 	g_autoptr(GDateTime) now = g_date_time_new_from_unix_local(current_ms / 1000);
@@ -712,20 +712,20 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 		gint64 recent[7];
 		GHashTable *active_dates;
 		GHashTable *devices;
-		dock_json *model_usage;
+		tam_jtree *model_usage;
 	};
 	GHashTable *by_provider = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	GHashTable *all_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
 	for (guint i = 0; i < snapshots->len; i++) {
-		dock_json *snap = g_ptr_array_index(snapshots, i);
-		g_autofree char *dev = safe_device_id(dock_json_str(snap, "deviceId", "device"));
+		tam_jtree *snap = g_ptr_array_index(snapshots, i);
+		g_autofree char *dev = safe_device_id(tam_jtree_str(snap, "deviceId", "device"));
 		g_hash_table_add(all_devices, g_strdup(dev));
-		dock_json *sp = dock_json_member(snap, "providers");
-		if (!dock_json_is_type(sp, DOCK_JSON_OBJECT))
+		tam_jtree *sp = tam_jtree_object_get(snap, "providers");
+		if (!tam_jtree_is_type(sp, TAM_JTREE_OBJECT))
 			continue;
-		dock_json_object_foreach(sp, pid, stats) {
-			if (!dock_json_is_type(stats, DOCK_JSON_OBJECT))
+		tam_jtree_object_foreach(sp, pid, stats) {
+			if (!tam_jtree_is_type(stats, TAM_JTREE_OBJECT))
 				continue;
 			struct acc *a = g_hash_table_lookup(by_provider, pid);
 			if (!a) {
@@ -733,11 +733,11 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 				a->tokens_avail = true;
 				a->active_dates = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 				a->devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-				a->model_usage = dock_json_new_object();
+				a->model_usage = tam_jtree_new_object();
 				g_hash_table_insert(by_provider, g_strdup(pid), a);
 			}
 			g_hash_table_add(a->devices, g_strdup(dev));
-			const char *pname = dock_json_str(stats, "providerName", "");
+			const char *pname = tam_jtree_str(stats, "providerName", "");
 			if (*pname && (!a->name || !*a->name)) {
 				g_free(a->name);
 				a->name = g_strdup(pname);
@@ -746,7 +746,7 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 			a->has_local |= json_flag(stats, "hasLocalStats", true);
 			a->has_prompt |= json_flag(stats, "hasPromptStats", true);
 			a->tokens_avail = a->tokens_avail && json_flag(stats, "tokensAvailable", true);
-			bool additive = strcmp(dock_json_str(stats, "scope", "device"), "account") != 0;
+			bool additive = strcmp(tam_jtree_str(stats, "scope", "device"), "account") != 0;
 			a->today_prompts = combine_num(additive, a->today_prompts, json_i64(stats, "todayPrompts"));
 			a->today_sessions = combine_num(additive, a->today_sessions, json_i64(stats, "todaySessions"));
 			a->today_tokens = combine_num(additive, a->today_tokens, json_i64(stats, "todayTotalTokens"));
@@ -754,22 +754,22 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 			a->total_sessions = combine_num(additive, a->total_sessions, json_i64(stats, "totalSessions"));
 			a->active_days = MAX(a->active_days, json_i64(stats, "activeDays"));
 
-			dock_json *ad = dock_json_member(stats, "activeDates");
-			if (dock_json_is_type(ad, DOCK_JSON_ARRAY)) {
-				size_t n = dock_json_array_length(ad);
+			tam_jtree *ad = tam_jtree_object_get(stats, "activeDates");
+			if (tam_jtree_is_type(ad, TAM_JTREE_ARRAY)) {
+				size_t n = tam_jtree_array_length(ad);
 				for (size_t j = 0; j < n; j++) {
-					dock_json *e = dock_json_array_get_idx(ad, j);
-					if (dock_json_is_type(e, DOCK_JSON_STRING))
-						g_hash_table_add(a->active_dates, g_strdup(dock_json_get_string(e)));
+					tam_jtree *e = tam_jtree_array_get_idx(ad, j);
+					if (tam_jtree_is_type(e, TAM_JTREE_STRING))
+						g_hash_table_add(a->active_dates, g_strdup(tam_jtree_get_string(e)));
 				}
 			}
 
-			dock_json *rd = dock_json_member(stats, "recentDays");
-			if (dock_json_is_type(rd, DOCK_JSON_ARRAY)) {
-				size_t n = dock_json_array_length(rd);
+			tam_jtree *rd = tam_jtree_object_get(stats, "recentDays");
+			if (tam_jtree_is_type(rd, TAM_JTREE_ARRAY)) {
+				size_t n = tam_jtree_array_length(rd);
 				for (size_t j = 0; j < n; j++) {
-					dock_json *d = dock_json_array_get_idx(rd, j);
-					const char *ds = dock_json_str(d, "date", "");
+					tam_jtree *d = tam_jtree_array_get_idx(rd, j);
+					const char *ds = tam_jtree_str(d, "date", "");
 					for (int k = 0; k < 7; k++) {
 						if (!strcmp(ds, dates[k]))
 							a->recent[k] = combine_num(additive, a->recent[k],
@@ -778,36 +778,36 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 				}
 			}
 
-			dock_json *mu = dock_json_member(stats, "modelUsage");
-			if (dock_json_is_type(mu, DOCK_JSON_OBJECT)) {
+			tam_jtree *mu = tam_jtree_object_get(stats, "modelUsage");
+			if (tam_jtree_is_type(mu, TAM_JTREE_OBJECT)) {
 				static const char *const fields[] = {
 					"inputTokens", "outputTokens",
 					"cacheReadInputTokens", "cacheCreationInputTokens"
 				};
-				dock_json_object_foreach(mu, mid, bucket) {
-					if (!dock_json_is_type(bucket, DOCK_JSON_OBJECT))
+				tam_jtree_object_foreach(mu, mid, bucket) {
+					if (!tam_jtree_is_type(bucket, TAM_JTREE_OBJECT))
 						continue;
-					dock_json *dst = dock_json_member(a->model_usage, mid);
+					tam_jtree *dst = tam_jtree_object_get(a->model_usage, mid);
 					if (!dst) {
-						dst = dock_json_new_object();
-						dock_json_object_add(a->model_usage, mid, dst);
+						dst = tam_jtree_new_object();
+						tam_jtree_object_add(a->model_usage, mid, dst);
 					}
 					for (size_t f = 0; f < G_N_ELEMENTS(fields); f++) {
 						gint64 merged = combine_num(additive,
 							json_i64(dst, fields[f]), json_i64(bucket, fields[f]));
-						dock_json_object_add(dst, fields[f], dock_json_new_int64(merged));
+						tam_jtree_object_add(dst, fields[f], tam_jtree_new_int64(merged));
 					}
 				}
 			}
 		}
 	}
 
-	dock_json *out = dock_json_new_object();
-	dock_json *out_providers = dock_json_new_object();
-	dock_json_object_add(out, "schemaVersion", dock_json_new_int(1));
-	dock_json_object_add(out, "deviceCount",
-		dock_json_new_int((int)g_hash_table_size(all_devices)));
-	dock_json_object_add(out, "providers", out_providers);
+	tam_jtree *out = tam_jtree_new_object();
+	tam_jtree *out_providers = tam_jtree_new_object();
+	tam_jtree_object_add(out, "schemaVersion", tam_jtree_new_int(1));
+	tam_jtree_object_add(out, "deviceCount",
+		tam_jtree_new_int((int)g_hash_table_size(all_devices)));
+	tam_jtree_object_add(out, "providers", out_providers);
 
 	GHashTableIter it;
 	gpointer k, v;
@@ -815,32 +815,32 @@ static dock_json *aggregate_snapshots(GPtrArray *snapshots, gint64 current_ms)
 	while (g_hash_table_iter_next(&it, &k, &v)) {
 		const char *pid = k;
 		struct acc *a = v;
-		dock_json *p = dock_json_new_object();
+		tam_jtree *p = tam_jtree_new_object();
 		int devs = (int)g_hash_table_size(a->devices);
-		dock_json_object_add(p, "providerId", dock_json_new_string(pid));
-		dock_json_object_add(p, "providerName", dock_json_new_string(a->name ? a->name : pid));
-		dock_json_object_add(p, "ready", dock_json_new_boolean(a->ready || devs > 0));
-		dock_json_object_add(p, "hasLocalStats", dock_json_new_boolean(a->has_local));
-		dock_json_object_add(p, "hasPromptStats", dock_json_new_boolean(a->has_prompt));
-		dock_json_object_add(p, "tokensAvailable", dock_json_new_boolean(a->tokens_avail));
-		dock_json_object_add(p, "todayPrompts", dock_json_new_int64(a->today_prompts));
-		dock_json_object_add(p, "todaySessions", dock_json_new_int64(a->today_sessions));
-		dock_json_object_add(p, "todayTotalTokens", dock_json_new_int64(a->today_tokens));
-		dock_json_object_add(p, "totalPrompts", dock_json_new_int64(a->total_prompts));
-		dock_json_object_add(p, "totalSessions", dock_json_new_int64(a->total_sessions));
-		dock_json_object_add(p, "activeDays",
-			dock_json_new_int64(MAX(a->active_days, (gint64)g_hash_table_size(a->active_dates))));
-		dock_json_object_add(p, "deviceCount", dock_json_new_int(devs));
-		dock_json *rd = dock_json_new_array();
+		tam_jtree_object_add(p, "providerId", tam_jtree_new_string(pid));
+		tam_jtree_object_add(p, "providerName", tam_jtree_new_string(a->name ? a->name : pid));
+		tam_jtree_object_add(p, "ready", tam_jtree_new_boolean(a->ready || devs > 0));
+		tam_jtree_object_add(p, "hasLocalStats", tam_jtree_new_boolean(a->has_local));
+		tam_jtree_object_add(p, "hasPromptStats", tam_jtree_new_boolean(a->has_prompt));
+		tam_jtree_object_add(p, "tokensAvailable", tam_jtree_new_boolean(a->tokens_avail));
+		tam_jtree_object_add(p, "todayPrompts", tam_jtree_new_int64(a->today_prompts));
+		tam_jtree_object_add(p, "todaySessions", tam_jtree_new_int64(a->today_sessions));
+		tam_jtree_object_add(p, "todayTotalTokens", tam_jtree_new_int64(a->today_tokens));
+		tam_jtree_object_add(p, "totalPrompts", tam_jtree_new_int64(a->total_prompts));
+		tam_jtree_object_add(p, "totalSessions", tam_jtree_new_int64(a->total_sessions));
+		tam_jtree_object_add(p, "activeDays",
+			tam_jtree_new_int64(MAX(a->active_days, (gint64)g_hash_table_size(a->active_dates))));
+		tam_jtree_object_add(p, "deviceCount", tam_jtree_new_int(devs));
+		tam_jtree *rd = tam_jtree_new_array();
 		for (int d = 0; d < 7; d++) {
-			dock_json *entry = dock_json_new_object();
-			dock_json_object_add(entry, "date", dock_json_new_string(dates[d]));
-			dock_json_object_add(entry, "messageCount", dock_json_new_int64(a->recent[d]));
-			dock_json_array_add(rd, entry);
+			tam_jtree *entry = tam_jtree_new_object();
+			tam_jtree_object_add(entry, "date", tam_jtree_new_string(dates[d]));
+			tam_jtree_object_add(entry, "messageCount", tam_jtree_new_int64(a->recent[d]));
+			tam_jtree_array_add(rd, entry);
 		}
-		dock_json_object_add(p, "recentDays", rd);
-		dock_json_object_add(p, "modelUsage", a->model_usage);
-		dock_json_object_add(out_providers, pid, p);
+		tam_jtree_object_add(p, "recentDays", rd);
+		tam_jtree_object_add(p, "modelUsage", a->model_usage);
+		tam_jtree_object_add(out_providers, pid, p);
 		g_free(a->name);
 		g_hash_table_unref(a->active_dates);
 		g_hash_table_unref(a->devices);
@@ -856,7 +856,7 @@ static void run_sync(void)
 	sync_dirty = false;
 	g_clear_pointer(&sync_status, g_free);
 	if (!sync_configured()) {
-		g_clear_pointer(&aggregate_data, dock_json_put);
+		g_clear_pointer(&aggregate_data, tam_jtree_put);
 		return;
 	}
 	g_autofree char *dir = expand_path(sync_dir_cfg);
@@ -868,30 +868,30 @@ static void run_sync(void)
 	g_autofree char *dev = safe_device_id(sync_device_cfg);
 	g_autofree char *snap_path = g_build_filename(dir, file, NULL);
 
-	dock_json *snap = dock_json_new_object();
-	dock_json *pmap = dock_json_new_object();
-	dock_json_object_add(snap, "schemaVersion", dock_json_new_int(1));
-	dock_json_object_add(snap, "deviceId", dock_json_new_string(dev));
+	tam_jtree *snap = tam_jtree_new_object();
+	tam_jtree *pmap = tam_jtree_new_object();
+	tam_jtree_object_add(snap, "schemaVersion", tam_jtree_new_int(1));
+	tam_jtree_object_add(snap, "deviceId", tam_jtree_new_string(dev));
 	for (guint i = 0; local_records && i < local_records->len; i++) {
 		struct local_record *r = g_ptr_array_index(local_records, i);
 		if (!provider_enabled(r->id))
 			continue;
-		dock_json *copy = NULL;
-		if ((copy = dock_json_clone(r->doc)) != NULL) {
-			dock_json_object_del(copy, "limits");
-			dock_json_object_del(copy, "balance");
-			dock_json_object_add(copy, "providerId", dock_json_new_string(r->id));
-			dock_json_object_add(copy, "providerName",
-				dock_json_new_string(dock_json_str(r->doc, "name", r->id)));
-			dock_json_object_add(pmap, r->id, copy);
+		tam_jtree *copy = NULL;
+		if ((copy = tam_jtree_clone(r->doc)) != NULL) {
+			tam_jtree_object_del(copy, "limits");
+			tam_jtree_object_del(copy, "balance");
+			tam_jtree_object_add(copy, "providerId", tam_jtree_new_string(r->id));
+			tam_jtree_object_add(copy, "providerName",
+				tam_jtree_new_string(tam_jtree_str(r->doc, "name", r->id)));
+			tam_jtree_object_add(pmap, r->id, copy);
 		}
 	}
-	dock_json_object_add(snap, "providers", pmap);
-	const char *json = dock_json_format(snap, DOCK_JSON_PRETTY);
+	tam_jtree_object_add(snap, "providers", pmap);
+	const char *json = tam_jtree_format(snap, TAM_JTREE_PRETTY);
 	g_autofree char *bytes = g_strconcat(json, "\n", NULL);
 	if (tam_fs_write_atomic(snap_path, bytes, strlen(bytes), 0, 0600) < 0)
 		sync_status = g_strdup("Usage sync write failed");
-	dock_json_put(snap);
+	tam_jtree_put(snap);
 
 	GDir *d = g_dir_open(dir, 0, NULL);
 	if (!d) {
@@ -905,14 +905,14 @@ static void run_sync(void)
 		if (entry[0] == '.' || !g_str_has_suffix(entry, ".json"))
 			continue;
 		g_autofree char *full = g_build_filename(dir, entry, NULL);
-		dock_json *doc = dock_json_read_file(full, JSON_LIMIT, DOCK_JSON_OBJECT, NULL);
-		if (doc && dock_json_member(doc, "providers"))
+		tam_jtree *doc = tam_jtree_read_file(full, JSON_LIMIT, TAM_JTREE_OBJECT, NULL);
+		if (doc && tam_jtree_object_get(doc, "providers"))
 			g_ptr_array_add(snaps, doc);
 		else
-			dock_json_put(doc);
+			tam_jtree_put(doc);
 	}
 	g_dir_close(d);
-	g_clear_pointer(&aggregate_data, dock_json_put);
+	g_clear_pointer(&aggregate_data, tam_jtree_put);
 	aggregate_data = aggregate_snapshots(snaps, now_ms());
 	g_ptr_array_unref(snaps);
 }
@@ -972,7 +972,7 @@ static void rebuild_providers(void)
 	gint64 current_ms = now_ms();
 	g_ptr_array_set_size(providers, 0);
 	GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
-	dock_json *synced_map = sync_configured() ? dock_json_member(aggregate_data, "providers") : NULL;
+	tam_jtree *synced_map = sync_configured() ? tam_jtree_object_get(aggregate_data, "providers") : NULL;
 	int total_devices = (int)json_i64(aggregate_data, "deviceCount");
 
 	for (guint i = 0; local_records && i < local_records->len; i++) {
@@ -980,7 +980,7 @@ static void rebuild_providers(void)
 		g_hash_table_add(seen, r->id);
 		if (!provider_enabled(r->id))
 			continue;
-		dock_json *synced = synced_map ? dock_json_member(synced_map, r->id) : NULL;
+		tam_jtree *synced = synced_map ? tam_jtree_object_get(synced_map, r->id) : NULL;
 		int devs = synced ? (int)json_i64(synced, "deviceCount") : 0;
 		struct provider *p = build_provider(r->doc, synced, devs ? devs : total_devices, current_ms);
 		if (p && provider_has_data(p))
@@ -989,9 +989,9 @@ static void rebuild_providers(void)
 			free_provider(p);
 	}
 
-	if (dock_json_is_type(synced_map, DOCK_JSON_OBJECT)) {
+	if (tam_jtree_is_type(synced_map, TAM_JTREE_OBJECT)) {
 		GPtrArray *extra = g_ptr_array_new_with_free_func(g_free);
-		dock_json_object_foreach(synced_map, sid, stats) {
+		tam_jtree_object_foreach(synced_map, sid, stats) {
 			(void)stats;
 			if (!g_hash_table_contains(seen, sid) && provider_enabled(sid))
 				g_ptr_array_add(extra, g_strdup(sid));
@@ -999,14 +999,14 @@ static void rebuild_providers(void)
 		g_ptr_array_sort(extra, compare_str_ptrs);
 		for (guint i = 0; i < extra->len; i++) {
 			const char *sid = g_ptr_array_index(extra, i);
-			dock_json *stats = dock_json_member(synced_map, sid);
-			dock_json *stub = dock_json_new_object();
-			dock_json_object_add(stub, "id", dock_json_new_string(sid));
-			dock_json_object_add(stub, "name",
-				dock_json_new_string(dock_json_str(stats, "providerName", sid)));
+			tam_jtree *stats = tam_jtree_object_get(synced_map, sid);
+			tam_jtree *stub = tam_jtree_new_object();
+			tam_jtree_object_add(stub, "id", tam_jtree_new_string(sid));
+			tam_jtree_object_add(stub, "name",
+				tam_jtree_new_string(tam_jtree_str(stats, "providerName", sid)));
 			int devs = (int)json_i64(stats, "deviceCount");
 			struct provider *p = build_provider(stub, stats, devs ? devs : total_devices, current_ms);
-			dock_json_put(stub);
+			tam_jtree_put(stub);
 			if (p && provider_has_data(p))
 				g_ptr_array_add(providers, p);
 			else if (p)
@@ -1063,7 +1063,7 @@ static bool rescan_usage_dir(void)
 		g_autofree char *path = g_strdup_printf("%s/%s.json", usage_dir, id);
 		struct local_record *prev = g_hash_table_lookup(existing, id);
 		struct stat stamp = prev ? prev->stamp : (struct stat){0};
-		dock_json *doc = dock_json_read_file(path, JSON_LIMIT, DOCK_JSON_OBJECT, &stamp);
+		tam_jtree *doc = tam_jtree_read_file(path, JSON_LIMIT, TAM_JTREE_OBJECT, &stamp);
 		if (doc) {
 			struct local_record *rec = g_new0(struct local_record, 1);
 			rec->id = g_strdup(id);
@@ -1073,11 +1073,11 @@ static bool rescan_usage_dir(void)
 			changed = true;
 		} else if (prev) {
 			struct stat st;
-			if (stat(path, &st) == 0 && dock_same_file(&st, &prev->stamp)) {
+			if (stat(path, &st) == 0 && tam_fs_unchanged(&st, &prev->stamp)) {
 				struct local_record *keep = g_new0(struct local_record, 1);
 				keep->id = g_strdup(prev->id);
 				keep->stamp = prev->stamp;
-				keep->doc = dock_json_get(prev->doc);
+				keep->doc = tam_jtree_get(prev->doc);
 				g_ptr_array_add(next, keep);
 			} else {
 				changed = true;
@@ -1752,10 +1752,10 @@ bool agents_panel(atom_widget *parent, void (*close_cb)(void))
 
 /* ---------------- Public lifecycle & actions ---------------- */
 
-static bool apply_settings(dock_json *settings)
+static bool apply_settings(tam_jtree *settings)
 {
 	bool changed = false;
-	int interval = (int)dock_json_num(settings, "refreshIntervalSec", DEFAULT_REFRESH_SEC);
+	int interval = (int)tam_jtree_num(settings, "refreshIntervalSec", DEFAULT_REFRESH_SEC);
 	interval = MAX(MIN_REFRESH_SEC, interval);
 	if (interval != refresh_interval_sec) {
 		refresh_interval_sec = interval;
@@ -1763,10 +1763,10 @@ static bool apply_settings(dock_json *settings)
 	}
 
 	GHashTable *next_disabled = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	dock_json *provs = dock_json_member(settings, "providers");
-	if (dock_json_is_type(provs, DOCK_JSON_OBJECT)) {
-		dock_json_object_foreach(provs, id, cfg) {
-			if (dock_json_is_type(cfg, DOCK_JSON_OBJECT) && !json_flag(cfg, "enabled", true))
+	tam_jtree *provs = tam_jtree_object_get(settings, "providers");
+	if (tam_jtree_is_type(provs, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_foreach(provs, id, cfg) {
+			if (tam_jtree_is_type(cfg, TAM_JTREE_OBJECT) && !json_flag(cfg, "enabled", true))
 				g_hash_table_add(next_disabled, g_strdup(id));
 		}
 	}
@@ -1788,13 +1788,13 @@ static bool apply_settings(dock_json *settings)
 		g_hash_table_unref(next_disabled);
 	}
 
-	dock_json *sm = dock_json_member(settings, "syncMode");
+	tam_jtree *sm = tam_jtree_object_get(settings, "syncMode");
 	if (!sm)
-		sm = dock_json_member(settings, "syncEnabled");
+		sm = tam_jtree_object_get(settings, "syncEnabled");
 	bool next_sync = parse_sync_enabled(sm);
-	const char *next_dir = dock_json_str(settings, "syncDir", "");
-	const char *next_file = dock_json_str(settings, "syncFileName", "");
-	const char *next_dev = dock_json_str(settings, "syncDeviceId", "");
+	const char *next_dir = tam_jtree_str(settings, "syncDir", "");
+	const char *next_file = tam_jtree_str(settings, "syncFileName", "");
+	const char *next_dev = tam_jtree_str(settings, "syncDeviceId", "");
 	if (next_sync != sync_enabled_cfg || g_strcmp0(next_dir, sync_dir_cfg) != 0 ||
 	    g_strcmp0(next_file, sync_file_cfg) != 0 || g_strcmp0(next_dev, sync_device_cfg) != 0) {
 		sync_enabled_cfg = next_sync;
@@ -1852,7 +1852,7 @@ void agents_launch(atom_widget *anchor)
 		atom_tooltip_show(anchor, "Could not launch tam-agent");
 }
 
-void agents_update(dock_json *settings, bool active)
+void agents_update(tam_jtree *settings, bool active)
 {
 	bool newly_enabled = active && !enabled;
 	enabled = active;
@@ -1908,7 +1908,7 @@ void agents_stop(void)
 	g_clear_pointer(&local_records, g_ptr_array_unref);
 	g_clear_pointer(&providers, g_ptr_array_unref);
 	g_clear_pointer(&disabled_providers, g_hash_table_unref);
-	g_clear_pointer(&aggregate_data, dock_json_put);
+	g_clear_pointer(&aggregate_data, tam_jtree_put);
 	g_clear_pointer(&usage_dir, free);
 	g_clear_pointer(&selected_id, g_free);
 	g_clear_pointer(&tooltip, g_free);
