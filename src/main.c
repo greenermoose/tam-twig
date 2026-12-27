@@ -3158,12 +3158,51 @@ static void refresh_settings(void)
 	}
 }
 
+/* The new layout differs from the current one only in its edge. */
+static bool same_but_edge(dock_json *next)
+{
+	const char *text = dock_json_format(next, DOCK_JSON_COMPACT);
+	dock_json *copy = text ? dock_json_parse_strict(text, strlen(text),
+		DOCK_JSON_OBJECT) : NULL;
+	if (!copy)
+		return false;
+	dock_json_object_del(copy, "position");
+	dock_json *was = member(layout, "position");
+	if (dock_json_is_type(was, DOCK_JSON_STRING))
+		dock_json_object_add(copy, "position",
+			dock_json_new_string(dock_json_get_string(was)));
+	bool same = dock_json_equal(copy, layout);
+	dock_json_put(copy);
+	return same;
+}
+
+/* Move the open bars to the current edge. They keep their windows, so the
+ * desktop makes room for them once instead of closing and reopening them. */
+static void move_docks(void)
+{
+	desktop_surface_closed(NULL, NULL);
+	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
+		struct dock *dock = &docks[i];
+		if (!dock->window)
+			continue;
+		if (open_menu == dock)
+			close_menu();
+		if (dock->hover_open_timer)
+			atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
+		dock->hover_open_timer = 0;
+		atom_layer_anchor_set(dock->window,
+			bottom ? ATOM_ANCHOR_BOTTOM : ATOM_ANCHOR_TOP);
+	}
+}
+
 static void refresh_layout(void)
 {
+	bool was_bottom = bottom;
 	dock_json *next = layout_path ? load_object(layout_path, &layout_stamp) : NULL;
 	if (valid_layout(next) && !dock_json_equal(next, layout)) {
 		desktop_surface_closed(NULL, NULL);
-		for (size_t i = 0; i < MAX_OUTPUTS; i++)
+		bool keep = same_but_edge(next);
+		for (size_t i = 0; i < MAX_OUTPUTS && !keep; i++)
 			if (docks[i].window)
 				dock_closed(docks[i].window, &docks[i]);
 		dock_json_put(layout);
@@ -3173,6 +3212,8 @@ static void refresh_layout(void)
 	}
 	bottom = strcmp(edge_override ? edge_override : string(layout, "position"),
 		"bottom") == 0;
+	if (bottom != was_bottom)
+		move_docks();
 	if (hidden_path) {
 		struct stat flag;
 		if (stat(hidden_path, &flag) == 0)
@@ -3444,11 +3485,19 @@ static bool save_layout_field(const char *position_val, int transparent_val)
 	dock_json *doc = load_object(layout_path, &stamp);
 	if (!valid_layout(doc)) {
 		dock_json_put(doc);
-		if (!layout)
+		if (layout) {
+			const char *serialized = dock_json_format(layout, DOCK_JSON_COMPACT);
+			doc = serialized ? dock_json_parse_strict(serialized, strlen(serialized),
+				DOCK_JSON_OBJECT) : NULL;
+		} else if (stat(layout_path, &stamp) < 0 && errno == ENOENT) {
+			/* Nothing saved yet: start the file with the edge in use. */
+			doc = dock_json_new_object();
+			if (doc)
+				dock_json_object_add(doc, "position",
+					dock_json_new_string(bottom ? "bottom" : "top"));
+		} else {
 			return false;
-		const char *serialized = dock_json_format(layout, DOCK_JSON_COMPACT);
-		doc = serialized ? dock_json_parse_strict(serialized, strlen(serialized),
-			DOCK_JSON_OBJECT) : NULL;
+		}
 		if (!doc)
 			return false;
 	}
@@ -3533,9 +3582,13 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "unknown", reply_size);
 			return true;
 		}
+		/* Saving reloads the layout, which moves the bars. */
+		const char *started_with = edge_override;
 		edge_override = NULL;
-		save_layout_field(argv[1], -1);
-		bottom = strcmp(argv[1], "bottom") == 0;
+		if (!save_layout_field(argv[1], -1)) {
+			edge_override = started_with;
+			return false;
+		}
 		g_strlcpy(reply, argv[1], reply_size);
 		return true;
 	}

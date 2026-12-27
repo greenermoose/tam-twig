@@ -3,7 +3,10 @@
 tam-atom runs the main loop. Each selected output gets a layer
 surface with keyboard interactivity off and a default 34-logical-pixel
 reservation. Layout refresh reconciles output selection and visibility
-and keeps the last valid layout after an invalid edit.
+and keeps the last valid layout after an invalid edit. A change of edge
+alone moves the open bars in place, so windows make room once. Meta+left
+drag is drawn by tam-pane, which reports the edge as `layer.move`; the
+session then asks the dock to move.
 
 Workspace controls use one bounded asynchronous tag snapshot for all
 outputs. A click names its output in the tag dispatch. Indicators share

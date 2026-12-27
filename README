@@ -179,6 +179,12 @@ BUILD AND USE
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.
 
+  Hold Meta and drag the dock with the left button to move it to the top
+  or bottom. An outline shows where it will rest. The move is saved and
+  applies to every display, as Style > Bar > Position does. To try it
+  without changing your own dock, run tests/drag-preview and hold Alt
+  instead of Meta.
+
   To pin a program, include an entry such as
   {"id":"app:org.gnome.Nautilus.desktop"} in a layout group. Use
   fred.clock to place the clock and centerAnchor to center a named

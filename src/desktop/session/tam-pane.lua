@@ -322,12 +322,21 @@ tp.bind("Meta+Ctrl+x", tp.dsp.spawn("voxtype record toggle"), { desc = "Toggle d
 tp.bind("F9", tp.dsp.spawn("voxtype record start"), { desc = "Start dictation (push-to-talk)" })
 tp.bind("F9", tp.dsp.spawn("voxtype record stop"), { release = true, desc = "Stop dictation (push-to-talk)" })
 
+-- Meta+left-drag moves a window, or the dock to the other edge.
 -- Meta+right-drag moves a window. On the background it opens Start.
-tp.mouse_bind("Meta+mouse:272", tp.dsp.mouse_move(), { desc = "Move window" })
+tp.mouse_bind("Meta+mouse:272", tp.dsp.mouse_move(), { desc = "Move window or dock" })
 tp.mouse_bind("Meta+mouse:273", tp.dsp.mouse_move("tam-menu toggle start"), { desc = "Move window / Start menu" })
 tp.mouse_bind("Meta+Alt+mouse:273", tp.dsp.mouse_resize(), { desc = "Resize window" })
 tp.mouse_bind("Meta+mouse_up", tp.dsp.tag("back"), { desc = "Previous tag" })
 tp.mouse_bind("Meta+mouse_down", tp.dsp.tag("back"), { desc = "Previous tag" })
+
+-- The dock was dragged to the other edge. It saves the edge and moves every
+-- display's bar.
+tp.on("layer.move", function(ev)
+  if ev.name == "org.tamlinux.dock" then
+    tp.spawn{"tam-dock", "shell", "setBarPosition", ev.edge}
+  end
+end)
 
 -- Session autostart (runs once after Wayland + IPC sockets are up).
 tp.on("startup", function()

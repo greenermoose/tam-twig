@@ -267,7 +267,7 @@ DOCK_TESTS = \
 	"$(LUA) tests/clipboard-panel.lua" \
 	"$(LUA) tests/prog-rows.lua build/tam-dock" \
 	$(foreach t,bar-widgets version-widget clock-widget weather-widget tides-widget keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
-	$(foreach p,base height prompt widgets version clock weather tides,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
+	$(foreach p,base height prompt drag widgets version clock weather tides,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
 	"$(LUA) tests/smoke.lua build/tam-dock" \
 	"$(LUA) tests/control-routing.lua build/tam-dock" \
 	"$(LUA) tests/rehearse.lua session build/tam-dock"

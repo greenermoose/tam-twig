@@ -11,6 +11,7 @@ local PROOFS = {
     { "base" },
     { "height", "TAM_DOCK_START_HEIGHT_PROOF", "1", "Start menu fits tall and short outputs" },
     { "prompt", "TAM_DOCK_PROMPT_PROOF", "1", "dock select and input return results and cancel on both edges" },
+    { "drag", "TAM_DOCK_DRAG_PROOF", "1", "Meta+left drag moves the dock both ways" },
     { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
     { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover, notes and Overflow on both edges" },
     { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures and Overflow on both edges" },

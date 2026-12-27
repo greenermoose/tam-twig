@@ -4,6 +4,10 @@ Updated: 2026-12-27
 
 STATE
 
+  0.4.65 on dev (W114): Meta+left drag moves the dock to the other edge.
+  Needs tam-pane 0.9.6 and tam-atom 0.6.22. Fred has not tried it: run
+  tests/drag-preview and hold Alt. Not installed.
+
   0.4.64 on dev (W113): Set Mode shows reachable tags per display.
   Pair with tam-pane 0.9.5 for matching shortcuts. Not installed.
 

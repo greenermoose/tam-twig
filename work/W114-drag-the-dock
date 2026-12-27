@@ -1,0 +1,40 @@
+W114 DRAG THE DOCK TO THE OTHER EDGE (0.4.65)
+
+Date: 2026-12-27
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "Start my having Meta + left click drag be able to move the dock bar
+    to either the bottom or top of the page. If the dock is currently at the
+    top of the display, Meta + left mouse click and drag down will show the
+    bar being moved to the bottom. Vice versa is the dock is currentlt at
+    the bottom of the display."
+  Fred: "Start the plan"
+
+DONE
+
+  - The session answers tam-pane's layer.move event with setBarPosition, so
+    a drag is saved and moves the dock on every display.
+  - The dock moves its bars in place. Windows make room once.
+  - setBarPosition reports an error when the edge cannot be saved. With no
+    layout file yet it now creates one; before, it did nothing and still
+    answered with the edge.
+  - tests/drag-preview tries the drag in a window with private state.
+
+VERIFIED
+
+  - The drag proof in tests/smoke.lua drags the real dock both ways: the
+    same bar arrives, the space is never given up, the edge is saved and
+    Go then opens the other way.
+  - make test passes.
+
+FAILED
+
+  - The first version refused to move the dock when no layout file
+    existed. The notifications suite found it.
+
+NOT TRIED
+
+  - Real displays.

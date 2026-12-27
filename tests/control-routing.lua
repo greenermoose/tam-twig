@@ -77,6 +77,13 @@ S.test("menu, panel, bar and indicator routing", function()
             T.contains(P.read(env.TAMLINUX_BAR_LAYOUT), '"position": "bottom"')
             T.eq(call("shell", "setBarPosition", "top"), "top")
             T.eq(call("shell", "setBarPosition", "left"), "unknown")
+            -- A position that cannot be saved is an error, and the bar stays.
+            local shell_dir = config
+            D.checked({ "chmod", "500", shell_dir })
+            local refused = P.run({ binary, "shell", "setBarPosition", "bottom" }, opts)
+            D.checked({ "chmod", "700", shell_dir })
+            T.ok(refused.code ~= 0, "a failed save must not report success")
+            T.contains(P.read(env.TAMLINUX_BAR_LAYOUT), '"position": "top"')
 
             T.eq(call("shell", "toggleBarTransparency"), "transparent")
             T.contains(P.read(env.TAMLINUX_BAR_LAYOUT), '"transparent": true')
@@ -86,6 +93,28 @@ S.test("menu, panel, bar and indicator routing", function()
             T.eq(P.run({ "test", "-f", env.HOME .. "/.local/state/tamlinux/toggles/bar-off" }).code, 0)
             T.eq(call("shell", "toggleBar"), "shown")
             T.eq(P.run({ "test", "-f", env.HOME .. "/.local/state/tamlinux/toggles/bar-off" }).code, 1)
+        end)
+    end)
+end)
+S.test("the first move saves a layout file", function()
+    T.with_tempdir(function(runtime)
+        D.headless(runtime, "", 1, function(env, spawn, pane)
+            env.TAMLINUX_BAR_LAYOUT = runtime .. "/shell/layout.json"
+            local opts = { env = env, clear_env = true, timeout = 5 }
+            spawn({ binary, "--menu", "tests/menu.jsonc", "--menu-control" })
+            T.ok(D.wait_until(function()
+                return P.run({ binary, "menu", "ping" }, opts).code == 0
+            end, 5), "dock menu server did not start")
+            local function area()
+                return D.work_area(D.checked({ pane, "msg", "-S", env.TAM_PANE_SOCKET, "monitors" }, opts),
+                    "HEADLESS-1", 34)
+            end
+            T.ok(D.wait_until(function() return area() == "top" end, 5), "the dock did not start at the top")
+            for _, edge in ipairs({ "bottom", "top" }) do
+                T.eq(D.command({ binary, "shell", "setBarPosition", edge }, opts), edge)
+                T.contains(P.read(env.TAMLINUX_BAR_LAYOUT), '"position": "' .. edge .. '"')
+                T.ok(D.wait_until(function() return area() == edge end, 5), "the dock did not move to the " .. edge)
+            end
         end)
     end)
 end)
