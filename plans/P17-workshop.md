@@ -38,5 +38,6 @@ it would have run.
 
 The slices, what is done and what comes next are in one place, the [project
 plan](https://github.com/greenermoose/tamlinux/blob/dev/plans/P42-workshop.md).
-WS02 built the first part of this plan. WS04 (Islands) and WS05 (Named) are
-the rest of it.
+WS02 built the first part of this plan, and WS03 finishes the showcase.
+Islands (WS04) and Named (WS05) are ideas. They wait until Fred asks for
+them, after the workshop itself works well (2026-12-27).
