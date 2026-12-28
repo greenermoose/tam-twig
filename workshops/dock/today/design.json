@@ -4,7 +4,7 @@
   "try": [
     "Open Go, then the clock and the weather.",
     "Look for the network name. Count the items you passed.",
-    "Hold Alt and drag the dock to the other edge.",
-    "Hold Alt and press 2, then 1, to change tags."
+    "Hold Meta and drag the dock to the other edge.",
+    "Hold Meta and press 2, then 1, to change tags."
   ]
 }

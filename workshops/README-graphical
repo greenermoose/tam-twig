@@ -37,7 +37,9 @@ WHICH TO USE
 
 WHAT TO EXPECT
 
-  - Alt does what Meta does on the real desktop.
+  - Meta keys and Meta+drag act inside the showcase while it has the
+    keyboard. Meta+drag needs tam-pane 0.9.20 as your desktop.
+    To get out, move the pointer to another display.
   - Switching designs starts the dock again. Windows stay open.
   - Commands that would change the computer only say so. Network, sound,
     Bluetooth and power use made-up data.

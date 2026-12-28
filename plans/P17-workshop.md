@@ -38,6 +38,7 @@ it would have run.
 
 The slices, what is done and what comes next are in one place, the [project
 plan](https://github.com/greenermoose/tamlinux/blob/dev/plans/P42-workshop.md).
-WS02 built the first part of this plan, and WS03 finishes the showcase.
+WS02 built the first part of this plan, and WS03 (0.4.72) finished the showcase:
+Meta keys and Meta+drag act inside it, with tam-pane 0.9.20.
 Islands (WS04) and Named (WS05) are ideas. They wait until Fred asks for
 them, after the workshop itself works well (2026-12-27).
