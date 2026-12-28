@@ -188,7 +188,7 @@ BUILD AND USE
   The calendar, weather, tides, agents and system information are applets:
   each runs in a process of its own, tam-agents, tam-calendar, tam-sysinfo,
   tam-weather and tam-tides, from the program tam-lets. The dock looks for
-  that in TAMLINUX_BIN, beside itself, and then where Tamlinux and ~/.local
+  that beside itself, in TAMLINUX_BIN, and then where Tamlinux and ~/.local
   install programs. An applet that stops or hangs is started once more and
   then left out of the bar until the layout changes or tam-shell reload
   runs. Without tam-lets the bar shows none of them, the clock opens no calendar,

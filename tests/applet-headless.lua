@@ -8,7 +8,7 @@ local dock = D.command({ "realpath", (assert(arg[1], "expected tam-dock binary")
 local S = T.suite("applet")
 
 -- Run the dock with one applet in mode and call fn with helpers.
-local function with_applet(mode, fn)
+local function with_applet(mode, fn, beside)
     T.with_tempdir(function(runtime)
         D.headless(runtime, "", 1, function(env, spawn, pane)
             local live = env.XDG_RUNTIME_DIR
@@ -25,7 +25,19 @@ local function with_applet(mode, fn)
             local opts = { env = env, clear_env = true, timeout = 5 }
             local h = {}
             -- Only the test's own copy of the program counts.
-            local proc = spawn({ dock, "--menu", here .. "/menu.jsonc", "--menu-control" })
+            local program = dock
+            if beside then
+                -- A dock installed with the stand-in beside it, in a session
+                -- whose TAMLINUX_BIN holds another tam-lets.
+                program = runtime .. "/beside/tam-dock"
+                D.checked({ "mkdir", "-p", runtime .. "/beside", runtime .. "/packaged" })
+                D.checked({ "cp", dock, program })
+                D.checked({ "cp", here .. "/bin/tam-lets", runtime .. "/beside/tam-lets" })
+                P.write(runtime .. "/packaged/tam-lets", "#!/bin/sh\nexit 2\n")
+                D.checked({ "chmod", "+x", runtime .. "/packaged/tam-lets" })
+                env.TAMLINUX_BIN = runtime .. "/packaged"
+            end
+            local proc = spawn({ program, "--menu", here .. "/menu.jsonc", "--menu-control" })
             function h.shell(...) return D.command({ dock, "shell", ... }, opts) end
             function h.log() return P.read(live .. "/applet-log") end
             function h.errors() return P.read(proc.err_path) end
@@ -247,6 +259,13 @@ S.test("the clock opens the calendar applet, which may save its settings", funct
         h.wait("no second open", function() return select(2, h.log():gsub("\nopen\t", "")) == 2 end)
         T.eq(select(2, h.log():gsub("start calendar", "")), 1)
     end)
+end)
+
+S.test("the tam-lets installed beside the dock comes before TAMLINUX_BIN", function()
+    with_applet("good", function(h)
+        h.wait("no item", h.shown)
+        T.contains(h.log(), "start tides")
+    end, true)
 end)
 
 S.test("without tam-lets the bar has no item and keeps its layout", function()

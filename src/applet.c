@@ -228,7 +228,7 @@ static bool start_applet(struct running *it)
 	if (it->link)
 		return true;
 	const int applet = (int)(it - running);
-	DOCK_OWNED(char) *program = dock_tam_helper("tam-lets");
+	DOCK_OWNED(char) *program = dock_applet_program();
 	int pair[2];
 	if (!program || it->failures >= 2 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0)

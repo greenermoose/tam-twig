@@ -113,6 +113,21 @@ void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept)
 	}
 }
 
+char *dock_applet_program(void)
+{
+	/* The pair installed together: TAMLINUX_BIN names the packaged
+	 * commands, which may be older than a dock installed elsewhere. */
+	char *dir = dock_exe_dir();
+	if (dir) {
+		char *sibling = tam_path_join(dir, "tam-lets");
+		free(dir);
+		if (sibling && access(sibling, X_OK) == 0)
+			return sibling;
+		free(sibling);
+	}
+	return dock_tam_helper("tam-lets");
+}
+
 char *dock_tam_helper(const char *command)
 {
 	const char *bin = getenv("TAMLINUX_BIN");

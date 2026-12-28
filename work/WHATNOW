@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-28, with W124
+Updated: 2026-12-28, with W125
 
 STATE
+
+  W125 on dev (0.4.75): a dock runs the tam-lets installed beside it.
+  Before, a dock in ~/.local/bin inside a packaged session ran the
+  packaged tam-lets 0.1.0, so it showed tides and no other applet. Both
+  0.4.75 and tam-lets 0.3.0 are in ~/.local/bin on bosgame.
 
   W124 on dev (0.4.74): the calendar runs as an applet, tam-calendar, from
   tam-lets 0.3.0; install the two together. The clock stays in the dock.
