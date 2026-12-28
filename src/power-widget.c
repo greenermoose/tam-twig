@@ -4,7 +4,7 @@
 #include "dock-util.h"
 #include "dock-data.h"
 #include <sys/param.h>
-#include "power-profiles.h"
+#include <tam_power.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -77,6 +77,7 @@ static char *profiles[PROFILE_LIMIT];
 static size_t profile_count;
 static char active_profile[64];
 static long profile_cursor;
+static tam_power_t *power;
 static struct panel_view *open_panel;
 static tam_exec_proc_t *jobs[JOB_LAST + 1];
 static int status_timer;
@@ -244,6 +245,12 @@ static const char *mode_label(void)
 	return "Charging";
 }
 
+static void drop_power(void)
+{
+	tam_power_close(power);
+	power = NULL;
+}
+
 static void clear_profiles(void)
 {
 	for (size_t i = 0; i < profile_count; i++)
@@ -393,7 +400,7 @@ static void battery_done(tam_exec_result_t *res, void *data)
 		render_panel();
 }
 
-static void update_profiles(const struct dock_profiles *current)
+static void update_profiles(const struct tam_power_profiles *current)
 {
 	long previous = profile_cursor;
 	clear_profiles();
@@ -403,9 +410,10 @@ static void update_profiles(const struct dock_profiles *current)
 	profile_cursor = clamp_index((int)previous, profile_count);
 }
 
-static void profiles_changed(void)
+static void profiles_changed(void *unused)
 {
-	update_profiles(dock_profiles_current());
+	(void)unused;
+	update_profiles(tam_power_current(power));
 	publish();
 	if (open_panel)
 		render_panel();
@@ -424,7 +432,7 @@ static void poll_battery(void)
 static void poll_profiles(void)
 {
 	if (!offline && enabled)
-		dock_profiles_refresh();
+		tam_power_refresh(power);
 }
 
 static void action_done(tam_exec_result_t *res, void *data)
@@ -784,9 +792,10 @@ void power_update(tam_jtree *settings, bool active)
 	enabled = active;
 	offline = dock_strcmp(getenv("TAMLINUX_POWER_OFFLINE"), "1") == 0;
 	if (!enabled || offline)
-		dock_profiles_unsubscribe(DOCK_PROFILE_POWER);
+		drop_power();
 	else
-		dock_profiles_subscribe(DOCK_PROFILE_POWER, profiles_changed);
+		if (!power)
+			power = tam_power_open(atom_main_loop(), profiles_changed, NULL);
 	if (!enabled) {
 		if (status_timer) {
 			atom_loop_timer_cancel(atom_main_loop(), status_timer);
@@ -829,7 +838,7 @@ void power_start(void (*changed)(void))
 
 void power_stop(void)
 {
-	dock_profiles_unsubscribe(DOCK_PROFILE_POWER);
+	drop_power();
 	if (status_timer) {
 		atom_loop_timer_cancel(atom_main_loop(), status_timer);
 		status_timer = 0;

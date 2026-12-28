@@ -29,6 +29,7 @@ static const struct {
 	[APPLET_WEATHER] = { "fred.weather", "weather" },
 	[APPLET_TIDES] = { "fred.tides", "tides" },
 	[APPLET_AGENTS] = { "fred.agents", "agents" },
+	[APPLET_SYSINFO] = { "fred.sysinfo", "sysinfo" },
 };
 
 static struct running {

@@ -156,7 +156,9 @@ BUILD AND USE
   tests/weather-preview top (or bottom) for an isolated nested preview
   with sample data, fixture helpers, and no provider requests.
   Weather needs tam-lets 0.2.0 or later, and Agents 0.2.1 or later with
-  libtam 0.52.0; see below.
+  libtam 0.52.0; see below. System information needs tam-lets 0.2.2
+  and libtam 0.54.0. tests/sysinfo-preview shows it in a nested desktop
+  with a sample computer.
 
   Use fred.tides for the tide level and the next high and low tides. Hover
   to open the tide panel. Left click opens it and keeps it, middle click
@@ -181,8 +183,8 @@ BUILD AND USE
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.
 
-  Weather, tides and agents are applets: each runs in a process of its own,
-  tam-agents, tam-weather and tam-tides, from the program tam-lets. The dock looks for
+  Weather, tides, agents and system information are applets: each runs in a
+  process of its own, tam-agents, tam-sysinfo, tam-weather and tam-tides, from the program tam-lets. The dock looks for
   that in TAMLINUX_BIN, beside itself, and then where Tamlinux and ~/.local
   install programs. An applet that stops or hangs is started once more and
   then left out of the bar until the layout changes or tam-shell reload

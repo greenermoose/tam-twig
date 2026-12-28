@@ -10,6 +10,7 @@ local function stage_prefix(runtime)
     local cwd = runtime .. "/cwd"
     local term_log = runtime .. "/terminal.log"
     D.checked({ "mkdir", "-p", bin_dir, cwd })
+    D.checked({ "cp", D.lets() .. "/tam-lets", bin_dir .. "/tam-lets" })
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
@@ -78,7 +79,17 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"
             end, 5), "top-edge work areas did not appear")
 
-            -- Live probe should populate private cache under XDG_RUNTIME_DIR/tamlinux/sysinfo.
+            T.ok(D.wait_until(function()
+                local log = P.read(env.TAMLINUX_DOCK_ROW_LOG)
+                return log:find("HEADLESS-1", 1, true) and log:find("HEADLESS-2", 1, true)
+            end, 5), "row log did not record both wide and narrow outputs")
+
+            -- Exercise fred.sysinfo panel toggle, refresh, and hide on top edge.
+            T.ok(D.wait_until(function()
+                return call("shell", "toggle", "fred.sysinfo") == "ok"
+            end, 5), "the system information panel did not open")
+            T.eq(call("shell", "call", "fred.sysinfo", "refresh"), "ok")
+            -- Opening the panel should populate private cache under XDG_RUNTIME_DIR/tamlinux/sysinfo.
             local cache_dir = henv.XDG_RUNTIME_DIR .. "/tamlinux/sysinfo"
             local static_cache = cache_dir .. "/static_cache.json"
             local cpu_cache = cache_dir .. "/cpu_stat.json"
@@ -90,14 +101,6 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             T.eq(D.command({ "stat", "-c", "%a", static_cache }), "600")
             T.eq(D.command({ "stat", "-c", "%a", cpu_cache }), "600")
 
-            T.ok(D.wait_until(function()
-                local log = P.read(env.TAMLINUX_DOCK_ROW_LOG)
-                return log:find("HEADLESS-1", 1, true) and log:find("HEADLESS-2", 1, true)
-            end, 5), "row log did not record both wide and narrow outputs")
-
-            -- Exercise fred.sysinfo panel toggle, refresh, and hide on top edge.
-            T.eq(call("shell", "toggle", "fred.sysinfo"), "ok")
-            T.eq(call("shell", "call", "fred.sysinfo", "refresh"), "ok")
             T.eq(call("shell", "hide", "fred.sysinfo"), "ok")
 
             -- Write settings.json with a fred.sysinfo entry and verify live reload.
@@ -111,7 +114,9 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
 }
 ]])
             T.eq(call("shell", "call", "fred.sysinfo", "refresh"), "ok")
-            T.eq(call("shell", "toggle", "fred.sysinfo"), "ok")
+            T.ok(D.wait_until(function()
+                return call("shell", "toggle", "fred.sysinfo") == "ok"
+            end, 5), "the system information panel did not open")
             T.eq(call("shell", "hide", "fred.sysinfo"), "ok")
 
             -- Switch to bottom edge and verify fred.sysinfo toggle/hide still succeeds.
@@ -120,7 +125,9 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                 return D.work_area(pane_msg("monitors"), "HEADLESS-1", 34) == "bottom"
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "bottom"
             end, 5), "bottom-edge work areas did not appear")
-            T.eq(call("shell", "toggle", "fred.sysinfo"), "ok")
+            T.ok(D.wait_until(function()
+                return call("shell", "toggle", "fred.sysinfo") == "ok"
+            end, 5), "the system information panel did not open")
             T.eq(call("shell", "hide", "fred.sysinfo"), "ok")
         end)
     end)
@@ -253,7 +260,9 @@ tp.monitor{ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scal
             T.ok(D.wait_until(function()
                 return D.work_area(pane_msg("monitors"), "HEADLESS-1", 34) == "top"
             end, 5), "top-edge work area did not appear")
-            T.eq(call("shell", "toggle", "fred.sysinfo"), "ok")
+            T.ok(D.wait_until(function()
+                return call("shell", "toggle", "fred.sysinfo") == "ok"
+            end, 5), "the system information panel did not open")
             T.eq(call("shell", "call", "fred.sysinfo", "refresh"), "ok")
             T.eq(call("shell", "hide", "fred.sysinfo"), "ok")
 
@@ -261,7 +270,9 @@ tp.monitor{ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scal
             T.ok(D.wait_until(function()
                 return D.work_area(pane_msg("monitors"), "HEADLESS-1", 34) == "bottom"
             end, 5), "bottom-edge work area did not appear")
-            T.eq(call("shell", "toggle", "fred.sysinfo"), "ok")
+            T.ok(D.wait_until(function()
+                return call("shell", "toggle", "fred.sysinfo") == "ok"
+            end, 5), "the system information panel did not open")
             T.eq(call("shell", "hide", "fred.sysinfo"), "ok")
         end)
     end)

@@ -4,8 +4,7 @@
 #include "dock-bus.h"
 #include "network-bus.h"
 #include "network-widget.h"
-#include "sysinfo-widget.h"
-#include "power-profiles.h"
+#include <tam_power.h>
 #include "power-widget.h"
 #include "tray-widget.h"
 
@@ -40,7 +39,7 @@ static struct dock_wifi_state wifi;
 
 bool power_request_save(void) { return true; }
 bool tray_request_save(void) { return true; }
-static void profiles_changed(void) {}
+static void profiles_changed(void *unused) { (void)unused; }
 static void wifi_changed(const struct dock_wifi_state *state) { wifi = *state; }
 static void action_done(bool success) { ++actions; action_success = success; }
 
@@ -362,6 +361,15 @@ static DBusHandlerResult handle(DBusConnection *connection, DBusMessage *call, v
 		const char *next = dock_bus_string(&value);
 		assert(next && strlen(next) < sizeof ppd_active);
 		strcpy(ppd_active, next);
+		/* As the real daemon does, say that the profile changed. */
+		DBusMessage *changed = dbus_message_new_signal(dbus_message_get_path(call),
+			DOCK_PROPERTIES, "PropertiesChanged");
+		const char *iface = dbus_message_has_path(call, "/net/hadess/PowerProfiles") ?
+			LEGACY_PPD : PPD;
+		assert(changed && dbus_message_append_args(changed,
+			DBUS_TYPE_STRING, &iface, DBUS_TYPE_INVALID));
+		assert(dbus_connection_send(peer, changed, NULL));
+		dbus_message_unref(changed);
 	} else if (!strcmp(member, "Set")) {
 		assert(dbus_message_has_signature(call, "ssv"));
 		radio = false;
@@ -408,10 +416,8 @@ static void verify_offline(void)
 {
 	const char *const flags[] = {
 		"TAMLINUX_NETWORK_OFFLINE", "TAMLINUX_BLUETOOTH_OFFLINE",
-		"TAMLINUX_POWER_OFFLINE", "TAMLINUX_SYSINFO_OFFLINE", "TAMLINUX_TRAY_OFFLINE"
+		"TAMLINUX_POWER_OFFLINE", "TAMLINUX_TRAY_OFFLINE"
 	};
-	const char *sysinfo = getenv("TAM_NATIVE_TEST_SYSINFO");
-	assert(sysinfo && setenv("TAMLINUX_SYSINFO_FIXTURE", sysinfo, 1) == 0);
 	for (size_t i = 0; i < sizeof flags / sizeof *flags; ++i)
 		assert(setenv(flags[i], "1", 1) == 0);
 	int count = bus_name_count();
@@ -421,19 +427,15 @@ static void verify_offline(void)
 	bluetooth_update(NULL, true);
 	power_start(NULL);
 	power_update(NULL, true);
-	sysinfo_start(NULL);
-	sysinfo_update(NULL, true);
 	tray_start(NULL);
 	tray_update(NULL, NULL, true);
 	assert(bus_name_count() == count);
 	network_stop();
 	bluetooth_stop();
 	power_stop();
-	sysinfo_stop();
 	tray_stop();
 	for (size_t i = 0; i < sizeof flags / sizeof *flags; ++i)
 		assert(unsetenv(flags[i]) == 0);
-	assert(unsetenv("TAMLINUX_SYSINFO_FIXTURE") == 0);
 }
 
 int main(void)
@@ -454,16 +456,17 @@ int main(void)
 	verify_offline();
 	tray_start(NULL);
 	tray_update(NULL, NULL, true);
-	dock_profiles_subscribe(DOCK_PROFILE_POWER, profiles_changed);
+	tam_power_t *power = tam_power_open(atom_main_loop(), profiles_changed, NULL);
+	assert(power);
 	network_bus_start(wifi_changed);
 	bluetooth_start(NULL);
 	bluetooth_update(NULL, true);
 	WAIT_FOR(wifi.available && wifi.count == 1 && wifi.aps[0].profile[0]);
 	assert(wifi.aps[0].ssid_len == 4 && wifi.aps[0].ssid[3] == 0xe9 && wifi.aps[0].strength == 71);
 	WAIT_FOR(strstr(bluetooth_tooltip(), "Headset · 42%") != NULL);
-	WAIT_FOR(!strcmp(dock_profiles_current()->active, "balanced"));
-	assert(dock_profiles_current()->count == 2);
-	assert(!strcmp(dock_profiles_current()->names[0], "power-saver"));
+	WAIT_FOR(!strcmp(tam_power_current(power)->active, "balanced"));
+	assert(tam_power_current(power)->count == 2);
+	assert(!strcmp(tam_power_current(power)->names[0], "power-saver"));
 	assert(!tray_visible());
 	own(WATCHER);
 	WAIT_FOR(tray_visible());
@@ -496,13 +499,13 @@ int main(void)
 
 	modern = true;
 	own(PPD);
-	WAIT_FOR(!strcmp(dock_profiles_current()->active, "performance"));
-	sysinfo_start(NULL);
-	sysinfo_update(NULL, true);
-	assert(dock_profiles_set("balanced"));
-	WAIT_FOR(!strcmp(dock_profiles_current()->active, "balanced"));
-	assert(strstr(sysinfo_tooltip(), "fred.sysinfo v") != NULL);
-	sysinfo_stop();
+	WAIT_FOR(!strcmp(tam_power_current(power)->active, "performance"));
+	tam_power_t *other = tam_power_open(atom_main_loop(), profiles_changed, NULL);
+	WAIT_FOR(!strcmp(tam_power_current(other)->active, "performance"));
+	assert(tam_power_set(power, "balanced"));
+	WAIT_FOR(!strcmp(tam_power_current(power)->active, "balanced"));
+	WAIT_FOR(!strcmp(tam_power_current(other)->active, "balanced"));
+	tam_power_close(other);
 	network_bus_refresh(true);
 	WAIT_FOR(scans == 1);
 	assert(network_bus_action(&wifi.aps[0], "connect", NULL, action_done));
@@ -527,7 +530,7 @@ int main(void)
 
 	bluetooth_stop();
 	network_bus_stop();
-	dock_profiles_unsubscribe(DOCK_PROFILE_POWER);
+	tam_power_close(power);
 	tray_stop();
 	tam_loop_timer_cancel(atom_main_loop(), timer);
 	dbus_connection_close(peer);

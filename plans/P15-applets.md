@@ -4,7 +4,8 @@
 tides (NB65) were built the same day in tam-twig 0.4.66 and tam-lets 0.1.0.
 Fred accepted tides on Tamlinux 0.9.1. Weather and the settings messages
 (NB45a) are built in tam-twig 0.4.70 and tam-lets 0.2.0, and agents
-(NB45b) in tam-twig 0.4.71 and tam-lets 0.2.1. System information is next.
+(NB45b) in tam-twig 0.4.71 and tam-lets 0.2.1, and system information
+(NB45c) in tam-twig 0.4.73 and tam-lets 0.2.2. The calendar is next.
 
 ## Goal
 
@@ -217,7 +218,7 @@ Each step leaves a dock that works and can be installed.
    switches and memory three times. Done in 0.4.66.
 3. **NB45: weather, agents, then system information.** `power-profiles` goes
    to `libtam` here. Weather is done in 0.4.70 (NB45a) and agents in 0.4.71
-   (NB45b).
+   (NB45b), and system information in 0.4.73 (NB45c).
 4. **NB66: calendar, then monitor.** These two are tied most closely to the
    dock. Check that an event added in the calendar reaches the clock as soon
    as it does today. Measure all six together, and correct the Guide pages

@@ -99,7 +99,7 @@ static void test_parse_battery_absent(void)
 static void test_update_profiles(void)
 {
 	clear_profiles();
-	struct dock_profiles source = {
+	struct tam_power_profiles source = {
 		.active = "balanced", .names = { "power-saver", "balanced", "performance" },
 		.count = 3
 	};
@@ -113,7 +113,7 @@ static void test_update_profiles(void)
 	assert(!strcmp(profile_glyph("balanced"), GLYPH_BALANCED));
 	assert(!strcmp(profile_glyph("performance"), GLYPH_PERFORMANCE));
 	assert(!strcmp(profile_glyph("turbo"), GLYPH_UNKNOWN));
-	update_profiles(&(struct dock_profiles){0});
+	update_profiles(&(struct tam_power_profiles){0});
 	assert(!profile_count && !active_profile[0]);
 }
 

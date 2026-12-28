@@ -1,0 +1,31 @@
+W123 SYSTEM INFORMATION LEAVES THE DOCK (0.4.73)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Plan: Do the next work slice of tam-lets. Coordinate with other
+  agents." Then "Start the plan".
+
+  The slice is NB45c of plans/P15-applets.md. This is its tam-twig part.
+
+DONE
+
+  - The system information widget and power-profiles.c left the dock. The
+    applet is in tam-lets 0.2.2 and the power code in libtam 0.54.0.
+  - The power panel stays in the dock and works without tam-lets.
+  - Right click on the system information item still opens the panel.
+  - tests/sysinfo-preview shows the applet in a nested desktop.
+
+CHECKED
+
+  - make test, including a profile changed by one follower showing in
+    another, and system information from the bar and from Overflow.
+  - Screenshots and idle cost: see tam-lets work/W4-sysinfo.
+
+NOT DONE
+
+  - Fred has not tried it.

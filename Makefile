@@ -52,7 +52,8 @@ $(LIBTAM_LIB):
 $(LIBTAM_KEYMAP_LIB):
 	$(MAKE) -C $(LIBTAM_DIR) keymap
 
-$(LIBTAM_DBUS_LIB): $(LIBTAM_DIR)/src/tam_dbus.c $(LIBTAM_DIR)/include/tam_dbus.h
+$(LIBTAM_DBUS_LIB): $(LIBTAM_DIR)/src/tam_dbus.c $(LIBTAM_DIR)/include/tam_dbus.h \
+	$(LIBTAM_DIR)/src/tam_power.c $(LIBTAM_DIR)/include/tam_power.h
 	$(MAKE) -C $(LIBTAM_DIR) dbus
 endif
 .DEFAULT_GOAL := all
@@ -98,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/power-profiles.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/sysinfo-widget.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/calendar-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/monitor-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -160,10 +161,6 @@ build/test-keyboard-board: tests/keyboard-board.c src/keyboard-board.c src/keybo
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/keyboard-board.c $(WIDGET_COMMON) $(LDLIBS)
 
-build/test-sysinfo: tests/sysinfo-widget.c build/dock/dock-bus.o src/dock-bus.h build/dock/power-profiles.o src/power-profiles.h $(LIBTAM_DBUS_LIB) src/sysinfo-widget.c src/sysinfo-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/sysinfo-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o build/dock/power-profiles.o $(LDLIBS)
-
 build/test-network: tests/network-widget.c build/dock/dock-bus.o src/dock-bus.h build/dock/network-bus.o src/network-bus.h $(LIBTAM_DBUS_LIB) src/network-widget.c src/network-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/network-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o build/dock/network-bus.o $(LDLIBS)
@@ -188,9 +185,9 @@ build/test-tray: tests/tray-widget.c build/dock/dock-bus.o src/dock-bus.h $(LIBT
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/tray-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o $(LDLIBS)
 
-build/test-power: tests/power-widget.c build/dock/dock-bus.o src/dock-bus.h build/dock/power-profiles.o src/power-profiles.h $(LIBTAM_DBUS_LIB) src/power-widget.c src/power-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
+build/test-power: tests/power-widget.c build/dock/dock-bus.o src/dock-bus.h $(LIBTAM_DBUS_LIB) src/power-widget.c src/power-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/power-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o build/dock/power-profiles.o $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/power-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o $(LDLIBS)
 
 build/test-overflow: tests/overflow-widget.c $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
@@ -221,8 +218,8 @@ build/test-json: tests/dock-json.c $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ -lm
 
 NATIVE_OBJECTS = $(addprefix build/native/,dock-bus.o dock-data.o dock-util.o \
-  bluetooth-widget.o network-bus.o network-widget.o power-profiles.o \
-  power-widget.o sysinfo-widget.o tray-widget.o)
+  bluetooth-widget.o network-bus.o network-widget.o \
+  power-widget.o tray-widget.o)
 
 build/native/%.o: src/%.c Makefile
 	mkdir -p build/native
@@ -244,7 +241,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(ATOM
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-sysinfo build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-monitor build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test
@@ -252,7 +249,7 @@ test:
 _test: _all _check-native
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 	@$(RUN_STAGE) "Build native unit tests" $(MAKE) $(PAR) --no-print-directory build/test-native-device-bus $(UNIT_TEST_BINS)
-	@$(RUN_STAGE) "Native device bus tests" env TAM_NATIVE_TEST_SYSINFO=$(abspath tests/sysinfo-fixture) $(LUA) tests/run-native.lua --bus
+	@$(RUN_STAGE) "Native device bus tests" $(LUA) tests/run-native.lua --bus
 	@$(RUN_EACH) "Native unit tests" $(UNIT_TEST_BINS)
 	@$(RUN_EACH) "Dock headless and rehearsal tests" $(DOCK_TESTS)
 	+@$(MAKE) --no-print-directory _test-session
