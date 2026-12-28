@@ -365,3 +365,32 @@ void dock_table_put(dock_table *table, const char *key, void *value)
 	if (table->owns_values)
 		free(result < 0 ? value : old);
 }
+
+bool dock_save_settings(const char *path, tam_jtree *doc, const char *id,
+	tam_jtree *values)
+{
+	tam_jtree *next = NULL;
+	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
+	    !(next = doc ? tam_jtree_clone(doc) : tam_jtree_new_object()))
+		return false;
+	tam_jtree *entries = tam_jtree_object_get(next, "entries");
+	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
+		entries = tam_jtree_new_object();
+		tam_jtree_object_add(next, "entries", entries);
+	}
+	tam_jtree *entry = tam_jtree_object_get(entries, id);
+	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
+		entry = tam_jtree_new_object();
+		tam_jtree_object_add(entries, id, entry);
+		tam_jtree_object_add(entry, "id", tam_jtree_new_string(id));
+	}
+	tam_jtree_object_foreach(values, key, value) {
+		if (strcmp(key, "id"))
+			tam_jtree_object_add(entry, key, tam_jtree_get(value));
+	}
+	DOCK_OWNED(char) *bytes = dock_format("%s\n", tam_jtree_format(next, TAM_JTREE_PRETTY));
+	tam_jtree_put(next);
+	return bytes && tam_fs_write_atomic(path, bytes, strlen(bytes),
+		TAM_FS_KEEP_MODE, 0600) >= 0;
+}

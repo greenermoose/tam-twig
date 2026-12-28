@@ -593,42 +593,6 @@ tam_jtree *power_settings_values(void)
 	return values;
 }
 
-/* Mirrors tray_save_settings: deep-copy the settings doc, replace the
- * power entry keys, and write atomically. */
-bool power_save_settings(const char *path, tam_jtree *doc,
-	tam_jtree *values)
-{
-	tam_jtree *next = NULL;
-	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
-	    (doc ? !(next = tam_jtree_clone(doc)) :
-	    !(next = tam_jtree_new_object())))
-		return false;
-	tam_jtree *entries = tam_jtree_object_get(next, "entries");
-	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
-		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
-		entries = tam_jtree_new_object();
-		tam_jtree_object_add(next, "entries", entries);
-	}
-	tam_jtree *entry = tam_jtree_object_get(entries, POWER_ID);
-	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
-		entry = tam_jtree_new_object();
-		tam_jtree_object_add(entries, POWER_ID, entry);
-		tam_jtree_object_add(entry, "id",
-			tam_jtree_new_string(POWER_ID));
-	}
-	tam_jtree_object_foreach(values, key, value) {
-		if (!strcmp(key, "id"))
-			continue;
-		tam_jtree_object_add(entry, key, tam_jtree_get(value));
-	}
-	DOCK_OWNED(char) *bytes = dock_format("%s\n", tam_jtree_format(next, TAM_JTREE_PRETTY));
-	tam_jtree_put(next);
-	if (!bytes)
-		return false;
-	return tam_fs_write_atomic(path, bytes, strlen(bytes), TAM_FS_KEEP_MODE,
-		0600) >= 0;
-}
-
 /* ---------- panel ---------- */
 
 static void render_panel(void)

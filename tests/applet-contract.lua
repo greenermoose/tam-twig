@@ -77,6 +77,8 @@ S.test("tam-shell opens, closes and calls each applet", function()
             for i, applet in ipairs(applets) do
                 T.eq(shell("togglePanelAt", "left", tostring(i)), applet.id)
                 T.eq(shell("hide", applet.id), "ok")
+                -- tam-lets lists its calls once it is running.
+                T.ok(D.wait_until(function() return shell("idle") == "ok" end, 5), "not settled")
                 for _, call in ipairs(applet.calls) do
                     T.eq(shell("call", applet.id, call), "ok")
                 end

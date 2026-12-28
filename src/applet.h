@@ -7,8 +7,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <tam_jtree.h>
 
-enum applet { APPLET_TIDES, APPLET_COUNT };
+enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_COUNT };
 
 enum applet_panel {
 	APPLET_OPEN,
@@ -29,10 +30,12 @@ struct applet_place {
 };
 
 /* item: what the bar shows for applet has changed. panel: the state of the
- * panel opened last. A function below may call either when an applet fails. */
+ * panel opened last. A function below may call either when an applet fails.
+ * save: replace these keys of the applet's entry in settings.json. */
 struct applet_events {
 	void (*item)(enum applet applet);
 	void (*panel)(enum applet applet, enum applet_panel state);
+	bool (*save)(enum applet applet, tam_jtree *values);
 };
 
 /* The applet that owns a widget ID, or -1. */
@@ -41,6 +44,9 @@ const char *applet_id(enum applet applet);
 
 void applets_start(const struct applet_events *events);
 void applets_stop(void);
+/* The applet's entry in settings.json, borrowed, or NULL. The applet hears of
+ * it when it starts and when it changes. */
+void applet_settings(enum applet applet, tam_jtree *entry);
 /* Run the applets the bar shows, by applet, and stop the others. */
 void applets_update(const bool shown[APPLET_COUNT]);
 /* An applet is starting or has not answered yet. */

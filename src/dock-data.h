@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tam.h>
+#include <tam_jtree.h>
 
 #define DOCK_VEC_AT(vec, Type, index) (((Type *)(vec)->data)[index])
 
@@ -52,6 +53,12 @@ static inline bool ascii_alpha(unsigned char c) { return ascii_lower(c) >= 'a' &
 static inline bool ascii_hex(unsigned char c) { return ascii_digit(c) || (ascii_lower(c) >= 'a' && ascii_lower(c) <= 'f'); }
 static inline bool dock_has_prefix(const char *str, const char *prefix) { return !strncmp(str, prefix, strlen(prefix)); }
 static inline char *dock_duplicate(const char *text) { return text ? strdup(text) : NULL; }
+
+/* Write doc to path with these keys of widget id's entry replaced. doc is
+ * settings.json as it is now, or NULL for a new one; doc and values are
+ * borrowed. */
+bool dock_save_settings(const char *path, tam_jtree *doc, const char *id,
+	tam_jtree *values);
 
 typedef struct dock_list {
 	void **data;

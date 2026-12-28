@@ -26,6 +26,7 @@ enum {
 static const struct {
 	const char *id, *name;
 } known[APPLET_COUNT] = {
+	[APPLET_WEATHER] = { "fred.weather", "weather" },
 	[APPLET_TIDES] = { "fred.tides", "tides" },
 };
 
@@ -40,6 +41,7 @@ static struct running {
 	char label[2 * LABEL_BYTES + 2];
 	char actions[256];
 	bool visible, alert;
+	tam_jtree *settings;
 } running[APPLET_COUNT];
 
 static const struct applet_events *events;
@@ -159,6 +161,21 @@ static void panel_message(struct running *it, const tam_link_msg_t *msg)
 	}
 }
 
+static void save_message(struct running *it, const tam_link_msg_t *msg)
+{
+	const char *json = tam_link_get(msg, "json");
+	tam_jtree *values = json ? tam_jtree_parse_strict(json, strlen(json),
+		TAM_JTREE_OBJECT) : NULL;
+	if (!values) {
+		fail(it, "sent settings that are not valid", false);
+		return;
+	}
+	const bool ok = events->save((enum applet)(it - running), values);
+	tam_jtree_put(values);
+	if (it->link)
+		tam_link_send(it->link, "saved", "ok", ok ? "1" : "0", NULL);
+}
+
 static void on_message(tam_link_t *link, const tam_link_msg_t *msg, void *data)
 {
 	(void)link;
@@ -186,6 +203,8 @@ static void on_message(tam_link_t *link, const tam_link_msg_t *msg, void *data)
 		item_message(it, msg);
 	} else if (!strcmp(msg->name, "panel")) {
 		panel_message(it, msg);
+	} else if (!strcmp(msg->name, "save")) {
+		save_message(it, msg);
 	} else if (!strcmp(msg->name, "done")) {
 		it->asked = 0;
 	}
@@ -241,7 +260,14 @@ static bool start_applet(struct running *it)
 		fail(it, error ? "cannot start" : "has no connection", false);
 		return false;
 	}
-	tam_link_send(it->link, "hello", "version", "1", "id", known[applet].id, NULL);
+	const char *entry = it->settings ? tam_jtree_format(it->settings, TAM_JTREE_COMPACT) : NULL;
+	if (tam_link_send(it->link, "hello", "version", "1", "id", known[applet].id,
+	    entry ? "settings" : (const char *)NULL, entry, (const char *)NULL) != 0) {
+		/* Longer than a message can be. */
+		fprintf(stderr, "tam-dock: applet %s starts without its settings: %s\n",
+			known[applet].name, strerror(errno));
+		tam_link_send(it->link, "hello", "version", "1", "id", known[applet].id, NULL);
+	}
 	return true;
 }
 
@@ -314,6 +340,22 @@ bool applet_call(enum applet applet, const char *name)
 	return true;
 }
 
+void applet_settings(enum applet applet, tam_jtree *entry)
+{
+	struct running *it = &running[applet];
+	if (it->settings == entry)
+		return;
+	const bool same = tam_jtree_equal(it->settings, entry);
+	tam_jtree_put(it->settings);
+	it->settings = tam_jtree_get(entry);
+	if (same || !it->link)
+		return;
+	const char *json = entry ? tam_jtree_format(entry, TAM_JTREE_COMPACT) : "{}";
+	if (!json || tam_link_send(it->link, "settings", "json", json, NULL) != 0)
+		fprintf(stderr, "tam-dock: applet %s did not get its new settings: %s\n",
+			known[applet].name, strerror(errno));
+}
+
 void applets_update(const bool shown[APPLET_COUNT])
 {
 	for (int i = 0; i < APPLET_COUNT; i++) {
@@ -350,5 +392,6 @@ void applets_stop(void)
 		stop_applet(&running[i]);
 		if (running[i].leaving > 0)
 			kill(running[i].leaving, SIGTERM);
+		DOCK_CLEAR(&running[i].settings, tam_jtree_put);
 	}
 }

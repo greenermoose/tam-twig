@@ -43,6 +43,10 @@ for line in io.stdin:lines() do
         if mode == "stale" then send("panel\tserial=" .. serial - 1 .. "\tstate=closed") end
     elseif name == "click" or name == "action" then
         send("done")
+        if line:find("name=next", 1, true) then
+            send(mode == "badsave" and "save\tjson=nonsense" or
+                'save\tjson={"id":"evil","view":"week"}')
+        end
     end
 end
 note("end")

@@ -32,8 +32,6 @@ void tray_refresh(void);
  * the id is unknown. */
 bool tray_toggle_pin(const char *id);
 bool tray_toggle_hide(const char *id);
-bool tray_save_settings(const char *path, tam_jtree *doc,
-	tam_jtree *values);
 tam_jtree *tray_settings_values(void);
 /* Bar canvas showing pinned icons plus a drawer chevron. Input is handled
  * inside through actions; main.c only creates and syncs it. */

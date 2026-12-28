@@ -1,17 +1,20 @@
 #!/bin/sh
 # Run the dock in a nested compositor with offline weather and private state.
+# Build tam-lets first: it runs the weather applet.
 set -eu
 cd "$(dirname "$0")/.."
 position=${1:-top}
 case "$position" in top|bottom) ;; *) exit 2 ;; esac
 pane=${TAM_PANE:-../tam-pane/build/tam-pane}
-test -x build/tam-dock && test -x "$pane"
+lets=${TAM_LETS:-$PWD/../tam-lets/build/tam-lets}
+test -x build/tam-dock && test -x "$pane" && test -x "$lets"
 root=$(mktemp -d "${TMPDIR:-/tmp}/tam-dock-weather.XXXXXX")
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 umask 077
 mkdir -p "$root/bin" "$root/home"
 tests/weather-fixture "$root"
 ln -s "$PWD/tests/weather-location" "$root/bin/tam-weather-location"
+ln -s "$lets" "$root/bin/tam-lets"
 ln -s "$PWD/tests/weather-notice" "$root/bin/tam-notification-send"
 printf '{"position":"%s","layout":{"center":["fred.weather","fred.clock"]}}\n' "$position" > "$root/layout.json"
 export HOME="$root/home" XDG_CACHE_HOME="$root" XDG_STATE_HOME="$root"

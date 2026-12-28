@@ -8,7 +8,6 @@
 #include "calendar-widget.h"
 #include "keyboard-widget.h"
 #include "keyboard-board.h"
-#include "weather-widget.h"
 #include "sysinfo-widget.h"
 #include "network-widget.h"
 #include "bluetooth-widget.h"
@@ -18,6 +17,7 @@
 #include "clipboard-history.h"
 #include "clipboard-panel.h"
 #include "disk-speedtest-panel.h"
+#include "dock-data.h"
 #include "dock-util.h"
 #include "power-widget.h"
 #include "tray-widget.h"
@@ -63,16 +63,12 @@ enum { PROG_LEVELS = 2 };
  * The Overflow button stays flush right so the bar-end seat click lands. */
 static const size_t prog_keeps[PROG_LEVELS] = { 5, 2 };
 
-#define TIDES_ID "fred.tides"
-
 enum { HOVER_OPEN_MS = 250, EPHEMERAL_GRACE_MS = 120 };
 
 enum panel_kind {
 	PANEL_NONE,
 	PANEL_GO,
 	PANEL_CLOCK,
-	PANEL_WEATHER,
-	PANEL_TIDES,
 	PANEL_AGENTS,
 	PANEL_SYSINFO,
 	PANEL_NETWORK,
@@ -85,8 +81,14 @@ enum panel_kind {
 	PANEL_VERSION,
 	PANEL_NOTIFY,
 	PANEL_KEYBOARD_BOARD,
-	PANEL_KIND_COUNT,
+	PANEL_APPLET, /* plus the enum applet */
+	PANEL_KIND_COUNT = PANEL_APPLET + APPLET_COUNT,
 };
+
+static bool is_applet(enum panel_kind kind)
+{
+	return kind >= PANEL_APPLET && kind < PANEL_KIND_COUNT;
+}
 
 struct panel_control {
 	atom_widget *widget;
@@ -124,8 +126,7 @@ struct dock {
 	size_t control_count, anchor_index, overflow_count;
 	struct panel_control panels[PANEL_CONTROL_LIMIT];
 	size_t panel_count;
-	size_t weather_index;
-	size_t tides_index;
+	size_t applet_index;
 	size_t agents_index;
 	size_t sysinfo_index;
 	size_t network_index;
@@ -264,7 +265,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&dock->prompt, menu_prompt_free);
 	dock->menu = dock->menu_parent = dock->menu_body = dock->menu_scroller = dock->menu_rows = NULL;
 	dock->menu_height = 0;
-	dock->clock_index = dock->weather_index = dock->tides_index = dock->agents_index =
+	dock->clock_index = dock->applet_index = dock->agents_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
@@ -679,7 +680,7 @@ static bool register_menu(struct dock *dock)
 		return false;
 	}
 	note_menu_output(dock);
-	dock->clock_index = dock->weather_index = dock->tides_index = dock->agents_index =
+	dock->clock_index = dock->applet_index = dock->agents_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
@@ -1102,37 +1103,54 @@ static tam_jtree *clock_entry(void);
 static void update_clock(void);
 static void refresh_settings(void);
 
+/* Read the settings again as they are on disk now, so another widget's edit
+ * is retained. False when they cannot be replaced safely. The caller releases
+ * *latest, which is NULL when there is no file yet. */
+static bool latest_settings(tam_jtree **latest)
+{
+	*latest = NULL;
+	if (!settings_path)
+		return false;
+	struct stat stamp = {0}, current;
+	*latest = load_object(settings_path, &stamp);
+	if (!*latest && lstat(settings_path, &current) < 0 && errno == ENOENT) {
+		g_autofree char *dir = g_path_get_dirname(settings_path);
+		return tam_fs_mkdir_p(dir, 0700);
+	}
+	tam_jtree *version = member(*latest, "version");
+	return tam_jtree_is_type(version, TAM_JTREE_INT) && tam_jtree_get_int(version) == 1 &&
+		tam_jtree_is_type(member(*latest, "entries"), TAM_JTREE_OBJECT) &&
+		stat(settings_path, &current) == 0 && same_file(&stamp, &current);
+}
+
+/* Replace these keys of the widget's entry. values is borrowed. */
+static bool save_settings(const char *id, tam_jtree *values)
+{
+	tam_jtree *latest;
+	bool saved = latest_settings(&latest) &&
+		dock_save_settings(settings_path, latest, id, values);
+	tam_jtree_put(latest);
+	if (saved)
+		refresh_settings();
+	return saved;
+}
+
 /* Write fred.clock settings. values is borrowed; NULL cycles the format. */
 static bool save_clock_settings(tam_jtree *values)
 {
-	if (!settings_path)
-		return false;
-	/* Read the current document again so another widget's edit is retained. */
-	struct stat stamp = {0};
-	tam_jtree *latest = load_object(settings_path, &stamp);
-	tam_jtree *version = member(latest, "version");
-	tam_jtree *entries = member(latest, "entries");
-	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
-		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
-	struct stat current;
-	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
-	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
-	bool saved = false;
-	if (absent || unchanged) {
-		if (absent) {
-			g_autofree char *dir = g_path_get_dirname(settings_path);
-			absent = tam_fs_mkdir_p(dir, 0700);
-		}
-		if (absent || unchanged)
-			saved = values ? clock_save_settings(settings_path, latest, values) :
-				clock_save_format(settings_path, latest,
-					clock_next_format(member(entries, "fred.clock")));
+	bool saved;
+	if (values) {
+		saved = save_settings("fred.clock", values);
+	} else {
+		tam_jtree *latest;
+		saved = latest_settings(&latest) && clock_save_format(settings_path, latest,
+			clock_next_format(member(member(latest, "entries"), "fred.clock")));
+		tam_jtree_put(latest);
+		if (saved)
+			refresh_settings();
 	}
-	tam_jtree_put(latest);
-	if (saved) {
-		refresh_settings();
+	if (saved)
 		update_clock();
-	}
 	return saved;
 }
 
@@ -1230,38 +1248,6 @@ static void overflow_clock(atom_widget *button, void *data)
 	back_to_clock_actions(NULL, dock);
 }
 
-static void back_from_weather(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->weather_index);
-}
-
-static void show_weather(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->weather_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_weather, dock);
-	}
-	if (!col || !weather_panel(col, close_menu))
-		close_menu();
-	else {
-		fit_popup(dock, 540);
-		weather_refresh();
-	}
-}
-
-static void overflow_weather(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->weather_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_weather(dock);
-}
-
 /* Ask an applet for its panel with its left edge at x, or centered below 0.
  * back_index is the Overflow tile it was opened from, or SIZE_MAX. */
 static bool open_applet(struct dock *dock, enum applet applet, int x,
@@ -1284,15 +1270,15 @@ static bool open_applet(struct dock *dock, enum applet applet, int x,
 	dock->frozen = true;
 	dock->menu_ephemeral = ephemeral;
 	dock->popup_inside = false;
-	dock->tides_index = back_index;
+	dock->applet_index = back_index;
 	return true;
 }
 
-static void overflow_tides(atom_widget *button, void *data)
+static void overflow_applet(atom_widget *button, void *data)
 {
 	struct dock *dock = data;
-	open_applet(dock, APPLET_TIDES, dock->menu_x, false,
-		GPOINTER_TO_UINT(atom_data_get(button)));
+	const size_t index = GPOINTER_TO_UINT(atom_data_get(button));
+	open_applet(dock, applet_find(dock->controls[index]), dock->menu_x, false, index);
 }
 
 static void back_from_agents(atom_widget *button, void *data)
@@ -1698,14 +1684,20 @@ static bool control_wanted(struct dock *dock, size_t index)
 	return applet < 0 || applet_visible(applet);
 }
 
+static const struct {
+	const char *glyph, *title;
+} applet_tiles[APPLET_COUNT] = {
+	[APPLET_WEATHER] = { "\xf3\xb0\x8c\x99", "Weather" }, /* 󰌙 */
+	[APPLET_TIDES] = { "\xf3\xb0\x8e\x8c", "Tides" }, /* 󰎌 */
+};
+
 static const char *overflow_glyph_for(const char *id)
 {
+	int applet = applet_find(id);
+	if (applet >= 0)
+		return applet_tiles[applet].glyph;
 	if (!strcmp(id, "fred.clock"))
 		return "\xf3\xb0\xa5\x94"; /* 󰥔 */
-	if (!strcmp(id, WEATHER_ID))
-		return "\xf3\xb0\x8c\x99"; /* 󰌙 */
-	if (!strcmp(id, TIDES_ID))
-		return "\xf3\xb0\x8e\x8c"; /* 󰎌 */
 	if (!strcmp(id, AGENTS_ID))
 		return AGENTS_GLYPH;
 	if (!strcmp(id, SYSINFO_ID))
@@ -1832,12 +1824,9 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 		if (!strcmp(id, "fred.clock")) {
 			button = overflow_tile_add(cell, overflow_glyph_for(id),
 				clock_label(), overflow_clock, dock);
-		} else if (!strcmp(id, WEATHER_ID)) {
+		} else if (applet_find(id) >= 0) {
 			button = overflow_tile_add(cell, overflow_glyph_for(id),
-				"Weather", overflow_weather, dock);
-		} else if (!strcmp(id, TIDES_ID)) {
-			button = overflow_tile_add(cell, overflow_glyph_for(id),
-				"Tides", overflow_tides, dock);
+				applet_tiles[applet_find(id)].title, overflow_applet, dock);
 		} else if (!strcmp(id, AGENTS_ID)) {
 			button = overflow_tile_add(cell, AGENTS_GLYPH, "Agents",
 				overflow_agents, dock);
@@ -2013,7 +2002,7 @@ static void applet_panel_changed(enum applet applet, enum applet_panel state)
 		dock->menu_ephemeral = false;
 		break;
 	case APPLET_BACK: {
-		size_t tile = dock->tides_index;
+		size_t tile = dock->applet_index;
 		applet_panel_gone();
 		const struct atom_rect anchor = {dock->menu_x, 0, 1, BAR_HEIGHT};
 		if (open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false))
@@ -2092,6 +2081,10 @@ static bool hover_open_fire(void *data)
 static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle)
 {
+	if (is_applet(panel.kind)) {
+		open_applet(dock, panel.kind - PANEL_APPLET, rect->x, ephemeral, SIZE_MAX);
+		return true;
+	}
 	switch (panel.kind) {
 	case PANEL_GO: {
 		struct atom_rect area = atom_geometry(panel.widget);
@@ -2106,13 +2099,6 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		if (open_popup(dock, dock->window, centered_under(panel.widget, rect->x),
 		    ephemeral))
 			show_clock_page(dock, middle);
-		return true;
-	case PANEL_WEATHER:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_weather(dock);
-		return true;
-	case PANEL_TIDES:
-		open_applet(dock, APPLET_TIDES, rect->x, ephemeral, SIZE_MAX);
 		return true;
 	case PANEL_AGENTS:
 		if (open_popup(dock, dock->window, rect, ephemeral))
@@ -2167,6 +2153,7 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 			show_version_notes_panel(dock);
 		return true;
 	case PANEL_NONE:
+	case PANEL_APPLET:
 	case PANEL_KIND_COUNT:
 		return false;
 	}
@@ -2192,6 +2179,12 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	struct panel_control panel = hit_panel_widget(dock, hit);
 	if (panel.widget)
 		hit = panel.widget;
+	if (is_applet(panel.kind)) {
+		if (button == ATOM_POINTER_LEFT)
+			return bar_open_panel(dock, panel, &anchor, false, false);
+		applet_click(panel.kind - PANEL_APPLET, button == ATOM_POINTER_MIDDLE);
+		return true;
+	}
 	switch (panel.kind) {
 	case PANEL_GO:
 		return button == ATOM_POINTER_LEFT &&
@@ -2204,26 +2197,6 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		}
 		return bar_open_panel(dock, panel, &anchor, false,
 			button == ATOM_POINTER_MIDDLE);
-	case PANEL_WEATHER:
-		if (button == ATOM_POINTER_MIDDLE) {
-			weather_refresh();
-			return true;
-		}
-		if (button == ATOM_POINTER_RIGHT) {
-			weather_notify();
-			return true;
-		}
-		return bar_open_panel(dock, panel, &anchor, false, false);
-	case PANEL_TIDES:
-		if (button == ATOM_POINTER_MIDDLE) {
-			applet_click(APPLET_TIDES, true);
-			return true;
-		}
-		if (button == ATOM_POINTER_RIGHT) {
-			applet_click(APPLET_TIDES, false);
-			return true;
-		}
-		return bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_AGENTS:
 		if (button == ATOM_POINTER_MIDDLE) {
 			agents_next();
@@ -2312,6 +2285,7 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		return bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_NONE:
 	case PANEL_TRAY:
+	case PANEL_APPLET:
 	case PANEL_KIND_COUNT:
 		break;
 	}
@@ -2352,10 +2326,6 @@ static GDesktopAppInfo *pin_info(const char *id)
 	return g_desktop_app_info_new(id + 4);
 }
 
-static const enum panel_kind applet_kinds[APPLET_COUNT] = {
-	[APPLET_TIDES] = PANEL_TIDES,
-};
-
 static atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 {
 	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
@@ -2375,21 +2345,13 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 		}
 		return clock;
 	}
-	if (!strcmp(id, WEATHER_ID)) {
-		atom_widget *weather = atom_button_add(row, weather_label());
-		if (weather) {
-			atom_style(weather, "flat");
-			return register_panel(dock, weather, PANEL_WEATHER);
-		}
-		return weather;
-	}
 	int applet = applet_find(id);
 	if (applet >= 0) {
 		atom_widget *item = atom_button_add(row, applet_label(applet));
 		if (item) {
 			atom_style(item, applet_alert(applet) ? "danger" : "flat");
 			atom_visible_set(item, applet_visible(applet));
-			return register_panel(dock, item, applet_kinds[applet]);
+			return register_panel(dock, item, PANEL_APPLET + applet);
 		}
 		return item;
 	}
@@ -2585,19 +2547,6 @@ static void update_clock(void)
 	}
 }
 
-static void weather_changed(void)
-{
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_WEATHER)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			atom_button_text_set(widget, weather_label());
-		}
-	}
-}
-
 static bool control_is_displaced(struct dock *dock, atom_widget *widget)
 {
 	for (size_t i = 0; i < dock->control_count; i++) {
@@ -2612,7 +2561,7 @@ static void applet_item_changed(enum applet applet)
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != applet_kinds[applet])
+			if (dock->panels[j].kind != PANEL_APPLET + applet)
 				continue;
 			atom_widget *widget = dock->panels[j].widget;
 			atom_button_text_set(widget, applet_label(applet));
@@ -2782,71 +2731,21 @@ static void power_changed(void)
 	}
 }
 
-/* Persist the power percentage toggle, mirroring tray_request_save so
- * another widget's concurrent edit is retained. */
+/* Persist the power percentage toggle. */
 bool power_request_save(void)
 {
-	if (!settings_path)
-		return false;
-	/* Read the current document again so another widget's edit is retained. */
-	struct stat stamp = {0};
-	tam_jtree *latest = load_object(settings_path, &stamp);
-	tam_jtree *version = member(latest, "version");
-	tam_jtree *entries = member(latest, "entries");
-	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
-		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
-	struct stat current;
-	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
-	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
-	bool saved = false;
-	if (absent || unchanged) {
-		if (absent) {
-			g_autofree char *dir = g_path_get_dirname(settings_path);
-			absent = tam_fs_mkdir_p(dir, 0700);
-		}
-		if (absent || unchanged) {
-			tam_jtree *values = power_settings_values();
-			saved = power_save_settings(settings_path, latest, values);
-			tam_jtree_put(values);
-		}
-	}
-	tam_jtree_put(latest);
-	if (saved)
-		refresh_settings();
+	tam_jtree *values = power_settings_values();
+	bool saved = save_settings(POWER_ID, values);
+	tam_jtree_put(values);
 	return saved;
 }
 
-/* Persist tray pin/hide changes, mirroring save_clock_settings so another
- * widget's concurrent edit is retained. */
+/* Persist tray pin/hide changes. */
 bool tray_request_save(void)
 {
-	if (!settings_path)
-		return false;
-	/* Read the current document again so another widget's edit is retained. */
-	struct stat stamp = {0};
-	tam_jtree *latest = load_object(settings_path, &stamp);
-	tam_jtree *version = member(latest, "version");
-	tam_jtree *entries = member(latest, "entries");
-	bool valid = tam_jtree_is_type(version, TAM_JTREE_INT) &&
-		tam_jtree_get_int(version) == 1 && tam_jtree_is_type(entries, TAM_JTREE_OBJECT);
-	struct stat current;
-	bool absent = !latest && lstat(settings_path, &current) < 0 && errno == ENOENT;
-	bool unchanged = valid && stat(settings_path, &current) == 0 && same_file(&stamp, &current);
-	bool saved = false;
-	if (absent || unchanged) {
-		if (absent) {
-			g_autofree char *dir = g_path_get_dirname(settings_path);
-			absent = tam_fs_mkdir_p(dir, 0700);
-		}
-		if (absent || unchanged) {
-			tam_jtree *values = tray_settings_values();
-			saved = tray_save_settings(settings_path, latest, values);
-			tam_jtree_put(values);
-		}
-	}
-	tam_jtree_put(latest);
-	if (saved)
-		refresh_settings();
+	tam_jtree *values = tray_settings_values();
+	bool saved = save_settings(TRAY_ID, values);
+	tam_jtree_put(values);
 	return saved;
 }
 
@@ -2921,7 +2820,7 @@ static bool has_center_anchor(void)
 			return true;
 		if (strcmp(id, wanted) == 0) {
 			if (!strcmp(id, "fred.workspaces") || !strcmp(id, "fred.tamversion") ||
-			    !strcmp(id, WEATHER_ID) || !strcmp(id, TIDES_ID) ||
+			    applet_find(id) >= 0 ||
 			    !strcmp(id, AGENTS_ID) || !strcmp(id, SYSINFO_ID) ||
 			    !strcmp(id, NETWORK_ID) || !strcmp(id, BLUETOOTH_ID) ||
 			    !strcmp(id, AUDIO_ID) || !strcmp(id, DISPLAY_ID) ||
@@ -3266,6 +3165,13 @@ static void refresh_settings(void)
 	}
 }
 
+static void send_applet_settings(void)
+{
+	tam_jtree *entries = member(settings, "entries");
+	for (int i = 0; i < APPLET_COUNT; i++)
+		applet_settings(i, member(entries, applet_id(i)));
+}
+
 /* The new layout differs from the current one only in its edge. */
 static bool same_but_edge(tam_jtree *next)
 {
@@ -3410,7 +3316,6 @@ static bool refresh_outputs(void *unused)
 			present[docks[i].panels[j].kind] = true;
 
 	tam_jtree *entries = member(settings, "entries");
-	weather_update(member(entries, WEATHER_ID), present[PANEL_WEATHER]);
 	agents_update(member(entries, AGENTS_ID), present[PANEL_AGENTS]);
 	sysinfo_update(member(entries, SYSINFO_ID), present[PANEL_SYSINFO]);
 	network_update(member(entries, NETWORK_ID), present[PANEL_NETWORK]);
@@ -3420,10 +3325,8 @@ static bool refresh_outputs(void *unused)
 	monitor_update(member(entries, MONITOR_ID), present[PANEL_MONITOR]);
 	tray_update(member(entries, TRAY_ID), layout, present[PANEL_TRAY]);
 	power_update(member(entries, POWER_ID), present[PANEL_POWER]);
-	bool applets[APPLET_COUNT];
-	for (int i = 0; i < APPLET_COUNT; i++)
-		applets[i] = present[applet_kinds[i]];
-	applets_update(applets);
+	send_applet_settings();
+	applets_update(present + PANEL_APPLET);
 	notify_toasts_sync();
 	return true;
 }
@@ -3433,8 +3336,7 @@ static const char *canonical_panel_id(const char *id)
 	if (!id || !*id)
 		return NULL;
 	if (strcmp(id, "fred.clock") == 0 ||
-	    strcmp(id, WEATHER_ID) == 0 ||
-	    strcmp(id, TIDES_ID) == 0 ||
+	    applet_find(id) >= 0 ||
 	    strcmp(id, AGENTS_ID) == 0 ||
 	    strcmp(id, SYSINFO_ID) == 0 ||
 	    strcmp(id, "fred.tamversion") == 0 ||
@@ -3462,8 +3364,7 @@ static bool is_bar_panel_id(const char *id)
 	if (strcmp(id, DISPLAY_ID) == 0)
 		return display_visible();
 	return strcmp(id, "fred.clock") == 0 ||
-		strcmp(id, WEATHER_ID) == 0 ||
-		strcmp(id, TIDES_ID) == 0 ||
+		applet_find(id) >= 0 ||
 		strcmp(id, AGENTS_ID) == 0 ||
 		strcmp(id, SYSINFO_ID) == 0 ||
 		strcmp(id, "fred.tamversion") == 0 ||
@@ -3561,8 +3462,6 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 
 	if (strcmp(id, "fred.clock") == 0)
 		show_clock_page(dock, false);
-	else if (strcmp(id, WEATHER_ID) == 0)
-		show_weather(dock);
 	else if (strcmp(id, AGENTS_ID) == 0)
 		show_agents(dock);
 	else if (strcmp(id, SYSINFO_ID) == 0)
@@ -3831,11 +3730,6 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
-		if (strcmp(id, WEATHER_ID) == 0 && strcmp(fn, "refresh") == 0) {
-			weather_refresh();
-			g_strlcpy(reply, "ok", reply_size);
-			return true;
-		}
 		if (strcmp(id, SYSINFO_ID) == 0 && strcmp(fn, "refresh") == 0) {
 			sysinfo_refresh();
 			g_strlcpy(reply, "ok", reply_size);
@@ -3904,7 +3798,15 @@ static bool show_osd(tam_jtree *request, const char *focused)
 	return osd_show(request, focused, bottom);
 }
 
+static bool applet_save(enum applet applet, tam_jtree *values)
+{
+	bool saved = save_settings(applet_id(applet), values);
+	send_applet_settings();
+	return saved;
+}
+
 static const struct applet_events applet_events = {
+	.save = applet_save,
 	.item = applet_item_changed,
 	.panel = applet_panel_changed,
 };
@@ -4098,7 +4000,6 @@ int main(int argc, char **argv)
 			version_widget_start();
 			setlocale(LC_TIME, "");
 			clock_start();
-			weather_start(weather_changed);
 			applets_start(&applet_events);
 			agents_start(agents_changed);
 			sysinfo_start(sysinfo_changed);
@@ -4135,7 +4036,6 @@ int main(int argc, char **argv)
 		menu_runtime_stop();
 		clock_stop();
 		keyboard_board_stop();
-		weather_stop();
 		applets_stop();
 		agents_stop();
 		sysinfo_stop();

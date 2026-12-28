@@ -206,7 +206,7 @@ static void test_offline_lifecycle(void)
 	/* Settings save round-trips the entry. */
 	g_autofree char *save = g_build_filename(tmp, "settings.json", NULL);
 	values = tray_settings_values();
-	assert(tray_save_settings(save, NULL, values));
+	assert(dock_save_settings(save, NULL, TRAY_ID, values));
 	tam_jtree_put(values);
 	tam_jtree *doc = tam_jtree_read_file(save, 1 << 20,
 		TAM_JTREE_OBJECT, NULL);

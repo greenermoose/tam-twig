@@ -1,8 +1,9 @@
 # P15 — Applets in their own programs (tam-lets)
 
 **Status:** approved by Fred on 2026-12-27 (NB43). The connection (NB44) and
-tides (NB65) are built the same day in tam-twig 0.4.66 and tam-lets 0.1.0.
-Fred tries tides before weather follows.
+tides (NB65) were built the same day in tam-twig 0.4.66 and tam-lets 0.1.0.
+Fred accepted tides on Tamlinux 0.9.1. Weather and the settings messages
+(NB45a) are built in tam-twig 0.4.70 and tam-lets 0.2.0. Agents are next.
 
 ## Goal
 
@@ -57,11 +58,13 @@ Messages are lines of tab-separated `key=value` fields, escaped as in
 
 From the dock:
 
-    hello     version=1  id=fred.tides
+    hello     version=1  id=fred.weather  settings={...}
     open      output=DP-1  edge=top  x=812  bar=34  gap=0  hover=1  back=0  serial=3
     close
     click     button=middle|right
     action    name=refresh
+    settings  json={...}
+    saved     ok=1
 
 From the applet:
 
@@ -69,12 +72,13 @@ From the applet:
     item      icon=...  text=...  style=normal|alert  shown=1
     panel     serial=3  state=open|closed|entered|left|pinned|back
     done
+    save      json={...}
 
 `tam-lets` keeps the full description, in its `arch/connection.md`. Tides did
 not need everything first designed here. `open` names the edge, so there is
 no message for a changed edge, and there is no hover text because the dock
-never showed any for tides. `settings` and `save`, below, come with weather,
-the first applet that has settings.
+never showed any for tides. `settings` and `save` came with weather, the first
+applet that has settings. The calendar will be the first to save any.
 
 `ready` answers `hello`. The dock stops an applet whose version it does not
 know. `actions` lists the calls the applet accepts, such as `tam-shell
@@ -109,8 +113,12 @@ popups. That needed `tam-pane` 0.9.7 and 0.9.8, and a third keyboard choice in
 `tam-atom` 0.6.23, which had only always and never.
 
 Tides proved this: its panel is the same as the old popup to the pixel, in the
-same place, and passes the same input test on both edges. If a later panel does
-not feel the same as a popup, stop and ask Fred.
+same place, and passes the same input test on both edges. So does weather's.
+If a later panel does not feel the same as a popup, stop and ask Fred.
+
+A panel opened by a key or `tam-shell` was a card of a fixed size inside the
+dock. An applet's looks like its clicked panel and fits its content. Fred kept
+that for weather on 2026-12-28.
 
 ## When an applet fails
 
@@ -158,6 +166,13 @@ Tides, measured the same way on 2026-12-27, three docks of each at once:
 That is inside the spread between runs of one dock (2.61 to 2.93 above). Tides
 uses 0.2 to 0.3 MB of its own before its panel opens, and 0.8 MB after.
 
+With weather too, on 2026-12-28 with the stock layout, three docks of each:
+
+    dock                          CPU ms/s        switches/s
+    0.8.12 (0.4.61)               2.38 to 2.67    7.76 to 7.87
+    0.4.70 with tides, weather    2.54 to 2.65    7.71 to 7.87
+      weather alone               0.000           0.000
+
 Two limits of this measurement: real provider requests were off, and it does
 not show the cost in watts.
 
@@ -198,9 +213,9 @@ Each step leaves a dock that works and can be installed.
    `tam-atom`, and the matching behavior in `tam-pane`. Done in 0.4.66.
 2. **NB65: tides.** Create `tam-lets`. Move the tides panel, prove it on both
    edges and after a move to the other edge, then move the rest. Measure CPU,
-   switches and memory three times. Done in 0.4.66; Fred tries it next.
+   switches and memory three times. Done in 0.4.66.
 3. **NB45: weather, agents, then system information.** `power-profiles` goes
-   to `libtam` here.
+   to `libtam` here. Weather is done in 0.4.70 (NB45a).
 4. **NB66: calendar, then monitor.** These two are tied most closely to the
    dock. Check that an event added in the calendar reaches the clock as soon
    as it does today. Measure all six together, and correct the Guide pages

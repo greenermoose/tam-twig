@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "clock-widget.h"
 #include "clock-private.h"
+#include "dock-data.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -227,39 +228,11 @@ tam_jtree *clock_read_cache(const char *dir)
 	return doc;
 }
 
-bool clock_save_settings(const char *path, tam_jtree *doc, tam_jtree *values)
-{
-	tam_jtree *next = NULL;
-	if (!tam_jtree_is_type(values, TAM_JTREE_OBJECT) ||
-	    (doc ? !(next = tam_jtree_clone(doc)) : !(next = tam_jtree_new_object())))
-		return false;
-	tam_jtree *entries = member(next, "entries");
-	if (!tam_jtree_is_type(entries, TAM_JTREE_OBJECT)) {
-		tam_jtree_object_add(next, "version", tam_jtree_new_int(1));
-		entries = tam_jtree_new_object();
-		tam_jtree_object_add(next, "entries", entries);
-	}
-	tam_jtree *entry = member(entries, CLOCK_ID);
-	if (!tam_jtree_is_type(entry, TAM_JTREE_OBJECT)) {
-		entry = tam_jtree_new_object();
-		tam_jtree_object_add(entries, CLOCK_ID, entry);
-		tam_jtree_object_add(entry, "id", tam_jtree_new_string(CLOCK_ID));
-	}
-	tam_jtree_object_foreach(values, key, value) {
-		if (!strcmp(key, "id"))
-			continue;
-		tam_jtree_object_add(entry, key, tam_jtree_get(value));
-	}
-	g_autofree char *bytes = g_strconcat(tam_jtree_format(next, TAM_JTREE_PRETTY), "\n", NULL);
-	tam_jtree_put(next);
-	return tam_fs_write_atomic(path, bytes, strlen(bytes), TAM_FS_KEEP_MODE, 0600) >= 0;
-}
-
 bool clock_save_format(const char *path, tam_jtree *doc, const char *format)
 {
 	tam_jtree *values = tam_jtree_new_object();
 	tam_jtree_object_add(values, "format", tam_jtree_new_string(format));
-	bool saved = clock_save_settings(path, doc, values);
+	bool saved = dock_save_settings(path, doc, CLOCK_ID, values);
 	tam_jtree_put(values);
 	return saved;
 }

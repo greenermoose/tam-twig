@@ -18,10 +18,8 @@ void power_refresh(void);
 void power_toggle_percentage(void);
 bool power_panel(atom_widget *parent, void (*close_cb)(void));
 
-/* Persisted by main.c, mirroring tray_request_save. */
+/* In main.c. */
 bool power_request_save(void);
 tam_jtree *power_settings_values(void);
-bool power_save_settings(const char *path, tam_jtree *doc,
-	tam_jtree *values);
 
 #endif

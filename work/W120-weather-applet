@@ -1,0 +1,44 @@
+W120 WEATHER AS AN APPLET, AND SETTINGS FOR APPLETS (0.4.70)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Do the next work slice for tam-lets."
+
+  Fred: "Build save now." No applet needs it before the calendar, so the
+  stand-in applet of the tests proves it.
+
+DONE
+
+  - Weather left the dock: weather-widget.c, forecast-io.c and their test
+    are gone, 2,275 lines. They are in tam-lets 0.2.0.
+  - Weather and tides share one path for clicks, hovering, Overflow, calls
+    and the bar item. A new applet needs a value in src/applet.h, a row in
+    src/applet.c and a tile in src/main.c.
+  - The dock sends an applet its entry in settings.json when it starts and
+    when the entry changes, and replaces keys of it on request.
+  - The clock, power, tray and applets save through one function. The first
+    three had a copy each. What they write is the same.
+
+CHECKED
+
+  - make test passes, with tam-pane's input test changed to expect an
+    applet (tam-pane 0.9.16).
+  - The stand-in applet's change survives a restart of the applet and keeps
+    other widgets' settings. A file the dock cannot read stays as it is.
+    Settings that are not JSON end the applet.
+  - A unit saved this way is read by the dock of Tamlinux 0.8.12.
+  - Pictures, cost and the real forecast: tam-lets work/W2-weather.
+
+FIXED ON THE WAY
+
+  The test for a missing tam-lets failed on a computer that has one
+  installed, as W119 found. It no longer looks at what is installed.
+
+NOT DONE
+
+  Fred has not tried it.

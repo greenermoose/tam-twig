@@ -20,6 +20,7 @@ local function stage_prefix(runtime)
     D.checked({ "cp", stem_preserve, bin_dir .. "/tam-settings-preserve" })
     D.checked({ "cp", tam_lua .. "/json.lua", tam_lua .. "/posix.lua", lua_dir .. "/" })
     D.checked({ "chmod", "+x", bin_dir .. "/tam-weather-location", bin_dir .. "/tam-settings-preserve" })
+    D.checked({ "ln", "-s", D.lets() .. "/tam-lets", bin_dir .. "/tam-lets" })
     local notice = D.command({ "realpath", here .. "/weather-notice" })
     D.checked({ "ln", "-s", notice, bin_dir .. "/tam-notification-send" })
     local menu_path = runtime .. "/menu.jsonc"

@@ -13,7 +13,6 @@ const char *clock_next_format(tam_jtree *entry);
 char *clock_countdown(tam_jtree *events, time_t now, int minutes);
 tam_jtree *clock_read_cache(const char *dir);
 bool clock_save_format(const char *path, tam_jtree *doc, const char *format);
-bool clock_save_settings(const char *path, tam_jtree *doc, tam_jtree *values);
 
 void clock_start(void);
 void clock_stop(void);

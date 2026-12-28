@@ -13,9 +13,12 @@ local function with_applet(mode, fn)
         D.headless(runtime, "", 1, function(env, spawn, pane)
             local live = env.XDG_RUNTIME_DIR
             env.TAMLINUX_BIN = D.command({ "realpath", here .. "/bin" })
-            if mode == "missing" then env.TAMLINUX_BIN = runtime end
+            -- A relative folder finds no program, whatever is installed here.
+            if mode == "missing" then env.TAMLINUX_BIN = "missing" end
             env.PATH = "/usr/bin:/bin"
             env.TAMLINUX_BAR_LAYOUT = runtime .. "/layout.json"
+            env.XDG_CONFIG_HOME = runtime .. "/config"
+            D.checked({ "mkdir", "-p", runtime .. "/config/tamlinux/shell" })
             P.write(env.TAMLINUX_BAR_LAYOUT, '{"layout":{"left":["fred.tides"],"center":["fred.clock"]}}')
             P.write(live .. "/applet-mode", mode .. "\n")
             P.write(live .. "/applet-log", "")
@@ -92,6 +95,70 @@ S.test("a panel opens without a bar item, and its applet ends with it", function
         h.wait("no open", function() return h.log():find("\nopen\t") end)
         T.eq(h.shell("toggle", "fred.tides"), "ok")
         h.wait("it did not end again", function() return select(2, h.log():gsub("\nend\n", "")) == 2 end)
+        h.alive()
+    end)
+end)
+
+S.test("an applet hears its settings, and the dock saves its changes", function()
+    with_applet("good", function(h, env)
+        local path = env.XDG_CONFIG_HOME .. "/tamlinux/shell/settings.json"
+        local other = '"other.widget":{"kept":true}'
+        local function save(answer, count)
+            T.eq(h.shell("call", "fred.tides", "next"), "ok")
+            h.wait("no answer to save", function()
+                return select(2, h.log():gsub("\nsaved\tok=" .. answer, "")) == count
+            end)
+        end
+        local function saved()
+            local text = P.read(path)
+            T.contains(text:gsub("%s", ""), other)
+            T.contains(text:gsub("%s", ""), '"id":"fred.tides"')
+            T.contains(text:gsub("%s", ""), '"view":"week"')
+            return text
+        end
+        h.wait("no item", h.shown)
+        T.contains(h.log(), "hello\tversion=1\tid=fred.tides\n")
+        -- A change made elsewhere arrives once; other widgets' do not.
+        P.write(path, '{"version":1,"entries":{"other.widget":{"kept":false}}}\n')
+        T.eq(h.shell("reload"), "ok")
+        P.write(path, '{"version":1,"entries":{' .. other .. ',"fred.tides":{"id":"fred.tides","unit":"ft"}}}\n')
+        T.eq(h.shell("reload"), "ok")
+        h.wait("no settings", function() return h.log():find('settings\tjson={"id":"fred.tides","unit":"ft"}', 1, true) end)
+        T.eq(select(2, h.log():gsub("\nsettings\t", "")), 1)
+        -- What the applet saves comes back as its settings, then the answer.
+        save(1, 1)
+        T.contains(h.log(), 'settings\tjson={"id":"fred.tides","unit":"ft","view":"week"}\nsaved\tok=1\n')
+        T.contains(saved():gsub("%s", ""), '"unit":"ft"')
+        -- They are there from the first message when it starts again.
+        T.eq(h.shell("setBar", "off"), "hidden")
+        h.wait("it did not end", function() return h.log():find("\nend\n") end)
+        T.eq(h.shell("setBar", "on"), "shown")
+        h.wait("it did not get its settings", function()
+            return h.log():find('hello\tversion=1\tid=fred.tides\tsettings={"id":"fred.tides","unit":"ft","view":"week"}', 1, true)
+        end)
+        h.wait("not settled", function() return h.shell("idle") == "ok" end)
+        -- A file the dock cannot read is left alone.
+        P.write(path, "not json\n")
+        save(0, 1)
+        T.eq(P.read(path), "not json\n")
+        -- Without a file the dock makes one.
+        D.checked({ "rm", path })
+        save(1, 2)
+        T.contains(P.read(path):gsub("%s", ""), '{"version":1,"entries":{"fred.tides":{"id":"fred.tides","view":"week"}}}')
+        T.eq(h.starts(), 2)
+        h.alive()
+        T.eq(h.errors():match("applet[^\n]*"), nil)
+    end)
+end)
+
+S.test("an applet that saves nonsense is ended, and the settings stay", function()
+    with_applet("badsave", function(h, env)
+        local path = env.XDG_CONFIG_HOME .. "/tamlinux/shell/settings.json"
+        P.write(path, '{"version":1,"entries":{}}\n')
+        h.wait("no item", h.shown)
+        T.eq(h.shell("call", "fred.tides", "next"), "ok")
+        h.wait("it was not ended", function() return h.errors():find("sent settings that are not valid", 1, true) end)
+        T.eq(P.read(path), '{"version":1,"entries":{}}\n')
         h.alive()
     end)
 end)

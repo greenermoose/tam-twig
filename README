@@ -155,6 +155,7 @@ BUILD AND USE
   TAMLINUX_WEATHER_OFFLINE=1 disables provider requests. Run
   tests/weather-preview top (or bottom) for an isolated nested preview
   with sample data, fixture helpers, and no provider requests.
+  Weather needs tam-lets 0.2.0 or later; see below.
 
   Use fred.tides for the tide level and the next high and low tides. Hover
   to open the tide panel. Left click opens it and keeps it, middle click
@@ -179,11 +180,13 @@ BUILD AND USE
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.
 
-  Tides is an applet: it runs in a process of its own, tam-tides, from the
-  program tam-lets. The dock looks for that in TAMLINUX_BIN, beside
-  itself, and then where Tamlinux and ~/.local install programs. An applet that stops or hangs is started once more
-  and then left out of the bar until the layout changes or tam-shell reload
-  runs. Without tam-lets the bar shows no tides and the rest works.
+  Weather and tides are applets: each runs in a process of its own,
+  tam-weather and tam-tides, from the program tam-lets. The dock looks for
+  that in TAMLINUX_BIN, beside itself, and then where Tamlinux and ~/.local
+  install programs. An applet that stops or hangs is started once more and
+  then left out of the bar until the layout changes or tam-shell reload
+  runs. Without tam-lets the bar shows neither and the rest works. Only the
+  dock writes settings.json; an applet asks it to.
 
   Hold Meta and drag the dock with the left button to move it to the top
   or bottom. An outline shows where it will rest. The move is saved and

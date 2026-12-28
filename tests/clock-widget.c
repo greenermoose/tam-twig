@@ -3,6 +3,7 @@
 #include "clock-widget.h"
 #include "calendar-widget.h"
 #include "clock-private.h"
+#include "dock-data.h"
 
 #include <assert.h>
 #include <fcntl.h>
@@ -120,8 +121,8 @@ static void calendar_helpers(const char *dir)
 	tam_jtree *values = tam_jtree_parse("{\"birthYear\":1980,\"lifeExpectancy\":85,"
 		"\"weekStartDay\":\"sunday\",\"showYearBar\":false,\"showLifeBar\":true,"
 		"\"showWeekNumbers\":false,\"id\":\"evil\"}");
-	assert(clock_save_settings(file, doc, values));
-	assert(!clock_save_settings(file, doc, NULL));
+	assert(dock_save_settings(file, doc, "fred.clock", values));
+	assert(!dock_save_settings(file, doc, "fred.clock", NULL));
 	tam_jtree_put(values);
 	tam_jtree_put(doc);
 	tam_jtree *saved = tam_jtree_from_file(file);
