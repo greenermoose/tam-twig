@@ -99,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries

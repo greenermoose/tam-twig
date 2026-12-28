@@ -15,6 +15,7 @@
 #include "disk-speedtest-panel.h"
 #include "dock-data.h"
 #include "dock-util.h"
+#include "go-menu.h"
 #include "power-widget.h"
 #include "tray-widget.h"
 #include "menu-control.h"
@@ -128,11 +129,10 @@ struct dock {
 	size_t notify_index;
 	size_t keyboard_board_index;
 	size_t notes_index, clock_index;
-	atom_widget *menu_parent, *menu_body, *menu_scroller, *menu_rows;
+	atom_widget *menu_parent, *menu_body, *menu_scroller;
 	int menu_height, menu_x; /* where the last popup was asked for */
 	char *menu_route;
-	atom_widget *menu_search, *menu_back;
-	GPtrArray *menu_history;
+	atom_widget *menu_search;
 };
 static struct dock docks[MAX_OUTPUTS];
 static struct dock desktop_menu;
@@ -155,7 +155,6 @@ static struct dock *open_menu;
  * panel's window, so open_menu is NULL then. */
 static struct dock *applet_dock;
 static char open_panel_id[64];
-static GPtrArray *menu_callback_data;
 
 static tam_jtree *member(tam_jtree *obj, const char *name)
 {
@@ -245,6 +244,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 {
 	(void)widget;
 	struct dock *dock = data;
+	go_menu_closed(dock);
 	if (dock == &desktop_menu) {
 		for (size_t i = 0; i < desktop_go.count; i++)
 			atom_del(desktop_go.shields[i]);
@@ -252,15 +252,14 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	}
 	menu_prompt_finish(dock->prompt, NULL);
 	g_clear_pointer(&dock->prompt, menu_prompt_free);
-	dock->menu = dock->menu_parent = dock->menu_body = dock->menu_scroller = dock->menu_rows = NULL;
+	dock->menu = dock->menu_parent = dock->menu_body = dock->menu_scroller = NULL;
 	dock->menu_height = 0;
 	dock->clock_index = dock->applet_index =
 		dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
-	dock->menu_search = dock->menu_back = NULL;
+	dock->menu_search = NULL;
 	g_clear_pointer(&dock->menu_route, g_free);
-	g_clear_pointer(&dock->menu_history, g_ptr_array_unref);
 	open_menu = NULL;
 	open_panel_id[0] = '\0';
 	disk_speedtest_stop();
@@ -271,7 +270,6 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	dock->hover_anchor = NULL;
 	dock->hover_panel = PANEL_NONE;
 	atom_loop_defer(atom_main_loop(), update_bar_widgets, NULL);
-	g_clear_pointer(&menu_callback_data, g_ptr_array_unref);
 }
 
 /* The dock with a popup or an applet's panel open. */
@@ -363,202 +361,9 @@ static void run_menu_action(const char *action)
 		spawn_menu_action_cb(copy);
 }
 
-static void provider_action(atom_widget *widget, void *data)
+static tam_jtree *go_menu_catalog(void)
 {
-	(void)widget;
-	run_menu_action(data);
-}
-
-static void menu_action(atom_widget *widget, void *data)
-{
-	(void)widget;
-	const char *id = data;
-	tam_jtree *row = member(menu_data, id);
-	const char *action = string(row, "action"), *target = string(row, "target");
-	if (*action) {
-		run_menu_action(action);
-	} else if (open_menu) {
-		struct dock *dock = open_menu;
-		g_ptr_array_add(dock->menu_history, g_strdup(dock->menu_route));
-		set_menu_route(dock, *target ? target : id);
-	}
-}
-
-static void back_action(atom_widget *widget, void *data)
-{
-	(void)widget;
-	struct dock *dock = data;
-	GPtrArray *history = dock->menu_history;
-	if (history->len) {
-		g_autofree char *previous = g_ptr_array_steal_index(history, history->len - 1);
-		set_menu_route(dock, member(menu_data, previous) ? previous : "root");
-		return;
-	}
-	const char *parent = string(member(menu_data, dock->menu_route), "parent");
-	set_menu_route(dock, *parent ? parent : "root");
-}
-
-static void add_menu_button(atom_widget *rows, const char *id, const char *label)
-{
-	g_autofree char *marked = menu_runtime_checked(id) ? g_strconcat(label, " ✓", NULL) : NULL;
-	atom_widget *button = atom_button_add(rows, marked ? marked : label);
-	if (button) {
-		char *stable_id = g_strdup(id);
-		g_ptr_array_add(menu_callback_data, stable_id);
-		atom_on(button, ATOM_CLICKED, menu_action, stable_id);
-	}
-}
-
-static void add_start_rows(atom_widget *rows, const char *query)
-{
-	bool heading = false;
-	tam_jtree_object_foreach(menu_data, id, row) {
-		const char *label = string(row, "label");
-		if (strcmp(string(row, "parent"), "quicklaunch") ||
-		    !menu_visible(menu_data, menu_runtime_guards(), id) || !menu_matches(row, id, label, query))
-			continue;
-		if (!heading) {
-			atom_style(atom_label_add(rows, "Quick Launch"), "heading");
-			heading = true;
-		}
-		add_menu_button(rows, id, label);
-	}
-	static const char *const settings[][2] = {
-		{"style.theme", "Color Palette…"},
-		{"style.text-size", "Text Size…"},
-		{"style.background", "Background…"},
-		{"style.bar.position", "Bar Position"},
-	};
-	heading = false;
-	for (size_t i = 0; i < G_N_ELEMENTS(settings); i++) {
-		const char *id = settings[i][0], *label = settings[i][1];
-		if (!menu_visible(menu_data, menu_runtime_guards(), id) ||
-		    !menu_matches(member(menu_data, id), id, label, query))
-			continue;
-		if (!heading) {
-			atom_style(atom_label_add(rows, "Settings"), "heading");
-			heading = true;
-		}
-		add_menu_button(rows, id, label);
-	}
-}
-
-static int compare_apps(gconstpointer a, gconstpointer b)
-{
-	int result = g_ascii_strcasecmp(g_app_info_get_display_name((GAppInfo *)a),
-		g_app_info_get_display_name((GAppInfo *)b));
-	return result ? result : g_strcmp0(g_app_info_get_id((GAppInfo *)a),
-		g_app_info_get_id((GAppInfo *)b));
-}
-
-static void add_apps(atom_widget *rows, const char *query)
-{
-	GList *apps = g_list_sort(g_app_info_get_all(), compare_apps);
-	for (GList *it = apps; it; it = it->next) {
-		GAppInfo *app = it->data;
-		const char *id = g_app_info_get_id(app);
-		const char *name = g_app_info_get_display_name(app);
-		if (!id || !name || !g_app_info_should_show(app))
-			continue;
-		GDesktopAppInfo *entry = G_IS_DESKTOP_APP_INFO(app) ? G_DESKTOP_APP_INFO(app) : NULL;
-		const char *generic = entry ? g_desktop_app_info_get_generic_name(entry) : NULL;
-		const char *const *keywords = entry ? g_desktop_app_info_get_keywords(entry) : NULL;
-		tam_jtree *row = tam_jtree_new_object();
-		tam_jtree *aliases = tam_jtree_new_array();
-		if (generic)
-			tam_jtree_array_add(aliases, tam_jtree_new_string(generic));
-		for (size_t i = 0; keywords && keywords[i]; i++)
-			tam_jtree_array_add(aliases, tam_jtree_new_string(keywords[i]));
-		tam_jtree_object_add(row, "aliases", aliases);
-		bool matches = menu_matches(row, id, name, query);
-		tam_jtree_put(row);
-		if (matches) {
-			char *stable_id = g_strdup(id);
-			g_ptr_array_add(menu_callback_data, stable_id);
-			add_app(rows, stable_id, name);
-		}
-	}
-	g_list_free_full(apps, g_object_unref);
-}
-
-static void add_provider_rows(atom_widget *rows, const char *provider, const char *query)
-{
-	if (!strcmp(provider, "apps")) {
-		add_apps(rows, query);
-		return;
-	}
-	menu_runtime_provider(provider, false);
-	tam_jtree *entries = menu_runtime_provider_rows(provider);
-	for (size_t i = 0; entries && i < tam_jtree_array_length(entries); i++) {
-		tam_jtree *row = tam_jtree_array_get_idx(entries, i);
-		const char *label = string(row, "label");
-		if (!menu_matches(row, "", label, query))
-			continue;
-		g_autofree char *marked = tam_jtree_get_boolean(member(row, "checked")) ?
-			g_strconcat(label, " ✓", NULL) : NULL;
-		atom_widget *button = atom_button_add(rows, marked ? marked : label);
-		if (button) {
-			char *action = g_strdup(string(row, "action"));
-			g_ptr_array_add(menu_callback_data, action);
-			atom_on(button, ATOM_CLICKED, provider_action, action);
-		}
-	}
-}
-
-static void add_menu_rows(atom_widget *rows, const char *route, const char *query)
-{
-	if (!menu_data) {
-		if (!strcmp(route, "apps"))
-			add_apps(rows, query);
-		return;
-	}
-	if (strcmp(route, "start") == 0) {
-		add_start_rows(rows, query);
-		return;
-	}
-	for (int descendants = 0; descendants <= (*query != 0); descendants++) {
-		tam_jtree_object_foreach(menu_data, id, row) {
-			bool child = strcmp(string(row, "parent"), route) == 0;
-			if ((!descendants && !child) ||
-			    (descendants && (child || !menu_descendant(menu_data, id, route))) ||
-			    !menu_visible(menu_data, menu_runtime_guards(), id))
-				continue;
-			const char *label = string(row, "label");
-			if (menu_matches(row, id, label, query))
-				add_menu_button(rows, id, label);
-		}
-	}
-	add_provider_rows(rows, string(member(menu_data, route), "provider"), query);
-	if (!*query)
-		return;
-	tam_jtree_object_foreach(menu_data, id, row) {
-		const char *provider = string(row, "provider");
-		if (*provider && menu_descendant(menu_data, id, route) &&
-		    menu_visible(menu_data, menu_runtime_guards(), id))
-			add_provider_rows(rows, provider, query);
-	}
-}
-
-static void rebuild_menu_rows(struct dock *dock, const char *query)
-{
-	if (dock->menu_rows)
-		atom_del(dock->menu_rows);
-	g_clear_pointer(&menu_callback_data, g_ptr_array_unref);
-	menu_callback_data = g_ptr_array_new_with_free_func(g_free);
-	dock->menu_rows = atom_box_add(dock->menu_scroller, ATOM_VERTICAL);
-	if (!dock->menu_rows)
-		return;
-	g_autofree char *folded = g_utf8_casefold(query, -1);
-	if (folded)
-		add_menu_rows(dock->menu_rows, dock->menu_route, g_strstrip(folded));
-}
-
-static void update_menu_prompt(struct dock *dock)
-{
-	const char *label = string(member(menu_data, dock->menu_route), "label");
-	g_autofree char *prompt = strcmp(dock->menu_route, "root") && *label ?
-		g_strdup_printf("Search %s…", label) : g_strdup("Go…");
-	atom_entry_placeholder_set(dock->menu_search, prompt);
+	return menu_data;
 }
 
 static void menu_results_changed(void)
@@ -566,62 +371,34 @@ static void menu_results_changed(void)
 	struct dock *dock = open_menu;
 	if (!dock || !dock->menu_search)
 		return;
-	rebuild_menu_rows(dock, atom_entry_text_get(dock->menu_search));
-	/* A refreshed result may have been removed while it held focus. */
-	if (!dock->menu_back || !atom_focused(dock->menu_back))
-		atom_focus(dock->menu_search);
+	go_menu_rebuild(dock, atom_entry_text_get(dock->menu_search));
+	atom_focus(dock->menu_search);
 }
 
 static void search_changed(atom_widget *entry, void *data)
 {
-	rebuild_menu_rows(data, atom_entry_text_get(entry));
+	go_menu_rebuild(data, atom_entry_text_get(entry));
 }
+
+static void fit_popup(struct dock *dock, int preferred_width);
 
 static void set_menu_route(struct dock *dock, const char *route)
 {
 	if (!*route || (!member(menu_data, route) && strcmp(route, "start") &&
 	    strcmp(route, "quicklaunch") && strcmp(route, "apps")))
 		route = "root";
-	char *next_route = g_strdup(route);
-	g_free(dock->menu_route);
-	dock->menu_route = next_route;
-	route = next_route;
-	atom_del(dock->menu_body);
-	g_clear_pointer(&menu_callback_data, g_ptr_array_unref);
-	atom_widget *col = atom_box_add(dock->menu_parent, ATOM_VERTICAL);
-	if (!col) {
-		close_menu();
-		return;
-	}
-	dock->menu_body = col;
-	atom_expand(col, 1, 1);
-	atom_box_padding_set(col, 8);
-	atom_box_spacing_set(col, 4);
-	dock->menu_back = NULL;
-	if (strcmp(route, "root")) {
-		dock->menu_back = atom_button_add(col, "Go back");
-		atom_on(dock->menu_back, ATOM_CLICKED, back_action, dock);
-	}
-	atom_widget *search = atom_entry_add(col);
-	if (!search) {
-		close_menu();
-		return;
-	}
-	dock->menu_search = search;
-	update_menu_prompt(dock);
-	atom_on(search, ATOM_CHANGED, search_changed, dock);
-	atom_focus(search);
-	dock->menu_scroller = atom_scroller_add(col);
-	if (!dock->menu_scroller) {
-		close_menu();
-		return;
-	}
-	dock->menu_rows = NULL;
-	atom_expand(dock->menu_scroller, 1, 1);
-	menu_runtime_provider(string(member(menu_data, route), "provider"), true);
-	rebuild_menu_rows(dock, "");
+	struct go_menu_target target = {
+		.owner = dock,
+		.window = dock->menu,
+		.parent = dock->menu_parent,
+		.body = &dock->menu_body,
+		.search = &dock->menu_search,
+		.scroller = &dock->menu_scroller,
+		.route = &dock->menu_route,
+	};
+	go_menu_open(&target, route);
 	if (dock->menu_parent == dock->menu)
-		atom_layer_popup_grow_height(dock->menu);
+		fit_popup(dock, GO_MENU_WIDTH);
 }
 
 static void refresh_catalog(void)
@@ -633,7 +410,6 @@ static void refresh_catalog(void)
 	if (!open_menu || !open_menu->menu_search)
 		return;
 	if (member(menu_data, open_menu->menu_route)) {
-		update_menu_prompt(open_menu);
 		menu_results_changed();
 	} else {
 		g_autofree char *query = g_strdup(atom_entry_text_get(open_menu->menu_search));
@@ -676,7 +452,6 @@ static bool register_menu(struct dock *dock)
 	open_menu = dock;
 	dock->frozen = true;
 	dock->menu_parent = dock->menu;
-	dock->menu_history = g_ptr_array_new_with_free_func(g_free);
 	menu_runtime_evaluate();
 	if (atom_win_key(dock->menu, 0, ATOM_KEY_ESC, close_action, NULL) != 0) {
 		close_menu();
@@ -697,7 +472,8 @@ static bool open_popup_sized(struct dock *dock, atom_widget *anchor,
 {
 	close_menu();
 	dock->menu_x = rect->x;
-	dock->menu = atom_layer_popup_add(anchor, rect, width, MENU_HEIGHT);
+	dock->menu = atom_layer_popup_add(anchor, rect, width,
+		width == GO_MENU_WIDTH ? GO_MENU_HEIGHT : MENU_HEIGHT);
 	if (!register_menu(dock))
 		return false;
 	if (ephemeral) {
@@ -793,11 +569,10 @@ static atom_widget *desktop_box(atom_widget *parent, enum atom_orient orientatio
 
 static int catalog_height(struct dock *dock, int width, int available, int scale)
 {
-	int height = atom_widget_content_height(dock->menu_body,
-		atom_widget_px(dock->menu, width));
-	int logical_height = (int)(((int64_t)height * 1200 + scale - 1) / scale);
-	dock->menu_height = MAX(dock->menu_height, MAX(MENU_HEIGHT, logical_height));
-	return MIN(dock->menu_height, available);
+	(void)dock;
+	(void)width;
+	(void)scale;
+	return MIN(GO_MENU_HEIGHT, available);
 }
 
 static void prepare_catalog_overlay(atom_widget *win, int inner_width, void *data)
@@ -810,8 +585,9 @@ static void prepare_catalog_overlay(atom_widget *win, int inner_width, void *dat
 		return;
 	int width = (int)((int64_t)inner_width * 1200 / scale);
 	int available = MAX(0, (int)((int64_t)(geometry.h - 2 * padding) * 1200 / scale));
-	int height = catalog_height(dock, MIN(MENU_WIDTH, width), available, scale);
-	atom_min_size(dock->menu_parent, MENU_WIDTH, height);
+	int menu_width = MIN(GO_MENU_WIDTH, width);
+	int height = catalog_height(dock, menu_width, available, scale);
+	atom_min_size(dock->menu_parent, menu_width, height);
 }
 
 static void prepare_desktop_go(atom_widget *win, int inner_width, void *data)
@@ -824,7 +600,7 @@ static void prepare_desktop_go(atom_widget *win, int inner_width, void *data)
 	int height = (int)(((long)atom_geometry(win).h * 1200 + scaled / 2) / scaled);
 	int top = MIN(desktop_go.top, MAX(0, height - 1));
 	int end = MAX(top + 1, height - desktop_go.bottom);
-	int menu_width = MIN(MENU_WIDTH, width);
+	int menu_width = MIN(GO_MENU_WIDTH, width);
 	int menu_height = catalog_height(&desktop_menu, menu_width, end - top, scaled);
 	int x = CLAMP(desktop_go.x, 0, width - menu_width);
 	int y = CLAMP(desktop_go.y, top, end - menu_height);
@@ -952,7 +728,7 @@ static bool open_menu_route_mode(const char *input, const char *focused,
 	}
 	atom_style(card, "card");
 	atom_box_padding_set(card, 0);
-	atom_min_size(card, MENU_WIDTH, 0);
+	atom_min_size(card, GO_MENU_WIDTH, 0);
 	atom_expand(card, 1, 1);
 	atom_align(card, ATOM_CENTER, bottom ? ATOM_END : ATOM_START);
 	dock->menu_parent = card;
@@ -2018,7 +1794,7 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		int scale = atom_widget_px(panel.widget, 1200);
 		int x = scale ? (int)((long)area.x * 1200 / scale) : rect->x;
 		struct atom_rect anchor = {x, 0, 1, BAR_HEIGHT};
-		if (open_popup(dock, panel.widget, &anchor, ephemeral))
+		if (open_popup_sized(dock, panel.widget, &anchor, GO_MENU_WIDTH, ephemeral))
 			set_menu_route(dock, "root");
 		return true;
 	}
@@ -2199,7 +1975,7 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	}
 	if (bar_widgets_recording_idle(hit)) {
 		if (member(menu_data, recording_route) &&
-		    open_popup(dock, hit, &anchor, false))
+		    open_popup_sized(dock, hit, &anchor, GO_MENU_WIDTH, false))
 			set_menu_route(dock, recording_route);
 		return true;
 	}
@@ -2207,7 +1983,7 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	    hit != dock->gap_left && hit != dock->gap_right && hit != dock->center &&
 	    atom_data_get(hit) != dock)
 		return false;
-	if (open_popup(dock, dock->window, &anchor, false))
+	if (open_popup_sized(dock, dock->window, &anchor, GO_MENU_WIDTH, false))
 		set_menu_route(dock, "");
 	return true;
 }
@@ -3810,6 +3586,14 @@ int main(int argc, char **argv)
 			atom_theme_load_string(&theme, notify_toast_style);
 			atom_theme_load_string(&theme, osd_style);
 			atom_theme_set(&theme);
+			static const struct go_menu_host go_host = {
+				.catalog = go_menu_catalog,
+				.run_action = run_menu_action,
+				.close_menu = close_menu,
+				.search_changed = search_changed,
+				.popup_key_filter = popup_key_filter,
+			};
+			go_menu_init(&go_host);
 			menu_runtime_start(menu_results_changed);
 			bar_widgets_start();
 			version_widget_start();
