@@ -28,6 +28,7 @@ static const struct {
 } known[APPLET_COUNT] = {
 	[APPLET_WEATHER] = { "fred.weather", "weather" },
 	[APPLET_TIDES] = { "fred.tides", "tides" },
+	[APPLET_AGENTS] = { "fred.agents", "agents" },
 };
 
 static struct running {

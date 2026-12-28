@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dock-util.h"
 #include "dock-data.h"
+#include <tam.h>
 #include <limits.h>
 
 #include <errno.h>
@@ -13,31 +14,7 @@
 
 char **dock_closed_env(const char *const keys[])
 {
-	const char *const prefix[] = { "/usr/bin/env", "-i", "PATH=/usr/bin:/bin" };
-	size_t count = 0;
-	while (keys && keys[count])
-		++count;
-	char **env = calloc(count + TAM_ARRAY_LEN(prefix) + 1, sizeof *env);
-	if (!env)
-		return NULL;
-	size_t used = 0;
-	for (; used < TAM_ARRAY_LEN(prefix); ++used) {
-		env[used] = strdup(prefix[used]);
-		if (!env[used])
-			goto fail;
-	}
-	for (size_t i = 0; i < count; ++i) {
-		const char *value = getenv(keys[i]);
-		if (value && *value) {
-			env[used] = dock_format("%s=%s", keys[i], value);
-			if (!env[used++])
-				goto fail;
-		}
-	}
-	return env;
-fail:
-	dock_strings_free(env);
-	return NULL;
+	return tam_env_closed(keys);
 }
 
 static char *dock_exe_dir(void)
@@ -118,37 +95,7 @@ char *dock_share_file(const char *rel_path)
 
 char *dock_plugin_helper(const char *plugin_id, const char *rel_path)
 {
-	const char *env_root = getenv("TAMLINUX_PLUGINS_DIR");
-	if (env_root && *env_root) {
-		if (*env_root != '/')
-			return NULL;
-		char *path = dock_path(env_root, plugin_id, rel_path, NULL);
-		if (is_reg_path(path))
-			return path;
-		free(path);
-		return NULL;
-	}
-	char *prefix = dock_exe_prefix();
-	if (prefix) {
-		char *path = dock_path(prefix, "share", "tamlinux", "plugins",
-			plugin_id, rel_path, NULL);
-		free(prefix);
-		if (is_reg_path(path))
-			return path;
-		free(path);
-	}
-	static const char *const roots[] = {
-		"/usr/share/tamlinux/plugins",
-		"/usr/lib/tamlinux/current/share/tamlinux/plugins",
-		NULL
-	};
-	for (size_t i = 0; roots[i]; i++) {
-		char *path = dock_path(roots[i], plugin_id, rel_path, NULL);
-		if (is_reg_path(path))
-			return path;
-		free(path);
-	}
-	return NULL;
+	return tam_plugin_helper(plugin_id, rel_path);
 }
 
 void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept)

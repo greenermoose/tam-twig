@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-28, with W120
+Updated: 2026-12-28, with W121
 
 STATE
+
+  W121 on dev (0.4.71): Agents runs in a process of its own, from tam-lets
+  0.2.1. Needs tam-lets 0.2.1 and libtam 0.52.0; with 0.2.0 the bar shows
+  no Agents. In ~/.local/bin on bosgame since 2026-12-28; Fred has not
+  tried it. System information (NB45c) is next.
 
   W120 on dev (0.4.70): weather runs in a process of its own, from tam-lets
   0.2.0, and the dock sends applets their settings and saves them. Needs

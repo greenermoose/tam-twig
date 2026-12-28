@@ -1,0 +1,26 @@
+#!/bin/sh
+# Run the dock in a nested compositor with sample agent usage and private state.
+# Build tam-lets first: it runs the Agents applet.
+set -eu
+cd "$(dirname "$0")/.."
+position=${1:-top}
+case "$position" in top|bottom) ;; *) exit 2 ;; esac
+pane=${TAM_PANE:-../tam-pane/build/tam-pane}
+lets=${TAM_LETS:-$PWD/../tam-lets/build/tam-lets}
+test -x build/tam-dock && test -x "$pane" && test -x "$lets"
+root=$(mktemp -d "${TMPDIR:-/tmp}/tam-dock-agents.XXXXXX")
+trap 'rm -rf "$root"' EXIT HUP INT TERM
+umask 077
+mkdir -p "$root/bin" "$root/home"
+lua tests/agents-fixture "$root"
+ln -s "$lets" "$root/bin/tam-lets"
+printf '{"position":"%s","layout":{"left":["fred.agents"],"center":["fred.clock"]}}\n' "$position" > "$root/layout.json"
+export HOME="$root/home" XDG_CACHE_HOME="$root" XDG_STATE_HOME="$root"
+export XDG_CONFIG_HOME="$root" XDG_DATA_HOME="$root" TAMLINUX_BIN="$root/bin"
+export TAMLINUX_AGENTS_OFFLINE=1 TAMLINUX_CLOCK_OFFLINE=1
+export TAMLINUX_BAR_LAYOUT="$root/layout.json" PATH="$PWD/build:$PATH"
+unset TAMLINUX_OUTPUT TAMLINUX_BAR_EXCLUSIVE TAM_PANE_SOCKET
+# The terminal says which key interrupts: Ctrl+\ in tam-clam, often Ctrl+C.
+key=$(stty -a 2>/dev/null | sed -n 's/.*intr = ^\([^;]*\);.*/\1/p') || :
+test -z "$key" || printf 'To end it, press Ctrl+%s in this terminal.\n' "$key"
+WLR_BACKENDS=wayland "$pane" -c preview/tam-pane.lua

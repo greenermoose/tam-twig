@@ -1,0 +1,29 @@
+W121 AGENTS AS AN APPLET (0.4.71)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Plan: Coordinate with the other claude session working on
+  tam-lets. Do the next available work slice for tam-lets."
+
+DONE
+
+  - Agents left the dock: agents-widget.c, its test and the usage scripts
+    are gone. They are in tam-lets 0.2.1.
+  - The dock finds helpers and closes their environment with libtam 0.52.0.
+
+CHECKED
+
+  - make test passes, with tam-pane's input test changed for the applet
+    (tam-pane 0.9.19).
+  - The hovered panel is the same as before to the pixel on both edges.
+  - Idle cost is that of Tamlinux 0.8.12 (tam-lets plans/P01-applets.md).
+
+NOT DONE
+
+  - tests/agents-preview was checked for shell syntax, not run.
+  - Fred has not tried it.

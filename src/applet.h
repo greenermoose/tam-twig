@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <tam_jtree.h>
 
-enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_COUNT };
+enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_AGENTS, APPLET_COUNT };
 
 enum applet_panel {
 	APPLET_OPEN,

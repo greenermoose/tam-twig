@@ -22,4 +22,7 @@ export XDG_CONFIG_HOME="$root" XDG_DATA_HOME="$root" TAMLINUX_BIN="$root/bin"
 export TAMLINUX_WEATHER_OFFLINE=1 TAMLINUX_CLOCK_OFFLINE=1
 export TAMLINUX_BAR_LAYOUT="$root/layout.json" PATH="$PWD/build:$PATH"
 unset TAMLINUX_OUTPUT TAMLINUX_BAR_EXCLUSIVE TAM_PANE_SOCKET
+# The terminal says which key interrupts: Ctrl+\ in tam-clam, often Ctrl+C.
+key=$(stty -a 2>/dev/null | sed -n 's/.*intr = ^\([^;]*\);.*/\1/p') || :
+test -z "$key" || printf 'To end it, press Ctrl+%s in this terminal.\n' "$key"
 WLR_BACKENDS=wayland "$pane" -c preview/tam-pane.lua

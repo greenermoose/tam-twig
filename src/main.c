@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
-#include "agents-widget.h"
 #include "app-launch.h"
 #include "applet.h"
 #include "bar-widgets.h"
@@ -69,7 +68,6 @@ enum panel_kind {
 	PANEL_NONE,
 	PANEL_GO,
 	PANEL_CLOCK,
-	PANEL_AGENTS,
 	PANEL_SYSINFO,
 	PANEL_NETWORK,
 	PANEL_BLUETOOTH,
@@ -127,7 +125,6 @@ struct dock {
 	struct panel_control panels[PANEL_CONTROL_LIMIT];
 	size_t panel_count;
 	size_t applet_index;
-	size_t agents_index;
 	size_t sysinfo_index;
 	size_t network_index;
 	size_t bluetooth_index;
@@ -265,7 +262,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&dock->prompt, menu_prompt_free);
 	dock->menu = dock->menu_parent = dock->menu_body = dock->menu_scroller = dock->menu_rows = NULL;
 	dock->menu_height = 0;
-	dock->clock_index = dock->applet_index = dock->agents_index =
+	dock->clock_index = dock->applet_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
@@ -680,7 +677,7 @@ static bool register_menu(struct dock *dock)
 		return false;
 	}
 	note_menu_output(dock);
-	dock->clock_index = dock->applet_index = dock->agents_index =
+	dock->clock_index = dock->applet_index =
 		dock->sysinfo_index = dock->network_index = dock->bluetooth_index =
 		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
@@ -1281,36 +1278,6 @@ static void overflow_applet(atom_widget *button, void *data)
 	open_applet(dock, applet_find(dock->controls[index]), dock->menu_x, false, index);
 }
 
-static void back_from_agents(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->agents_index);
-}
-
-static void show_agents(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->agents_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_agents, dock);
-	}
-	if (!col || !agents_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_agents(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->agents_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_agents(dock);
-}
-
 static void back_from_sysinfo(atom_widget *button, void *data)
 {
 	(void)button;
@@ -1672,8 +1639,6 @@ static bool control_wanted(struct dock *dock, size_t index)
 	const char *id = dock->controls[index];
 	if (!strcmp(id, BLUETOOTH_ID))
 		return bluetooth_visible();
-	if (!strcmp(id, AGENTS_ID))
-		return agents_visible();
 	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
 		return keyboard_layout_visible();
 	if (!strcmp(id, TRAY_ID))
@@ -1689,6 +1654,7 @@ static const struct {
 } applet_tiles[APPLET_COUNT] = {
 	[APPLET_WEATHER] = { "\xf3\xb0\x8c\x99", "Weather" }, /* 󰌙 */
 	[APPLET_TIDES] = { "\xf3\xb0\x8e\x8c", "Tides" }, /* 󰎌 */
+	[APPLET_AGENTS] = { "\xf3\xb1\x9a\xa3", "Agents" },
 };
 
 static const char *overflow_glyph_for(const char *id)
@@ -1698,8 +1664,6 @@ static const char *overflow_glyph_for(const char *id)
 		return applet_tiles[applet].glyph;
 	if (!strcmp(id, "fred.clock"))
 		return "\xf3\xb0\xa5\x94"; /* 󰥔 */
-	if (!strcmp(id, AGENTS_ID))
-		return AGENTS_GLYPH;
 	if (!strcmp(id, SYSINFO_ID))
 		return SYSINFO_GLYPH;
 	if (!strcmp(id, NETWORK_ID))
@@ -1827,9 +1791,6 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 		} else if (applet_find(id) >= 0) {
 			button = overflow_tile_add(cell, overflow_glyph_for(id),
 				applet_tiles[applet_find(id)].title, overflow_applet, dock);
-		} else if (!strcmp(id, AGENTS_ID)) {
-			button = overflow_tile_add(cell, AGENTS_GLYPH, "Agents",
-				overflow_agents, dock);
 		} else if (!strcmp(id, SYSINFO_ID)) {
 			button = overflow_tile_add(cell, SYSINFO_GLYPH, "System",
 				overflow_sysinfo, dock);
@@ -2100,10 +2061,6 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		    ephemeral))
 			show_clock_page(dock, middle);
 		return true;
-	case PANEL_AGENTS:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_agents(dock);
-		return true;
 	case PANEL_TRAY:
 		if (open_popup(dock, dock->window, rect, ephemeral))
 			show_tray(dock);
@@ -2197,16 +2154,6 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		}
 		return bar_open_panel(dock, panel, &anchor, false,
 			button == ATOM_POINTER_MIDDLE);
-	case PANEL_AGENTS:
-		if (button == ATOM_POINTER_MIDDLE) {
-			agents_next();
-			return true;
-		}
-		if (button == ATOM_POINTER_RIGHT) {
-			agents_launch(hit);
-			return true;
-		}
-		return bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_NETWORK:
 		if (button == ATOM_POINTER_MIDDLE) {
 			network_refresh();
@@ -2354,15 +2301,6 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 			return register_panel(dock, item, PANEL_APPLET + applet);
 		}
 		return item;
-	}
-	if (!strcmp(id, AGENTS_ID)) {
-		atom_widget *agents = atom_button_add(row, AGENTS_GLYPH);
-		if (agents) {
-			atom_style(agents, agents_alarming() ? "danger" : "flat");
-			atom_visible_set(agents, agents_visible());
-			return register_panel(dock, agents, PANEL_AGENTS);
-		}
-		return agents;
 	}
 	if (!strcmp(id, SYSINFO_ID)) {
 		atom_widget *sysinfo = atom_button_add(row, SYSINFO_GLYPH);
@@ -2568,23 +2506,6 @@ static void applet_item_changed(enum applet applet)
 			atom_visible_set(widget, applet_visible(applet) &&
 				!control_is_displaced(dock, widget));
 			atom_style(widget, applet_alert(applet) ? "danger" : "flat");
-		}
-	}
-}
-
-static void agents_changed(void)
-{
-	bool vis = agents_visible();
-	bool alarm = agents_alarming();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_AGENTS)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = vis && !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_style(widget, alarm ? "danger" : "flat");
 		}
 	}
 }
@@ -2821,7 +2742,7 @@ static bool has_center_anchor(void)
 		if (strcmp(id, wanted) == 0) {
 			if (!strcmp(id, "fred.workspaces") || !strcmp(id, "fred.tamversion") ||
 			    applet_find(id) >= 0 ||
-			    !strcmp(id, AGENTS_ID) || !strcmp(id, SYSINFO_ID) ||
+			    !strcmp(id, SYSINFO_ID) ||
 			    !strcmp(id, NETWORK_ID) || !strcmp(id, BLUETOOTH_ID) ||
 			    !strcmp(id, AUDIO_ID) || !strcmp(id, DISPLAY_ID) ||
 			    !strcmp(id, TRAY_ID) || !strcmp(id, POWER_ID) ||
@@ -2878,11 +2799,9 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 	struct dock *dock = data;
 	bool keyboard_anchor = dock->anchor_index != SIZE_MAX &&
 		!strcmp(dock->controls[dock->anchor_index], KEYBOARD_LAYOUT_ID);
-	bool agents_anchor = dock->anchor_index != SIZE_MAX &&
-		!strcmp(dock->controls[dock->anchor_index], AGENTS_ID);
 	bool bluetooth_anchor = dock->anchor_index != SIZE_MAX &&
 		!strcmp(dock->controls[dock->anchor_index], BLUETOOTH_ID);
-	bool dynamic_anchor = keyboard_anchor || agents_anchor || bluetooth_anchor ||
+	bool dynamic_anchor = keyboard_anchor || bluetooth_anchor ||
 		(dock->anchor_index != SIZE_MAX &&
 		 applet_find(dock->controls[dock->anchor_index]) >= 0);
 	bool anchor_hidden = dynamic_anchor && !control_wanted(dock, dock->anchor_index);
@@ -3316,7 +3235,6 @@ static bool refresh_outputs(void *unused)
 			present[docks[i].panels[j].kind] = true;
 
 	tam_jtree *entries = member(settings, "entries");
-	agents_update(member(entries, AGENTS_ID), present[PANEL_AGENTS]);
 	sysinfo_update(member(entries, SYSINFO_ID), present[PANEL_SYSINFO]);
 	network_update(member(entries, NETWORK_ID), present[PANEL_NETWORK]);
 	bluetooth_update(member(entries, BLUETOOTH_ID), present[PANEL_BLUETOOTH]);
@@ -3337,7 +3255,6 @@ static const char *canonical_panel_id(const char *id)
 		return NULL;
 	if (strcmp(id, "fred.clock") == 0 ||
 	    applet_find(id) >= 0 ||
-	    strcmp(id, AGENTS_ID) == 0 ||
 	    strcmp(id, SYSINFO_ID) == 0 ||
 	    strcmp(id, "fred.tamversion") == 0 ||
 	    strcmp(id, NETWORK_ID) == 0 ||
@@ -3365,7 +3282,6 @@ static bool is_bar_panel_id(const char *id)
 		return display_visible();
 	return strcmp(id, "fred.clock") == 0 ||
 		applet_find(id) >= 0 ||
-		strcmp(id, AGENTS_ID) == 0 ||
 		strcmp(id, SYSINFO_ID) == 0 ||
 		strcmp(id, "fred.tamversion") == 0 ||
 		strcmp(id, NETWORK_ID) == 0 ||
@@ -3462,8 +3378,6 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 
 	if (strcmp(id, "fred.clock") == 0)
 		show_clock_page(dock, false);
-	else if (strcmp(id, AGENTS_ID) == 0)
-		show_agents(dock);
 	else if (strcmp(id, SYSINFO_ID) == 0)
 		show_sysinfo(dock);
 	else if (strcmp(id, "fred.tamversion") == 0)
@@ -3717,16 +3631,6 @@ static bool handle_shell_cmd(const char *focused, int argc,
 			if (!panel_is_open(NETWORK_ID))
 				open_panel_by_id(focused, NETWORK_ID);
 			network_speed_test();
-			g_strlcpy(reply, "ok", reply_size);
-			return true;
-		}
-		if (strcmp(id, AGENTS_ID) == 0 && strcmp(fn, "refresh") == 0) {
-			agents_refresh();
-			g_strlcpy(reply, "ok", reply_size);
-			return true;
-		}
-		if (strcmp(id, AGENTS_ID) == 0 && strcmp(fn, "next") == 0) {
-			agents_next();
 			g_strlcpy(reply, "ok", reply_size);
 			return true;
 		}
@@ -4001,7 +3905,6 @@ int main(int argc, char **argv)
 			setlocale(LC_TIME, "");
 			clock_start();
 			applets_start(&applet_events);
-			agents_start(agents_changed);
 			sysinfo_start(sysinfo_changed);
 			network_start(network_changed);
 			bluetooth_start(bluetooth_changed);
@@ -4037,7 +3940,6 @@ int main(int argc, char **argv)
 		clock_stop();
 		keyboard_board_stop();
 		applets_stop();
-		agents_stop();
 		sysinfo_stop();
 		network_stop();
 		bluetooth_stop();

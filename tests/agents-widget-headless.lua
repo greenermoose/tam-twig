@@ -6,9 +6,7 @@ local S = T.suite("agents-widget-headless")
 
 local function find_updater()
     local candidates = {
-        here .. "/../src/desktop/plugins/fred.agents/bin/tam-agent-usage-update",
-        "/usr/share/tamlinux/plugins/fred.agents/bin/tam-agent-usage-update",
-        "/usr/lib/tamlinux/current/share/tamlinux/plugins/fred.agents/bin/tam-agent-usage-update",
+        here .. "/../../tam-lets/src/plugins/fred.agents/bin/tam-agent-usage-update",
     }
     for _, path in ipairs(candidates) do
         if P.run({ "test", "-x", path }).code == 0 then
@@ -29,6 +27,8 @@ local function stage_prefix(runtime)
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
+    -- A copy, so the applet finds its collectors in this prefix.
+    D.checked({ "cp", D.lets() .. "/tam-lets", bin_dir .. "/tam-lets" })
     P.write(collector_log, "")
     P.write(launch_log, "")
 
@@ -173,6 +173,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
 
             -- Exercise fred.agents panel toggle, next, refresh, and hide on top edge.
             T.eq(call("shell", "toggle", "fred.agents"), "ok")
+            T.ok(D.wait_until(function() return call("shell", "idle") == "ok" end, 5), "not settled")
             T.eq(call("shell", "call", "fred.agents", "next"), "ok")
             T.eq(call("shell", "hide", "fred.agents"), "ok")
 
@@ -230,6 +231,10 @@ S.test("custom user layout places fred.agents in left group on both bar edges", 
     local pane = D.command({ "realpath", D.pane() })
     T.with_tempdir(function(runtime)
         local staged, menu_path, cwd = stage_prefix(runtime)
+        -- A provider that answers slowly: the dock and the panel do not wait.
+        local slow = runtime .. "/prefix/share/tamlinux/plugins/fred.agents/bin/tam-agent-usage-slow"
+        P.write(slow, "#!/bin/sh\nexec sleep 6\n")
+        D.checked({ "chmod", "+x", slow })
         local env = D.env()
         env.HOME = runtime .. "/home"
         env.XDG_CONFIG_HOME = runtime .. "/config"
@@ -284,6 +289,8 @@ tp.monitor{ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scal
                     and P.run({ "test", "-f", usage_dir .. "/claude.json" }).code == 0
             end, 5), "top-edge work area and staged usage record did not appear")
             T.eq(call("shell", "toggle", "fred.agents"), "ok")
+            T.ok(D.wait_until(function() return call("shell", "idle") == "ok" end, 2), "waited for a provider")
+            T.eq(call("shell", "call", "fred.agents", "next"), "ok")
             T.eq(call("shell", "hide", "fred.agents"), "ok")
 
             T.eq(call("shell", "setBarPosition", "bottom"), "bottom")
