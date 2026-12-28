@@ -21,7 +21,7 @@ M.BAR_FLAG = M.STATE .. "/toggles/bar-off"
 M.SELECTION = M.HOME .. "/.local/share/tamlinux/deployment-selection.json"
 M.PLUGIN_LINKS = M.HOME .. "/.config/tamlinux/plugins"
 M.SERVICE_TARGETS = { "notifications", "osd", "clipboard", "emojis",
-  "imagepicker", "reminders", "menu", "background", "polkit", "media",
+  "reminders", "menu", "polkit", "media",
   "idle", "nightlight", "battery", "keybindings", "theme" }
 
 local function fail(name, msg) error({ name = name, message = msg }, 0) end
@@ -278,7 +278,7 @@ M.is_bar_layer = is_bar_layer
 
 local function is_quiet_layer(ns)
   if ns == nil then return false end
-  return ns:match("^tamlinux%-bar%-") ~= nil or ns == "tamlinux-background"
+  return ns:match("^tamlinux%-bar%-") ~= nil
     or ns:match("^tamlinux%-tooltip%-") ~= nil
 end
 
@@ -703,20 +703,15 @@ local function stage_passive(run, ctx)
     "compositor live actions on")
   run:check(env.OMARCHY_PATH == nil, "OMARCHY_PATH not in the shell's environment",
     env.OMARCHY_PATH or "", true)
-  local bg = env.TAMLINUX_BACKGROUND_LINK or ""
-  run:check(not bg:find("omarchy", 1, true),
-    "background link outside Omarchy state", bg, true)
 
   local kids = M.cgroup_pids()
   local names = {}
   for _, p in ipairs(kids) do names[#names + 1] = M.cmdline(p) end
-  local paste, inotify = 0, 0
+  local paste = 0
   for _, n in ipairs(names) do
     if n:sub(1, 7) == "wl-paste" then paste = paste + 1 end
-    if n:sub(1, 11) == "inotifywait" then inotify = inotify + 1 end
   end
   run:check(paste == 2, "two clipboard watchers in the unit", tostring(paste))
-  run:check(inotify == 1, "one background watcher in the unit", tostring(inotify))
   local kidset = {}
   for _, p in ipairs(kids) do kidset[p] = true end
   local strays = {}
@@ -794,8 +789,6 @@ local function stage_passive(run, ctx)
     "emoji list loaded", n_e)
   local ok_c, n_c = M.ipc("clipboard", "count")
   run:check(ok_c and n_c:match("^%d+$") ~= nil, "clipboard history readable", n_c)
-  local ok_b, cur = M.ipc("background", "current")
-  run:check(ok_b and is_file(cur), "background image exists", cur)
   local ok_t, theme = M.ipc("theme", "current")
   run:check(ok_t and M.valid_theme_state(theme), "theme palette loaded",
     theme:sub(1, 160))
@@ -819,13 +812,11 @@ local function stage_passive(run, ctx)
   for _, m in ipairs(M.monitors()) do
     local name = m.name
     local mon_rows = on_output(rows, name)
-    local bars, bgs = {}, {}
+    local bars = {}
     for _, r in ipairs(mon_rows) do
       if is_bar_layer(r[2]) then bars[#bars + 1] = r end
-      if r[2] == "tamlinux-background" then bgs[#bgs + 1] = r end
     end
     run:check(#bars == 1, name .. ": one bar", layer_names(bars))
-    run:check(#bgs == 1, name .. ": one background", tostring(#bgs))
     if #bars > 0 then
       local b = bars[1]
       local want_w = m.width / (m.scale or 1.0)
@@ -1507,26 +1498,6 @@ local function stage_restart(run, ctx)
     run:check(paste_kids == 2 and #paste_all == 2,
       string.format("restart %d: two clipboard watchers, no orphans", i),
       string.format("%d for the user", #paste_all))
-    local inotify_kids = 0
-    for _, k in ipairs(kids) do
-      if k:sub(1, 11) == "inotifywait" then inotify_kids = inotify_kids + 1 end
-    end
-    run:check(inotify_kids == 1,
-      string.format("restart %d: one background watcher", i))
-    local unit = {}
-    for _, p in ipairs(M.cgroup_pids()) do unit[p] = true end
-    local stray = {}
-    for _, p in ipairs(M.user_procs("inotifywait")) do
-      if not unit[p] then
-        local c = M.cmdline(p)
-        if c:find("tamlinux", 1, true) or c:find("omarchy/current", 1, true) then
-          stray[#stray + 1] = p
-        end
-      end
-    end
-    run:check(#stray == 0,
-      string.format("restart %d: no orphaned background watcher", i),
-      detail_list(stray))
   end
   local digests1 = { [M.LAYOUT] = M.file_digest(M.LAYOUT),
     [M.SETTINGS] = M.file_digest(M.SETTINGS) }

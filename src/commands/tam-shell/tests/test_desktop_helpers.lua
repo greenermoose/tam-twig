@@ -712,9 +712,7 @@ os.exit(status)
     P.run({ "rm", "-f", dock_log })
     local planned = {
       { { "theme", "reload" }, "theme reload yet (planned: tam-twig ROADMAP 0.8.2)" },
-      { { "imagepicker", "open" }, "imagepicker open yet" },
       { { "media", "sourceSwitch" }, "media sourceSwitch yet" },
-      { { "background", "set" }, "background set yet" },
       { { "tamlinux-shell", "compositorRefresh" }, "unknown call: tamlinux-shell compositorRefresh" },
       { { "tamlinux.clock", "reset" }, "unknown call: tamlinux.clock reset" },
       { { "fred.weather", "refresh", "extra" }, "unknown call: fred.weather refresh extra" },

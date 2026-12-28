@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-28, with W130
+Updated: 2026-12-28, with W131
 
 STATE
+
+  W131 on dev (0.4.82, P44): removed style.background and
+  install.style.background menu rows, the backgrounds provider in
+  menu-runtime.c, tam-menu-images and its test, and the imagepicker and
+  background targets in tam-shell, its README/tests, and check-live.
 
   W130 on dev (0.4.80): tam-shot and tam-pick replace grim and slurp.
   Dragging, clicking and Escape in tam-pick have not been tried by hand.

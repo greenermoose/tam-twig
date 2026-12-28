@@ -172,7 +172,7 @@ case "$1" in
     # A bar widget's own function, such as fred.weather refresh.
     (( $# == 2 )) && call_dock shell call "$1" "$2"
     ;;
-  media | imagepicker | keybindings | reminders | emojis | theme | background)
+  media | keybindings | reminders | emojis | theme)
     missing_service "$1" "$2"
     ;;
 esac

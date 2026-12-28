@@ -1,0 +1,18 @@
+W131-remove-backgrounds-previews
+
+Date: 2026-12-28
+Version: 0.4.82
+Plan: tamlinux P44-remove-backgrounds-and-previews (D364, D365)
+
+Prompt:
+  /plan Remove background and preview
+
+Changes:
+  - Removed style.background and install.style.background from
+    src/desktop/menu/default.jsonc.
+  - Removed the backgrounds provider from src/menu-runtime.c.
+  - Deleted src/commands/tam-menu-images/ and tests/test_menu_images.lua.
+  - Removed imagepicker and background targets from src/commands/tam-shell/
+    (script, README, test_desktop_helpers.lua) and tests/check-live.
+  - Verified native unit tests (including test-menu), tam-shell desktop helper
+    tests, and all 13 session Lua suites.
