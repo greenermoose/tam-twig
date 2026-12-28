@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run the dock in a nested compositor with a private calendar. The real
 # fred.clock helpers edit and read private files; local feeds only, so no
-# network. Journal, notifications and meeting links go to a recorder log,
+# network. Build tam-lets first: it runs the calendar applet. Journal, notifications and meeting links go to a recorder log,
 # home/clock-actions.log under the printed state folder.
 set -eu
 cd "$(dirname "$0")/.."
@@ -9,7 +9,8 @@ position=${1:-top}
 case "$position" in top|bottom) ;; *) exit 2 ;; esac
 pane=${TAM_PANE:-../tam-pane/build/tam-pane}
 plugins=${TAMLINUX_PLUGINS_DIR:-$(realpath src/desktop/plugins)}
-test -x build/tam-dock && test -x "$pane" && test -f "$plugins/fred.clock/manage-event.lua"
+lets=${TAM_LETS:-$PWD/../tam-lets/build/tam-lets}
+test -x build/tam-dock && test -x "$pane" && test -x "$lets"
 root=$(mktemp -d "${TMPDIR:-/tmp}/tam-dock-clock.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 trap 'exit 130' INT
@@ -17,6 +18,7 @@ trap 'exit 143' TERM HUP
 umask 077
 clock="$root/tamlinux/clock"
 mkdir -p "$root/bin" "$root/home" "$clock" "$root/tamlinux/shell"
+ln -s "$lets" "$root/bin/tam-lets"
 for name in tam-launch-journal tam-notification-send open; do
 	ln -s "$PWD/tests/clock-recorder" "$root/bin/$name"
 done
@@ -58,7 +60,6 @@ if [ "${2:-}" = --widgets ]; then
 	tests/display-fixture "$root"
 	tests/tray-fixture "$root"
 	tests/power-fixture "$root"
-	ln -s "${TAM_LETS:-$PWD/../tam-lets/build/tam-lets}" "$root/bin/tam-lets"
 	ln -s "$PWD/tests/weather-location" "$root/bin/tam-weather-location"
 	ln -s "$PWD/tests/clock-recorder" "$root/bin/tam-agent"
 	printf '%s\n' 'tp.config{ kb_layout = "us,de" }' > "$root/init.lua"
@@ -90,9 +91,13 @@ esac
 SH
 chmod +x "$root/timezone"
 export TAM_DOCK_TEST_TIMEZONE="$root/timezone"
+# Both halves of the calendar's helpers, as an install lays them out.
+mkdir -p "$root/plugins"
+cp -rL "$plugins/." "$root/plugins/"
+cp "$(dirname "$(realpath "$lets")")/../src/plugins/fred.clock/manage-event.lua" "$root/plugins/fred.clock/"
 export HOME="$root/home" XDG_CACHE_HOME="$root" XDG_STATE_HOME="$root"
 export XDG_CONFIG_HOME="$root" XDG_DATA_HOME="$root" TAMLINUX_BIN="$root/bin"
-export TAMLINUX_PLUGINS_DIR="$plugins" TAM_DOCK_TEST_OPEN="$root/bin/open"
+export TAMLINUX_PLUGINS_DIR="$root/plugins" TAM_DOCK_TEST_OPEN="$root/bin/open"
 export TAMLINUX_BAR_LAYOUT="$root/layout.json" PATH="$PWD/build:$PATH"
 unset TAMLINUX_OUTPUT TAMLINUX_BAR_EXCLUSIVE TAM_PANE_SOCKET TAMLINUX_CLOCK_OFFLINE
 echo "clock-preview: state in $root" >&2

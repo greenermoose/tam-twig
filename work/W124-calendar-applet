@@ -1,0 +1,30 @@
+W124 THE CALENDAR LEAVES THE DOCK (0.4.74)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Plan: do the next work slice for tam-lets" then "Start the plan".
+
+  This is the calendar half of NB66 in plans/P15-applets.md.
+
+DONE
+
+  - The calendar widget and manage-event.lua left the dock. The dock starts
+    the applet when the clock's panel first opens and keeps it running.
+  - The clock, the timezone picker and event fetching stay in the dock.
+  - Overflow "Calendar" opens the applet's panel with "Back to Clock".
+  - The dock reads events again when the applet sends changed.
+
+CHECKED
+
+  - make test, with the clock input test of tam-pane 0.9.21.
+  - Screenshots, idle cost and memory: see tam-lets work/W5-calendar.
+
+NOT DONE
+
+  - Fred has not tried it.
+  - A panel opened by tam-shell is sized to its content, not 400 by 500.

@@ -22,10 +22,15 @@ local function stage_prefix(runtime)
     local staged = bin_dir .. "/tam-dock"
     D.checked({ "cp", binary, staged })
     D.checked({ "chmod", "+x", staged })
-    for _, script in ipairs({ "fetch-events.lua", "manage-event.lua" }) do
-        D.checked({ "cp", plugin_src .. "/" .. script, plugin_dir .. "/" .. script })
+    local manage_src = D.command({ "realpath",
+        D.lets() .. "/../src/plugins/fred.clock/manage-event.lua" })
+    for _, source in ipairs({ plugin_src .. "/fetch-events.lua", manage_src }) do
+        local script = source:match("[^/]+$")
+        D.checked({ "cp", source, plugin_dir .. "/" .. script })
         D.checked({ "chmod", "+x", plugin_dir .. "/" .. script })
     end
+    -- The calendar is an applet of tam-lets, which also has the event helper.
+    D.checked({ "cp", D.lets() .. "/tam-lets", bin_dir .. "/tam-lets" })
     local recorder = D.command({ "realpath", here .. "/clock-recorder" })
     for _, helper in ipairs({ "tam-launch-journal", "tam-notification-send" }) do
         D.checked({ "ln", "-s", recorder, bin_dir .. "/" .. helper })
@@ -97,6 +102,7 @@ S.test("staged prefix stock layout, live fetch/local.ics reactivity, Overflow, a
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)
         local staged, plugin_dir, menu_path, cwd = stage_prefix(runtime)
+        local bin_dir = staged:match("^(.*)/")
         local env = D.env()
         env.HOME = runtime .. "/home"
         env.XDG_CONFIG_HOME = runtime .. "/config"
@@ -196,6 +202,9 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             T.eq(call("shell", "toggle", "fred.clock"), "ok")
             T.eq(call("shell", "hide", "fred.clock"), "ok")
             T.eq(call("shell", "summon", "fred.clock"), "ok")
+            T.ok(D.wait_until(function()
+                return P.run({ "pgrep", "-f", bin_dir .. "/tam-lets calendar" }).code == 0
+            end, 5), "the calendar applet did not start")
             T.eq(call("shell", "hide", "fred.clock"), "ok")
 
             for _, body in ipairs({

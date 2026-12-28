@@ -46,10 +46,13 @@ local function input_proof(variable, value, line)
         end
         D.checked({ "ln", "-s", fixture("weather-notice"), helpers .. "/tam-notification-send" })
         if variable == "TAM_DOCK_TIDES_FIXTURE" or variable == "TAM_DOCK_WEATHER_FIXTURE"
-            or variable == "TAM_DOCK_AGENTS_FIXTURE" then
+            or variable == "TAM_DOCK_AGENTS_FIXTURE"
+            or variable == "TAM_DOCK_TEST_TIMEZONE" then
             D.checked({ "ln", "-s", D.lets() .. "/tam-lets", helpers .. "/tam-lets" })
         end
         env.TAM_DOCK_WEATHER_BIN = helpers
+        -- The clock's panel is an applet's; an installed tam-lets may be older.
+        if variable == "TAM_DOCK_TEST_TIMEZONE" then env.TAMLINUX_BIN = helpers end
         env.TAM_DOCK_TEST_PANE = D.command({ "realpath", pane })
         env.PATH = helpers .. ":" .. env.PATH
         if variable then env[variable] = value end

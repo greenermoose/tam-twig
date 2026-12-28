@@ -1,13 +1,18 @@
 WHATNOW
 
-Updated: 2026-12-28, with W123
+Updated: 2026-12-28, with W124
 
 STATE
+
+  W124 on dev (0.4.74): the calendar runs as an applet, tam-calendar, from
+  tam-lets 0.3.0; install the two together. The clock stays in the dock.
+  Its input test is in tam-pane 0.9.21. Fred has not tried it. The monitor
+  (NB66b) is next.
 
   W123 on dev (0.4.73): system information runs in a process of its own,
   from tam-lets 0.2.2, and the power profile code is in libtam 0.54.0.
   Needs both; with tam-lets 0.2.1 the bar shows no system information.
-  Fred has not tried it. The calendar (NB66) is next.
+  Fred has not tried it.
 
   W122 on dev (0.4.72): in the workshop showcase Meta and Meta+drag act
   inside it (NB72). Needs tam-pane 0.9.20. The workshop files are in

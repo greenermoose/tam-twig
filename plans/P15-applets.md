@@ -5,7 +5,8 @@ tides (NB65) were built the same day in tam-twig 0.4.66 and tam-lets 0.1.0.
 Fred accepted tides on Tamlinux 0.9.1. Weather and the settings messages
 (NB45a) are built in tam-twig 0.4.70 and tam-lets 0.2.0, and agents
 (NB45b) in tam-twig 0.4.71 and tam-lets 0.2.1, and system information
-(NB45c) in tam-twig 0.4.73 and tam-lets 0.2.2. The calendar is next.
+(NB45c) in tam-twig 0.4.73 and tam-lets 0.2.2. The calendar is built in
+tam-twig 0.4.74 and tam-lets 0.3.0. The monitor is next.
 
 ## Goal
 
@@ -80,7 +81,8 @@ From the applet:
 not need everything first designed here. `open` names the edge, so there is
 no message for a changed edge, and there is no hover text because the dock
 never showed any for tides. `settings` and `save` came with weather, the first
-applet that has settings. The calendar will be the first to save any.
+applet that has settings. The calendar is the first to save any, and it
+added `changed`, which tells the dock to read the events again.
 
 `ready` answers `hello`. The dock stops an applet whose version it does not
 know. `actions` lists the calls the applet accepts, such as `tam-shell
@@ -196,7 +198,7 @@ to `libtam` first.
 The clock and the calendar share one list of events. The clock shows a
 countdown to the next one, so it keeps fetching events and writing the cache
 (`fetch-events.lua`). The calendar reads that cache and edits `local.ics`. The
-clock already fetches again when that file changes, so no message is needed.
+applet also sends `changed` after it edits, so the clock reads again at once.
 
 Tides follows the place that weather detected, which it reads today from the
 weather widget in the same process. Weather already keeps the detected place in
@@ -221,7 +223,7 @@ Each step leaves a dock that works and can be installed.
    (NB45b), and system information in 0.4.73 (NB45c).
 4. **NB66: calendar, then monitor.** These two are tied most closely to the
    dock. Check that an event added in the calendar reaches the clock as soon
-   as it does today. Measure all six together, and correct the Guide pages
+   as it does today. The calendar is done in 0.4.74. Measure all six together, and correct the Guide pages
    that say widgets are compiled into `tam-dock`.
 5. **NB46:** Fred uses them daily.
 

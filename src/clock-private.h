@@ -2,7 +2,6 @@
 #ifndef DOCK_CLOCK_PRIVATE_H
 #define DOCK_CLOCK_PRIVATE_H
 
-#include "calendar-widget.h"
 #include "dock-util.h"
 #include <tam.h>
 
@@ -10,13 +9,7 @@ static const char *const weekdays[] = {
 	"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
 };
 
-/* Internal clock and calendar helpers. Cache data is borrowed. */
-tam_jtree *clock_cached_events(void);
-const char *clock_local_ics(void);
-void clock_refetch_agenda(void);
-void clock_refresh_on_open(void);
-void calendar_refresh(void);
-void calendar_stop(void);
+/* Internal clock helpers. */
 bool clock_offline(void);
 char *clock_plugin_helper(const char *name);
 char *clock_tam_helper(const char *command);

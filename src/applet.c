@@ -30,6 +30,7 @@ static const struct {
 	[APPLET_TIDES] = { "fred.tides", "tides" },
 	[APPLET_AGENTS] = { "fred.agents", "agents" },
 	[APPLET_SYSINFO] = { "fred.sysinfo", "sysinfo" },
+	[APPLET_CALENDAR] = { "fred.clock", "calendar" },
 };
 
 static struct running {
@@ -53,7 +54,7 @@ static long serial;     /* of that panel */
 int applet_find(const char *id)
 {
 	for (int i = 0; i < APPLET_COUNT; i++)
-		if (!strcmp(id, known[i].id))
+		if (i != APPLET_CALENDAR && !strcmp(id, known[i].id))
 			return i;
 	return -1;
 }
@@ -207,6 +208,8 @@ static void on_message(tam_link_t *link, const tam_link_msg_t *msg, void *data)
 		panel_message(it, msg);
 	} else if (!strcmp(msg->name, "save")) {
 		save_message(it, msg);
+	} else if (!strcmp(msg->name, "changed")) {
+		events->changed((enum applet)(it - running));
 	} else if (!strcmp(msg->name, "done")) {
 		it->asked = 0;
 	}
@@ -362,11 +365,13 @@ void applets_update(const bool shown[APPLET_COUNT])
 {
 	for (int i = 0; i < APPLET_COUNT; i++) {
 		struct running *it = &running[i];
-		it->shown = shown[i];
+		/* The calendar starts at its first panel, then stays: a helper it
+		 * runs or a copy it made outlives the panel. */
+		it->shown = shown[i] || (i == APPLET_CALENDAR && it->link);
 		kill_leaving(it);
-		if (it->shown)
+		if (shown[i])
 			(void)start_applet(it);
-		else if (it->link && opened != i)
+		else if (!it->shown && it->link && opened != i)
 			stop_applet(it);
 	}
 }

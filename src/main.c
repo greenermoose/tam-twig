@@ -4,7 +4,6 @@
 #include "applet.h"
 #include "bar-widgets.h"
 #include "clock-widget.h"
-#include "calendar-widget.h"
 #include "keyboard-widget.h"
 #include "keyboard-board.h"
 #include "network-widget.h"
@@ -1178,10 +1177,9 @@ static atom_widget *clock_action(atom_widget *col, const char *text, atom_cb cb,
 	return button && atom_on(button, ATOM_CLICKED, cb, dock) == 0 ? button : NULL;
 }
 
-static void show_clock_page(struct dock *dock, bool timezone)
+static void show_timezone_page(struct dock *dock)
 {
 	atom_widget *col = replace_popup_body(dock);
-	/* Fill the popup, so the calendar's scroller reaches its bottom. */
 	if (col)
 		atom_expand(col, 1, 1);
 	if (col && dock->clock_index != SIZE_MAX)
@@ -1189,23 +1187,25 @@ static void show_clock_page(struct dock *dock, bool timezone)
 	atom_widget *page = col ? atom_box_add(col, ATOM_VERTICAL) : NULL;
 	if (page)
 		atom_expand(page, 1, 1);
-	if (!page || !(timezone ? clock_timezone(page) :
-	    clock_agenda(page, clock_entry(), save_clock_settings, close_menu)))
+	if (!page || !clock_timezone(page))
 		close_menu();
 	else
 		fit_popup(dock, MENU_WIDTH);
 }
 
+static bool open_calendar(struct dock *dock, int x, bool ephemeral, size_t back_index);
+
 static void overflow_calendar(atom_widget *button, void *data)
 {
 	(void)button;
-	show_clock_page(data, false);
+	struct dock *dock = data;
+	open_calendar(dock, dock->menu_x, false, dock->clock_index);
 }
 
 static void overflow_timezone(atom_widget *button, void *data)
 {
 	(void)button;
-	show_clock_page(data, true);
+	show_timezone_page(data);
 }
 
 static void overflow_cycle(atom_widget *button, void *data)
@@ -1265,6 +1265,13 @@ static bool open_applet(struct dock *dock, enum applet applet, int x,
 	dock->popup_inside = false;
 	dock->applet_index = back_index;
 	return true;
+}
+
+/* The clock's panel is the calendar applet's. */
+static bool open_calendar(struct dock *dock, int x, bool ephemeral, size_t back_index)
+{
+	clock_refresh_on_open();
+	return open_applet(dock, APPLET_CALENDAR, x, ephemeral, back_index);
 }
 
 static void overflow_applet(atom_widget *button, void *data)
@@ -1907,7 +1914,6 @@ static void popup_hover(atom_widget *window, bool inside, void *data)
 
 static void applet_panel_changed(enum applet applet, enum applet_panel state)
 {
-	(void)applet;
 	struct dock *dock = applet_dock;
 	if (!dock)
 		return;
@@ -1928,8 +1934,15 @@ static void applet_panel_changed(enum applet applet, enum applet_panel state)
 		size_t tile = dock->applet_index;
 		applet_panel_gone();
 		const struct atom_rect anchor = {dock->menu_x, 0, 1, BAR_HEIGHT};
-		if (open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false))
+		if (!open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false))
+			break;
+		if (applet == APPLET_CALENDAR) {
+			/* Back to Clock: its actions, inside Overflow. */
+			dock->clock_index = tile;
+			back_to_clock_actions(NULL, dock);
+		} else {
 			show_overflow(dock, tile);
+		}
 		break;
 	}
 	}
@@ -2019,9 +2032,12 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		return true;
 	}
 	case PANEL_CLOCK:
-		if (open_popup(dock, dock->window, centered_under(panel.widget, rect->x),
+		if (!middle)
+			open_calendar(dock, centered_under(panel.widget, rect->x)->x,
+				ephemeral, SIZE_MAX);
+		else if (open_popup(dock, dock->window, centered_under(panel.widget, rect->x),
 		    ephemeral))
-			show_clock_page(dock, middle);
+			show_timezone_page(dock);
 		return true;
 	case PANEL_TRAY:
 		if (open_popup(dock, dock->window, rect, ephemeral))
@@ -3266,6 +3282,12 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
 		return true;
 	}
+	if (strcmp(id, "fred.clock") == 0) {
+		if (!open_calendar(dock, -1, false, SIZE_MAX))
+			return false;
+		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
+		return true;
+	}
 	if (!open_overlay(dock))
 		return false;
 	atom_widget *card = atom_box_add(dock->menu, ATOM_VERTICAL);
@@ -3311,9 +3333,7 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		return open_menu == dock;
 	}
 
-	if (strcmp(id, "fred.clock") == 0)
-		show_clock_page(dock, false);
-	else if (strcmp(id, "fred.tamversion") == 0)
+	if (strcmp(id, "fred.tamversion") == 0)
 		show_version_notes_panel(dock);
 	else if (strcmp(id, NETWORK_ID) == 0)
 		show_network(dock);
@@ -3632,12 +3652,21 @@ static bool show_osd(tam_jtree *request, const char *focused)
 
 static bool applet_save(enum applet applet, tam_jtree *values)
 {
-	bool saved = save_settings(applet_id(applet), values);
+	bool saved = applet == APPLET_CALENDAR ? save_clock_settings(values) :
+		save_settings(applet_id(applet), values);
 	send_applet_settings();
 	return saved;
 }
 
+static void applet_wrote(enum applet applet)
+{
+	/* The calendar edited local.ics: fetch now instead of at the next tick. */
+	if (applet == APPLET_CALENDAR)
+		clock_refetch_agenda();
+}
+
 static const struct applet_events applet_events = {
+	.changed = applet_wrote,
 	.save = applet_save,
 	.item = applet_item_changed,
 	.panel = applet_panel_changed,

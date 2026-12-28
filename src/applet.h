@@ -9,7 +9,10 @@
 #include <stddef.h>
 #include <tam_jtree.h>
 
-enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_AGENTS, APPLET_SYSINFO, APPLET_COUNT };
+/* The calendar has no item of its own: a click on the clock opens its panel,
+ * and it keeps the clock's settings. */
+enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_AGENTS, APPLET_SYSINFO, APPLET_CALENDAR,
+	APPLET_COUNT };
 
 enum applet_panel {
 	APPLET_OPEN,
@@ -31,14 +34,16 @@ struct applet_place {
 
 /* item: what the bar shows for applet has changed. panel: the state of the
  * panel opened last. A function below may call either when an applet fails.
- * save: replace these keys of the applet's entry in settings.json. */
+ * save: replace these keys of the applet's entry in settings.json.
+ * changed: the applet wrote a file that the dock reads. */
 struct applet_events {
 	void (*item)(enum applet applet);
 	void (*panel)(enum applet applet, enum applet_panel state);
 	bool (*save)(enum applet applet, tam_jtree *values);
+	void (*changed)(enum applet applet);
 };
 
-/* The applet that owns a widget ID, or -1. */
+/* The applet whose bar item a widget ID is, or -1. */
 int applet_find(const char *id);
 const char *applet_id(enum applet applet);
 

@@ -4,7 +4,6 @@ local tests_dir = source:match("^(.*)/[^/]*$") or "."
 local plugin_dir = tests_dir:match("^(.*)/[^/]*$") or "."
 local fixtures = tests_dir .. "/fixtures"
 local FETCH = plugin_dir .. "/fetch-events.lua"
-local MANAGE = plugin_dir .. "/manage-event.lua"
 local LUA = H.which("lua") or "/usr/bin/lua"
 local T = H.suite("fred_clock_limits")
 
@@ -189,29 +188,6 @@ T("temp cleanup", function()
   end
 end)
 
-T("manage validation and no trigger fetch", function()
-  local manage = dofile(MANAGE)
-  H.eq(rawget(manage, "trigger_fetch"), nil)
-  H.not_contains(H.read(MANAGE), "trigger_fetch")
-  local bad = {
-    { "add", "--date", "2026-02-30", "--summary", "Bad Date" },
-    { "add", "--date", "invalid-date", "--summary", "Bad Date" },
-    { "add", "--date", "2026-09-20", "--summary", "" },
-    { "add", "--date", "2026-09-20", "--summary", string.rep("X", 600) },
-    { "add", "--date", "2026-09-20", "--summary", "OK", "--start-time", "25:00" },
-    { "add", "--date", "2026-09-20", "--summary", "OK", "--end-time", "10:70" },
-    { "add", "--date", "2026-09-20", "--summary", "OK", "--color", "not-a-color" },
-    { "delete", "--uid", "bad uid with spaces!" },
-    { "delete", "--uid", "bad/slash" },
-  }
-  for _, args in ipairs(bad) do
-    local argv = { LUA, MANAGE }
-    for _, a in ipairs(args) do argv[#argv + 1] = a end
-    local r = H.run(argv, { env = H.full_env({}), timeout = 30 })
-    H.eq(r.code, 2, H.fmt(args) .. " stderr=" .. r.err)
-    H.eq(H.json_decode(r.out).status, "error")
-  end
-end)
 
 -- HTTPS scenarios use a throwaway local server (test-only helper, LuaJIT+libssl).
 local SERVER_LUA = [==[

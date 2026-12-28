@@ -16,6 +16,9 @@ bool clock_save_format(const char *path, tam_jtree *doc, const char *format);
 
 void clock_start(void);
 void clock_stop(void);
+/* Fetch the events now; and on opening the calendar, if they are old. */
+void clock_refetch_agenda(void);
+void clock_refresh_on_open(void);
 bool clock_update(tam_jtree *entry, bool enabled);
 const char *clock_label(void);
 const char *clock_tooltip(void);

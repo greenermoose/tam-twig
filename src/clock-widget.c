@@ -401,7 +401,6 @@ void clock_stop(void)
 	}
 	stop_timezone_picker();
 	clock_finish_job(&fetch);
-	calendar_stop();
 	g_clear_pointer(&loop, tam_loop_free);
 	jobs = 0;
 	fetch_pending = false;
@@ -412,16 +411,6 @@ void clock_stop(void)
 	g_clear_pointer(&local_ics, free);
 	g_clear_pointer(&label, g_free);
 	g_clear_pointer(&tooltip, g_free);
-}
-
-tam_jtree *clock_cached_events(void)
-{
-	return member(cache, "events");
-}
-
-const char *clock_local_ics(void)
-{
-	return local_ics;
 }
 
 void clock_refetch_agenda(void)
@@ -466,7 +455,6 @@ bool clock_update(tam_jtree *entry, bool enabled)
 	if (changed(cache_path, &cache_state)) {
 		tam_jtree_put(cache);
 		cache = clock_read_cache(cache_dir);
-		calendar_refresh();
 	}
 	reread_zone();
 	g_autoptr(GDateTime) date = g_date_time_new_now_local();

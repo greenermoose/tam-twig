@@ -122,8 +122,10 @@ BUILD AND USE
   clipboard as Markdown, and Note and Journal open the journal for the
   day. Keys: [ and ] change the month, { and } the year, t goes to
   today, w switches the week start, y copies, and n or a adds an event.
-  The calendar uses the stock Tamlinux calendar files and the packaged
-  fetch-events.py and manage-event.py. Set TAMLINUX_PLUGINS_DIR when the
+  The calendar is an applet, tam-calendar from tam-lets 0.3.0, which the
+  dock starts when the panel first opens. It uses the stock Tamlinux
+  calendar files, the dock's fetch-events.lua and its own
+  manage-event.lua. Set TAMLINUX_PLUGINS_DIR when the
   plugin payload is outside the standard installation. Journal and
   notification helpers come from TAMLINUX_BIN, else ~/.local/bin.
   TAMLINUX_CLOCK_OFFLINE=1 uses the available cache without fetching
@@ -183,12 +185,14 @@ BUILD AND USE
   tests/tides-preview top (or bottom) for a nested preview with sample
   tides and weather and no provider requests.
 
-  Weather, tides, agents and system information are applets: each runs in a
-  process of its own, tam-agents, tam-sysinfo, tam-weather and tam-tides, from the program tam-lets. The dock looks for
+  The calendar, weather, tides, agents and system information are applets:
+  each runs in a process of its own, tam-agents, tam-calendar, tam-sysinfo,
+  tam-weather and tam-tides, from the program tam-lets. The dock looks for
   that in TAMLINUX_BIN, beside itself, and then where Tamlinux and ~/.local
   install programs. An applet that stops or hangs is started once more and
   then left out of the bar until the layout changes or tam-shell reload
-  runs. Without tam-lets the bar shows none of them and the rest works. Only the
+  runs. Without tam-lets the bar shows none of them, the clock opens no calendar,
+  and the rest works. Only the
   dock writes settings.json; an applet asks it to.
 
   Hold Meta and drag the dock with the left button to move it to the top
