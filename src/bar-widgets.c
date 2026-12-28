@@ -160,7 +160,7 @@ static GHashTable *parse_tags(const char *text)
 		    !mask_read(view, &state.view) || !state.view ||
 		    !mask_read(occupied, &state.occupied))
 			goto invalid;
-		state.focused = !focused || strcmp(focused, "1") == 0;
+		state.focused = focused && strcmp(focused, "1") == 0;
 		g_hash_table_insert(snapshot, g_steal_pointer(&name), g_memdup2(&state, sizeof(state)));
 	}
 	return snapshot;
@@ -223,7 +223,7 @@ static struct desktop_state *parse_desktop(const char *text)
 			if (nfields != 3 && nfields != 4)
 				goto invalid;
 			struct desktop_output output;
-			unsigned flags = 3u;
+			unsigned flags = 0;
 			g_autofree char *name = g_strcompress(fields[1]);
 			if (strcmp(fields[0], "output") || !valid_output(name) ||
 			    !mask_read(fields[2], &output.selection) ||

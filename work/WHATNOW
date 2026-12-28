@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W126
+Updated: 2026-12-28, with W127
 
 STATE
+
+  W127 on dev (0.4.77): the tag hover no longer marks every display focused
+  when the compositor sends no focus flags (B8). To see the one focused
+  display, log in again so tam-pane 0.9.20 runs. Fred has not tried it.
 
   W126 on dev (0.4.76): the session tests stay off the live session bus.
   One had replaced TAM_PANE_SOCKET, so the dock showed nine gray tags (B7).

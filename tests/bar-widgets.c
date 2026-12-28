@@ -81,12 +81,15 @@ static void test_parse_desktop_modes_and_rejection(void)
 	desktop = NULL;
 	free_desktop(set3);
 
-	/* Legacy 3-field output rows default to focused+pointer for compatibility */
+	/* An output row without focus flags makes no focus claim */
 	desktop = parse_desktop("desktop\tS\t4\t2\t0\t0\n"
 		"output\tDP-2\t4\noutput\tDP-1\t4\n");
 	assert(desktop);
-	assert(desktop_output("DP-2")->focused && desktop_output("DP-2")->pointer);
-	assert(desktop_output("DP-1")->focused && desktop_output("DP-1")->pointer);
+	assert(!desktop_output("DP-2")->focused && !desktop_output("DP-2")->pointer);
+	assert(!desktop_output("DP-1")->focused && !desktop_output("DP-1")->pointer);
+	GString *unflagged = desktop_tooltip(desktop_output("DP-1"), 1);
+	assert(!strstr(unflagged->str, "(focused)") && !strstr(unflagged->str, "(pointer)"));
+	g_string_free(unflagged, TRUE);
 	for (unsigned n = 1; n <= 4; n++) {
 		assert(button_tag(desktop_output("DP-2"), n) == 2 * n - 1);
 		assert(button_tag(desktop_output("DP-1"), n) == 2 * n);
@@ -130,6 +133,11 @@ static void test_parse_tags_legacy(void)
 	struct tag_state *s2 = g_hash_table_lookup(snap, "DP-2");
 	assert(s1 && s1->view == 1 && s1->occupied == 5 && s1->focused);
 	assert(s2 && s2->view == 2 && s2->occupied == 2 && !s2->focused);
+	g_hash_table_unref(snap);
+
+	/* A row without focused= makes no focus claim */
+	snap = parse_tags("tag\tmonitor=DP-1\tview=1\toccupied=0\n");
+	assert(snap && !((struct tag_state *)g_hash_table_lookup(snap, "DP-1"))->focused);
 	g_hash_table_unref(snap);
 
 	assert(parse_tags("tag\tmonitor=DP-1\tview=0\toccupied=0\n") == NULL);
