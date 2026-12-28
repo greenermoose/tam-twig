@@ -22,6 +22,11 @@ FAILED
   - The selector looked like a dock fault. The dock was asking a test
     compositor that no longer existed.
 
+CHECKED
+
+  - Fred, 2026-12-28, on bosgame with tam-dock 0.4.76 and tam-pane 0.9.14:
+    a click on a tag in the dock switches to it.
+
 NOT DONE
 
   - The dock program is unchanged by this version.
