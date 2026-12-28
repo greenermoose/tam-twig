@@ -1,0 +1,27 @@
+W126 SESSION TESTS STAY OFF THE LIVE BUS (0.4.76)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Plan: Fix the broken workspace tag selector in the dock" then
+  "Start the plan".
+
+DONE
+
+  - tests/test_tam_pane_controls.lua and tests/run-nested-tam-pane-session
+    point the session bus at a missing path (bugs/B7).
+  - The live session on bosgame has its own socket again, and its dock was
+    restarted. Fred's screenshot shows the tag selector working.
+
+FAILED
+
+  - The selector looked like a dock fault. The dock was asking a test
+    compositor that no longer existed.
+
+NOT DONE
+
+  - The dock program is unchanged by this version.

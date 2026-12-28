@@ -68,6 +68,10 @@ if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
   ln -sf "$host_runtime/$WAYLAND_DISPLAY" "$runtime/$WAYLAND_DISPLAY"
 fi
 
+# The packaged tam-pane.lua exports its sockets to the session bus at startup.
+# Point everything here at a missing bus so the live desktop keeps its own.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/no-bus"
+
 XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$config_home" \
   XDG_STATE_HOME="$state_home" XDG_CACHE_HOME="$cache_home" \
   "$tam_pane" -c "$desktop/session/tam-pane.lua" >"$runtime/tam-pane.log" 2>&1 &

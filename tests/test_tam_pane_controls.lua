@@ -59,6 +59,9 @@ local function setup(config)
     WLR_BACKENDS = "headless", WLR_HEADLESS_OUTPUTS = "2",
     WLR_RENDERER = "pixman",
   })
+  -- The packaged tam-pane.lua exports its sockets to the session bus at startup.
+  -- Without a bus of its own, the test would overwrite the live desktop's.
+  S.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=" .. S.runtime .. "/no-bus"
   S.env.HYPRLAND_INSTANCE_SIGNATURE = nil
   S.env.WAYLAND_DISPLAY = nil
   S.env.TAM_PANE_SOCKET = nil

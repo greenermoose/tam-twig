@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W125
+Updated: 2026-12-28, with W126
 
 STATE
+
+  W126 on dev (0.4.76): the session tests stay off the live session bus.
+  One had replaced TAM_PANE_SOCKET, so the dock showed nine gray tags (B7).
+  Only tests changed.
 
   W125 on dev (0.4.75): a dock runs the tam-lets installed beside it.
   Before, a dock in ~/.local/bin inside a packaged session ran the
