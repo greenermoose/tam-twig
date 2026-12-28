@@ -7,9 +7,9 @@
 #
 # Ported from omarchy 4.0.4 (omarchy-capture-region) for plan 18 R4.9, with
 # its own marker files. tam-capture-screenshot and tam-capture-screenrecording
-# pick with it. The picker clears marker files before starting slurp.
+# pick with it. The picker clears marker files before starting tam-pick.
 #
-# Prints the picked geometry in slurp's "X,Y WxH" format, or exits 1 when the
+# Prints the picked geometry in tam-pick's "X,Y WxH" format, or exits 1 when the
 # pick is cancelled.
 #
 #   region          freeform selection
@@ -53,7 +53,7 @@ FULLSCREEN_MARKER="$RUNTIME_DIR/tamlinux-capture-region-fullscreen"
 WINDOW_MARKER="$RUNTIME_DIR/tamlinux-capture-region-window"
 
 # Hidden group members and windows stacked at identical geometry collapse to
-# one rectangle: slurp cannot tell them apart, and duplicates would stall the
+# one rectangle: tam-pick cannot tell them apart, and duplicates would stall the
 # Tab cycle on the first copy.
 window_rects() {
   tam-pane msg windows 2>/dev/null | awk -F'\t' '
@@ -107,7 +107,7 @@ focused_monitor_geo() {
   '
 }
 
-# slurp highlights the smallest box containing the point and keeps the first
+# tam-pick highlights the smallest box containing the point and keeps the first
 # one on a tie, so overlapping rectangles resolve the same way here (e.g.
 # floating over tiled). Reads candidates on stdin and leaves the answer in
 # RESOLVED_RECT; returns 1 when no candidate contains the point. Assigning to
@@ -134,7 +134,7 @@ resolve_rect_at() {
 }
 
 # A rectangle whose center is covered by a smaller one cannot be selected by
-# warping to that center: slurp would go on highlighting the coverer. Probe
+# warping to that center: tam-pick would go on highlighting the coverer. Probe
 # points inside the rectangle, nearest its center first, for one that resolves
 # back to it, and leave that point in WARP_X / WARP_Y. Returns 1 when the
 # rectangle is buried well enough that no point resolves to it, in which case
@@ -161,7 +161,7 @@ warp_point_in() {
   return 1
 }
 
-# Whatever slurp is highlighting under the cursor. It is fed monitor rects as
+# Whatever tam-pick is highlighting under the cursor. It is fed monitor rects as
 # well as window rects, so a cursor in a gap or over the bar highlights the
 # monitor rather than any window.
 geo_at_cursor() {
@@ -184,18 +184,18 @@ geo_at_cursor() {
   fi
 }
 
-# The --take-* modes flag the intent with a marker file and dismiss slurp.
+# The --take-* modes flag the intent with a marker file and dismiss tam-pick.
 if [[ ${1:-} == "--take-fullscreen" ]]; then
-  pgrep -x slurp >/dev/null || exit 0
+  pgrep -x tam-pick >/dev/null || exit 0
   touch "$FULLSCREEN_MARKER"
-  pkill -x slurp
+  pkill -x tam-pick
   exit 0
 fi
 
 if [[ ${1:-} == "--take-window" ]]; then
-  pgrep -x slurp >/dev/null || exit 0
+  pgrep -x tam-pick >/dev/null || exit 0
   touch "$WINDOW_MARKER"
-  pkill -x slurp
+  pkill -x tam-pick
   exit 0
 fi
 
@@ -211,13 +211,13 @@ for arg in "$@"; do
   esac
 done
 
-# Runs slurp; an empty result with a marker present means one of the --take-*
+# Runs tam-pick; an empty result with a marker present means one of the --take-*
 # binds was pressed, so the highlighted rectangle or the monitor is the
 # selection.
 pick() {
   local selection
   rm -f "$FULLSCREEN_MARKER" "$WINDOW_MARKER"
-  selection=$(slurp "$@" 2>/dev/null)
+  selection=$(tam-pick "$@" 2>/dev/null)
 
   if [[ -z $selection && -e $FULLSCREEN_MARKER ]]; then
     rm -f "$FULLSCREEN_MARKER"
@@ -260,7 +260,7 @@ fullscreen)
 smart | *)
   RECTS=$(get_rectangles)
   freeze_screen
-  SELECTION=$(echo "$RECTS" | pick)
+  SELECTION=$(echo "$RECTS" | pick --smart)
 
   # A bare click (area < 20px^2) snaps to whichever rectangle it landed in,
   # so users don't end up with accidental 2px captures. X and Y can be

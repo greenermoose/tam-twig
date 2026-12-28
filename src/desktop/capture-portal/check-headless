@@ -13,7 +13,7 @@ S.run("compositor authorization", function(dir, env, start)
   local ok = S.ready(function() return S.H.isfile(dir .. "/passed") end, 5, pane)
   if not ok and S.H.isfile(dir .. "/authorized") then io.stderr:write(P.read(dir .. "/authorized")) end
   T.ok(ok, "authorized screen probe did not pass")
-  env.WAYLAND_DISPLAY = "wayland-0"
+  env.WAYLAND_DISPLAY = S.is_socket(dir .. "/wayland-0") and "wayland-0" or "wayland-1"
   io.stdout:write(C.checked({ absolute_probe }, { env = env, clear_env = true, timeout = 5 }))
   io.stdout:write(P.read(dir .. "/authorized"))
 end)

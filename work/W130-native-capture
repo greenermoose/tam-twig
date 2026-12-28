@@ -1,0 +1,36 @@
+W130 NATIVE SCREENSHOT AND REGION PICKER (0.4.80)
+
+Date: 2026-12-28
+AI harness: Codex 0.180.0, then Claude Code
+AI model: gpt-6.3-astra, then claude-sonnet-5-6
+Commits: the one that adds this record
+Continues: the 0.9.3 size work started by Codex
+
+GUIDANCE
+
+  Fred: "Consider how to prune unnecessary files from Tamlinux 0.9.3."
+  Fred: "Implement the plan."
+  Fred: "Codex is out of tokens. Take over any work it was in the middle
+  of doing, and complete it."
+
+DONE
+
+  - Codex: tam-shot (authorized screenshot) and tam-pick (region, window
+    and point picker) replace grim and slurp in the capture commands and
+    the capture portal. The stage no longer copies the clock tests.
+  - Claude: added check-tools for both programs in a headless tam-pane,
+    pointed the old test fakes at tam-pick, updated three comments, and
+    fixed check-headless, which expected the socket to be wayland-0.
+  - Verified make test, and check, check-backend and check-tools in
+    src/desktop/capture-portal.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Not tried by hand: dragging a region, clicking a window or a point,
+    Escape and right click. The headless seat has no pointer or keyboard.
+  - tam-stem 0.3.31 and tam-bud 0.121.1 no longer ask for grim or slurp.
+    Pin them with tam-twig 0.4.80.

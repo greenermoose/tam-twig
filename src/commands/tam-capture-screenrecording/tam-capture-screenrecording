@@ -39,7 +39,7 @@
 # OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 # WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-# Env: TAMLINUX_SCREENRECORD_USE_PORTAL=true skips the built-in slurp picker and
+# Env: TAMLINUX_SCREENRECORD_USE_PORTAL=true skips the built-in tam-pick picker and
 # uses gpu-screen-recorder's xdg-desktop-portal capture backend instead. The
 # portal backend was originally added (omarchy PR #3401) for HDR-aware capture, support
 # for monitors driven by external GPUs, and window capture — enable it if any
@@ -254,7 +254,7 @@ select_capture_target() {
   [[ $target =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]] || return 1
 
   # gpu-screen-recorder wants region geometry in the compositor's logical
-  # coordinate space — same space slurp returns — so pass the values through
+  # coordinate space — same space tam-pick returns — so pass the values through
   # untouched. (gsr scales to physical pixels itself based on the monitor.)
   echo "region:${BASH_REMATCH[3]}x${BASH_REMATCH[4]}+${BASH_REMATCH[1]}+${BASH_REMATCH[2]}"
 }
@@ -265,7 +265,7 @@ start_screenrecording() {
 
   # Opt-in path for HDR, external-GPU monitors, and window capture (all things
   # the portal backend supports and the kms backend doesn't). Default flow uses
-  # slurp + the kms backend, which avoids the EGL DMA-BUF modifier import
+  # tam-pick + the kms backend, which avoids the EGL DMA-BUF modifier import
   # failures the portal path can hit on some configurations.
   if [[ $FULLSCREEN == "true" ]]; then
     target="monitor:$(focused_monitor)"

@@ -31,7 +31,7 @@ set -o pipefail
 tam-pane msg dispatch freeze on >/dev/null || exit
 trap 'tam-pane msg dispatch freeze off >/dev/null 2>&1' EXIT
 
-SELECTION=$(slurp 2>/dev/null)
+SELECTION=$(tam-pick 2>/dev/null)
 
 [[ -z $SELECTION ]] && exit 0
 
@@ -43,8 +43,8 @@ rm -f -- "$tmp_img"
 tmp_ok="${tmp_img}.ok"
 tmp_fail="${tmp_img}.fail"
 rm -f -- "$tmp_ok" "$tmp_fail"
-# A failed grim leaves the fail marker, so the wait below ends at once.
-cmd=$(printf 'grim -g %q %q && mv -f %q %q || : >%q' "$SELECTION" "$tmp_img" "$tmp_img" "$tmp_ok" "$tmp_fail")
+# A failed tam-shot leaves the fail marker, so the wait below ends at once.
+cmd=$(printf 'tam-shot -g %q %q && mv -f %q %q || : >%q' "$SELECTION" "$tmp_img" "$tmp_img" "$tmp_ok" "$tmp_fail")
 tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_img" "$tmp_ok" "$tmp_fail"; exit 1; }
 waited=0
 while (( waited < 100 )) && [[ ! -s $tmp_ok && ! -e $tmp_fail ]]; do

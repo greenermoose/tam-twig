@@ -128,14 +128,14 @@ elseif name == "hyprctl" then
   elseif args[1] == "clients" then print(os.getenv("CLIENTS") or "[]")
   elseif args[1] == "getoption" then print('{"int":2}')
   elseif args[1] == "cursorpos" then print("20, 20") end
-elseif name == "slurp" then
+elseif name == "tam-pick" then
   read_all_stdin()
   print(os.getenv("SELECTION") or "20,30 640x480")
 elseif name == "hyprpicker" then
   local ffi2 = require("ffi"); ffi2.cdef[[long getpid(void);]]
   write_file(os.getenv("TEST_FREEZE_PID"), tostring(tonumber(ffi2.C.getpid())))
   while true do sleep(0.05) end
-elseif name == "grim" then
+elseif name == "tam-shot" then
   if os.getenv("GRIM_FAIL") then os.exit(5) end
   if args[#args] == "-" then io.stdout:write("image bytes")
   else write_file(args[#args], "image bytes") end
@@ -203,7 +203,7 @@ end
 local function setup(root_dir)
   local bin = root_dir .. "/bin"
   P.run({ "mkdir", "-p", bin })
-  local names = { "tam-pane", "hyprctl", "slurp", "hyprpicker", "grim", "tesseract", "zbarimg",
+  local names = { "tam-pane", "hyprctl", "tam-pick", "hyprpicker", "tam-shot", "tesseract", "zbarimg",
     "tam-copy", "gpu-screen-recorder", "ffmpeg", "ffprobe", "mpv",
     "v4l2-ctl", "pkill", "pgrep", "tam-notification-send", "tam-shell",
     "tam-menu-select", "tensaku" }

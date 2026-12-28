@@ -1,0 +1,38 @@
+#!/usr/bin/env lua
+-- tam-shot and tam-pick against a private headless compositor. Clicking,
+-- dragging need a real pointer, and Escape a real keyboard: try those by hand.
+local here = arg[0]:match("^(.*)/[^/]+$") or "."
+local S = dofile(here .. "/check-support.lua")
+local C, P, T = S.C, S.P, S.T
+local compositor = assert(arg[1], "set TAM_PANE to the compositor binary")
+local shot, pick = assert(arg[2]), assert(arg[3])
+S.run("screenshot and picker", function(dir, env, start)
+  local helper = dir .. "/capture.lua"
+  P.write(helper, ([=[
+local ok = os.execute(%q .. " -g '0,0 64x48' " .. %q)
+io.open(%q, "w"):write(tostring(ok == true or ok == 0))
+]=]):format(shot, dir .. "/shot.png", dir .. "/done"))
+  local config = dir .. "/test.lua"
+  P.write(config, ('tp.on("startup", function() tp.capture{"lua", %q} end)\n'):format(helper))
+  local pane = start(compositor, "-c", config)
+  T.ok(S.ready(function() return S.H.isfile(dir .. "/done") end, 8, pane), "capture did not run")
+  T.ok(P.read(dir .. "/done") == "true", "authorized tam-shot failed")
+  local kind = C.checked({ "file", "-b", dir .. "/shot.png" })
+  T.ok(kind:find("PNG image data, 64 x 48", 1, true), "wrong screenshot: " .. kind)
+  env.WAYLAND_DISPLAY = S.is_socket(dir .. "/wayland-0") and "wayland-0" or "wayland-1"
+  local opts = { env = env, clear_env = true, timeout = 5 }
+  local denied = P.run({ shot, "-g", "0,0 64x48", dir .. "/denied.png" }, opts)
+  T.ok(denied.code ~= 0 and not S.H.isfile(dir .. "/denied.png"),
+    "tam-shot captured without authorization")
+  -- The headless seat has no keyboard or pointer, so check what it can show:
+  -- the point picker's crosshair starts on the output's top and left edges.
+  local child = start(pick, "-p")
+  local drawn = S.ready(function()
+    local r = P.run({ "tam-pane", "msg", "pixel", "0", "100" }, opts)
+    return r.stdout:find("hex=#65d9ff", 1, true) ~= nil
+  end, 5, child)
+  T.ok(drawn, "tam-pick did not draw its crosshair")
+  -- tam-capture-region --take-* stops the picker with SIGTERM.
+  child:signal(15)
+  T.ok(S.ready(function() return child:poll() ~= nil end, 5), "tam-pick did not stop")
+end)

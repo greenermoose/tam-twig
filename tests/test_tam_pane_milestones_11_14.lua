@@ -125,7 +125,7 @@ if [[ "$*" == "msg pixel 12 34" ]]; then
   printf 'OK\npixel\tx=12\ty=34\thex=#ab12cd\nEND\n'
 fi
 ]==]):gsub("LOGPATH", S.log))
-  write_executable(S.bin .. "/slurp", "#!/bin/bash\nprintf '12,34 1x1\\n'\n")
+  write_executable(S.bin .. "/tam-pick", "#!/bin/bash\nprintf '12,34 1x1\\n'\n")
   local copy = S.bin .. "/tam-copy"
   if H.exists(copy) then os.remove(copy) end
   write_executable(copy, "#!/bin/bash\ncat > " .. H.q(S.state) .. "\n")
@@ -137,7 +137,7 @@ fi
   H.contains(log, "tam-pane msg dispatch freeze on\ntam-pane msg pixel 12 34\n")
   H.contains(log, "tam-pane msg dispatch freeze off\n")
   os.remove(S.log)
-  write_executable(S.bin .. "/slurp", "#!/bin/bash\nexit 1\n")
+  write_executable(S.bin .. "/tam-pick", "#!/bin/bash\nexit 1\n")
   H.eq(H.run({ command }, { env = make_env(), timeout = 10 }).code, 0)
   H.eq(H.read(S.log), "tam-pane msg dispatch freeze on\ntam-pane msg dispatch freeze off\n")
 end)
@@ -176,7 +176,7 @@ case "$*" in
     ;;
 esac
 ]==]):gsub("LOGPATH", S.log))
-  write_executable(S.bin .. "/slurp", "#!/bin/bash\necho '10,20 300x200'\n")
+  write_executable(S.bin .. "/tam-pick", "#!/bin/bash\necho '10,20 300x200'\n")
   local cmd = COMMANDS .. "/tam-capture-region/tam-capture-region"
   local r = H.run({ cmd, "region", "--keep-freeze" },
     { env = make_env(), timeout = 10 })

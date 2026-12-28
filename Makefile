@@ -269,7 +269,7 @@ DOCK_TESTS = \
 SESSION_COMMANDS := $(patsubst %/Makefile,%,$(wildcard src/commands/*/Makefile))
 SESSION_TREES := session shell plugins
 SESSION_UNITS := $(wildcard src/desktop/systemd/user/*)
-TAR_COPY_EXCLUDES := --exclude=__pycache__ --exclude=*.pyc
+TAR_COPY_EXCLUDES := --exclude=__pycache__ --exclude=*.pyc --exclude=./fred.clock/tests
 
 .PHONY: install-dock _install-dock _install-dock-run install-session _install-session _install-session-run check-session test-session _test-session
 install-dock:

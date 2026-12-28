@@ -60,10 +60,10 @@ case $MODE in smart|region|windows|fullscreen) ;; *) echo "Invalid capture mode"
 case $PROCESSING in slurp|copy|save) ;; *) echo "Invalid screenshot processing mode" >&2; exit 1 ;; esac
 (( $# <= 2 )) || exit 1
 
-pkill -x slurp && exit 0
+pkill -x tam-pick && exit 0
 
-# The picker leaves the compositor frozen until cleanup after grim.
-run_grim() {
+# The picker leaves the compositor frozen until cleanup after tam-shot.
+run_shot() {
   local geom="$1" dest="$2"
   local stage_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
   local tmp_part tmp_ok cmd
@@ -72,8 +72,8 @@ run_grim() {
   tmp_ok="${tmp_part}.ok"
   tmp_fail="${tmp_part}.fail"
   rm -f -- "$tmp_ok" "$tmp_fail"
-  # A failed grim leaves the fail marker, so the wait below ends at once.
-  cmd=$(printf 'grim -g %q %q && mv -f %q %q || : >%q' "$geom" "$tmp_part" "$tmp_part" "$tmp_ok" "$tmp_fail")
+  # A failed tam-shot leaves the fail marker, so the wait below ends at once.
+  cmd=$(printf 'tam-shot -g %q %q && mv -f %q %q || : >%q' "$geom" "$tmp_part" "$tmp_part" "$tmp_ok" "$tmp_fail")
   tam-pane msg dispatch capture "$cmd" >/dev/null 2>&1 || { rm -f -- "$tmp_part" "$tmp_ok" "$tmp_fail"; return 1; }
   local waited=0
   while (( waited < 100 )) && [[ ! -s $tmp_ok && ! -e $tmp_fail ]]; do
@@ -108,7 +108,7 @@ fi
 
 case "$PROCESSING" in
   slurp)
-    run_grim "$SELECTION" "$FILEPATH" || { rm -f -- "$FILEPATH" "${FILEPATH}.part"; exit 1; }
+    run_shot "$SELECTION" "$FILEPATH" || { rm -f -- "$FILEPATH" "${FILEPATH}.part"; exit 1; }
     echo "$FILEPATH"
     tam-copy --type image/png <"$FILEPATH" || exit 1
 
@@ -121,11 +121,11 @@ case "$PROCESSING" in
   copy)
     COPY_FILE=$(mktemp "${TMPDIR:-/tmp}/tamlinux-screenshot-XXXXXX.png") || exit 1
     rm -f -- "$COPY_FILE"
-    run_grim "$SELECTION" "$COPY_FILE" || exit 1
+    run_shot "$SELECTION" "$COPY_FILE" || exit 1
     tam-copy --type image/png <"$COPY_FILE"
     ;;
   save)
-    run_grim "$SELECTION" "$FILEPATH" || { rm -f -- "$FILEPATH" "${FILEPATH}.part"; exit 1; }
+    run_shot "$SELECTION" "$FILEPATH" || { rm -f -- "$FILEPATH" "${FILEPATH}.part"; exit 1; }
     echo "$FILEPATH"
     ;;
 esac

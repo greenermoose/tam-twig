@@ -78,6 +78,7 @@ struct portal {
 	bool unlocked;
 	char directory[PATH_MAX];
 	char picker[PATH_MAX];
+	char region[PATH_MAX];
 	unsigned screenshots;
 };
 
@@ -490,7 +491,7 @@ static void child_result(struct portal *portal)
 				goto failed;
 			request->images[request->image_count++] = (struct portal_image){frame, source};
 		} else if (request->interactive) {
-			char *argv[] = {"/usr/bin/slurp", "-f", "%x %y %w %h",
+			char *argv[] = {portal->region, "--portal",
 				request->operation == COLOR ? "-p" : NULL, NULL};
 			request->phase = SELECTING_REGION;
 			if (!start_child(request, argv))
@@ -847,6 +848,8 @@ int main(void)
 	static const char suffix[] = "/tam-capture-portal-picker";
 	if (!slash || (size_t)(slash - portal->picker) + sizeof(suffix) > sizeof(portal->picker))
 		goto early;
+	strcpy(slash, "/tam-pick");
+	strcpy(portal->region, portal->picker);
 	strcpy(slash, suffix);
 	if (snprintf(portal->directory, sizeof(portal->directory), "%s/tam-portal-XXXXXX", runtime) >=
 	    (int)sizeof(portal->directory) || !mkdtemp(portal->directory))

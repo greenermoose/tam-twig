@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W129
+Updated: 2026-12-28, with W130
 
 STATE
+
+  W130 on dev (0.4.80): tam-shot and tam-pick replace grim and slurp.
+  Dragging, clicking and Escape in tam-pick have not been tried by hand.
+  Not installed.
 
   W129 on dev (0.4.79): tam-workshop-showcase names its data folder in a
   form Grow can rewrite. It stopped the 0.9.2 build before. Not installed.

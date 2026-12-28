@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| Native screenshot and region picker (0.4.80) | Codex 0.180.0, Claude Code | gpt-6.3-astra, claude-sonnet-5-6 | [W130](work/W130-native-capture) |
 | Agent tab resize regression (0.4.69) | Codex 0.180.0 | gpt-6.3-astra | [W119](work/W119-agents-hover) |
 | Merged-usr `/usr/bin/openrc` detection for Gentoo (0.4.32) | Antigravity (agy) 1.6.1 | Gemini Helium (High) | [W82](work/W82-gentoo-openrc-detect) |
 | Version widget parity and staged notes lookup | Antigravity 1.5.25 | Gemini 4 Neon (Medium) | [W55](work/W55-version-widget-parity) |

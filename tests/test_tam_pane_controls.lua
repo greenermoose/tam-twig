@@ -177,7 +177,7 @@ T("nightlight capture and terminal cwd fallback", function()
   H.match(geo, "^%-?%d+,%-?%d+ %d+x%d+$")
   local matched = cmd({ "tam-capture-region", "fullscreen", "--match-monitor" }).out
   H.eq(matched:gsub("%s+$", ""), "monitor:HEADLESS-1")
-  if H.which("grim") then
+  if H.which("tam-shot") then
     local shot = cmd({ "tam-capture-screenshot", "fullscreen", "save" }).out
       :gsub("%s+$", "")
     H.ok(H.isfile(shot), "screenshot not created: " .. shot)
