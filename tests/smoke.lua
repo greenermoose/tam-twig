@@ -54,6 +54,8 @@ local function input_proof(variable, value, line)
         -- The clock's panel is an applet's; an installed tam-lets may be older.
         if variable == "TAM_DOCK_TEST_TIMEZONE" then env.TAMLINUX_BIN = helpers end
         env.TAM_DOCK_TEST_PANE = D.command({ "realpath", pane })
+        -- Go searches installed programs; keep this computer's out of the proofs.
+        env.XDG_DATA_HOME, env.XDG_DATA_DIRS = dir .. "/data", dir .. "/data"
         env.PATH = helpers .. ":" .. env.PATH
         if variable then env[variable] = value end
         local result = P.run({ "sh", runner, test, "--dock", binary, fixture("menu.jsonc"),
