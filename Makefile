@@ -61,6 +61,7 @@ all:
 
 _all:
 	@$(RUN_STAGE) "Build tam-dock" $(MAKE) $(PAR) --no-print-directory build/tam-dock
+	@$(RUN_STAGE) "Build tam-dock-designs" $(MAKE) $(PAR) --no-print-directory build/tam-dock-designs
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Build tam-macro" $(MAKE) $(PAR) --no-print-directory -C src/commands/tam-macro all LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
 
@@ -122,6 +123,11 @@ build/dock/ext-data-control-v1.o: $(CLIP_PROTOCOL)
 build/dock/.flags: FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' | cmp -s - $@ || printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' > $@
+
+# The same dock with a workshop's designs in main.c.
+build/tam-dock-designs: src/dock-designs.h build/tam-dock
+	$(DOCK_COMPILE) -DDOCK_DESIGNS -o build/dock/main-designs.o src/main.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ build/dock/main-designs.o $(filter-out build/dock/main.o,$(DOCK_OBJECTS)) $(JSON_OBJECT) $(LDLIBS)
 
 .PHONY: FORCE
 FORCE:
@@ -268,7 +274,8 @@ DOCK_TESTS = \
 	"$(LUA) tests/smoke.lua build/tam-dock" \
 	"$(LUA) tests/applet-contract.lua build/tam-dock" \
 	"$(LUA) tests/control-routing.lua build/tam-dock" \
-	"$(LUA) tests/rehearse.lua session build/tam-dock"
+	"$(LUA) tests/rehearse.lua session build/tam-dock" \
+	"$(LUA) tests/workshop-headless.lua"
 
 # The graphical session (D303): session launcher and owner, shell host,
 # menus, fred.* plugin helpers, capture portal, session user units and the
@@ -289,9 +296,24 @@ _install-dock: _all
 _install-dock-run:
 	install -Dm644 data/dock-layout.json "$(DESTDIR)$(PREFIX)/share/tamlinux/shell/host/dock-layout.json"
 	install -Dm755 build/tam-dock "$(DESTDIR)$(PREFIX)/bin/tam-dock"
+	$(MAKE) --no-print-directory _install-workshops
 	for name in $(CLIP_PROGRAMS); do \
 	  install -Dm755 build/tam-copy "$(DESTDIR)$(PREFIX)/bin/$$name" || exit; \
 	done
+
+# Workshops (workshops/README-graphical): designs to try with tam-workshop.
+WORKSHOP_DIR = $(DESTDIR)$(PREFIX)/share/tamlinux/workshops
+WORKSHOP_SAMPLE = $(patsubst %,tests/%-fixture,weather tides agents sysinfo network bluetooth audio display tray power) \
+	tests/fixture-data.lua tests/dock-test.lua
+
+.PHONY: _install-workshops
+_install-workshops:
+	install -Dm644 workshops/README-graphical "$(WORKSHOP_DIR)/README-graphical"
+	cd workshops && find dock support -type f -exec install -Dm644 {} "$(WORKSHOP_DIR)/{}" \;
+	install -d "$(WORKSHOP_DIR)/support/sample/vendor/tam_test"
+	install -m644 $(WORKSHOP_SAMPLE) "$(WORKSHOP_DIR)/support/sample/"
+	install -m644 tests/vendor/tam_test/*.lua "$(WORKSHOP_DIR)/support/sample/vendor/tam_test/"
+	install -Dm755 build/tam-dock-designs "$(WORKSHOP_DIR)/support/bin/tam-dock-designs"
 
 install-session:
 	+@$(RUN_SESSION) "tam-twig: install-session" $(MAKE) --no-print-directory _install-session
@@ -351,6 +373,7 @@ _uninstall-run:
 	  rmdir "$(DESTDIR)$(PREFIX)/$${dir#./}" 2>/dev/null || true; \
 	done
 	rm -f "$(DESTDIR)$(PREFIX)/share/tamlinux/shell/host/dock-layout.json"
+	rm -rf "$(WORKSHOP_DIR)/support" "$(WORKSHOP_DIR)/dock" "$(WORKSHOP_DIR)/README-graphical"
 	rm -f "$(DESTDIR)$(PREFIX)/bin/tam-dock" $(addprefix "$(DESTDIR)$(PREFIX)/bin/",$(CLIP_PROGRAMS))
 
 # Each session command's own check, then the session Lua suites. Tests that

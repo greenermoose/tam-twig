@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-27, with W117
+Updated: 2026-12-27, with W118
 
 STATE
+
+  0.4.68 on dev (W118): graphical workshops, with the dock designs Today
+  and Quiet (plans/P17). On trial on bosgame from ~/.local since
+  2026-12-27. The order of work is in tamlinux plans/P42-workshop.md.
 
   0.4.67 on dev (W117): JSON comes from libtam's tam_jtree; the dock's own
   copy is gone. Behavior is unchanged. Needs libtam 0.51.0. Not installed.

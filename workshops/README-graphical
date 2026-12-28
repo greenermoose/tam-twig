@@ -1,0 +1,53 @@
+GRAPHICAL WORKSHOPS
+
+README, beside this file, says what a workshop is and how to write one. This
+file says what a design of a graphical workshop may hold. tam-twig shows it:
+a second tam-pane, full screen in a window on the showcase display, with its
+own dock, two windows, a private home folder and made-up data.
+
+
+FILES OF A DESIGN
+
+  design.json     required. Besides name, about and try:
+                    "dock"  another program to run as the dock: a path, or
+                            the name of one that comes with the workshops
+                    "env"   settings for that dock. Names start with
+                            TAM_DOCK_.
+  layout.json     which items the dock has and where. The same format as
+                  ~/.config/tamlinux/shell/layout.json.
+  settings.json   the dock's settings. The same format as settings.json in
+                  that folder.
+  pane.lua        settings for the desktop: gaps, borders, key bindings,
+                  window rules. Read after the workshop's own, which are in
+                  support/pane.lua.
+
+A design without a layout or settings uses the ones the person has now.
+
+
+WHICH TO USE
+
+  - Moving, removing or adding dock items: layout.json.
+  - Gaps, borders, window rules: pane.lua.
+  - Anything the dock cannot do yet needs code. In tam-twig, add it to
+    src/dock-designs.h under a new design name, run make, and use
+        "dock": "tam-dock-designs", "env": {"TAM_DOCK_DESIGN": "name"}
+    That program is a second build of the dock. The dock itself never
+    contains a design.
+
+
+WHAT TO EXPECT
+
+  - Alt does what Meta does on the real desktop.
+  - Switching designs starts the dock again. Windows stay open.
+  - Commands that would change the computer only say so. Network, sound,
+    Bluetooth and power use made-up data.
+  - Pictures are copied through memory, so do not judge smoothness here.
+  - It is one display.
+
+
+LOOKING FOR A PROBLEM
+
+  tam-workshop-showcase check FOLDER
+
+While it runs, $XDG_RUNTIME_DIR/tam-workshop holds pane.log, dock.log and
+everything the showcase was started with.

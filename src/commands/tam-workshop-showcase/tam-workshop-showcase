@@ -1,0 +1,566 @@
+#!/usr/bin/lua
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- The graphical showcase of a workshop: a second tam-pane, full screen in a
+-- window on one display, with a dock, windows and sample data of its own.
+-- tam-workshop (tam-stem) runs this. workshops/README describes a design.
+--
+--   displays                            names from left to right
+--   show --display NAME FOLDER          show a design, starting if needed
+--   move --display NAME                 move the showcase
+--   check FOLDER                        say what is wrong with a design
+--   open --display NAME --return NAME -- COMMAND...
+--                                       a terminal window on a display, then
+--                                       the keyboard goes to another one
+--   stop
+
+local home = os.getenv("HOME") or ""
+package.path = home .. "/.local/share/tamlinux/lua/?.lua;/usr/share/tamlinux/lua/?.lua;"
+  .. (os.getenv("TAM_LUA_DIR") or "/usr/lib/tamlinux/current/share/tamlinux/lua") .. "/?.lua;"
+  .. package.path
+package.cpath = home .. "/.local/lib/lua/5.5/?.so;/usr/lib/lua/5.5/?.so;" .. package.cpath
+
+local posix = require("tam.posix")
+local proc = require("tam.proc")
+local json = require("tam.json")
+local ffi = require("ffi")
+
+local WAIT = 10 -- seconds for a program to appear before it counts as failed
+
+local function fail(format, ...)
+  io.stderr:write("tam-workshop-showcase: ", format:format(...), "\n")
+  os.exit(1)
+end
+
+local function must(value, err, ...)
+  if not value then fail("%s", tostring(err)) end
+  return value, err, ...
+end
+
+local here = posix.dirname(must(posix.realpath(arg[0]), "cannot find this program"))
+
+-- Installed in bin; in the source tree, beside the other commands.
+local support
+for _, dir in ipairs{ here .. "/../share/tamlinux/workshops/support",
+    here .. "/../../../workshops/support" } do
+  support = support or posix.realpath(dir)
+end
+must(support, "the workshop files of tam-twig are missing")
+local tree = posix.is_dir(support .. "/sample") and support .. "/sample"
+  or posix.realpath(support .. "/../../tests")
+
+-- A file of the running system, installed with this program, or in the
+-- source tree. A trial install in a home folder can sit beside old files.
+local function product(installed, source)
+  for _, path in ipairs{ "/usr/lib/tamlinux/current/share/tamlinux/" .. installed,
+      support .. "/../../" .. installed,
+      support .. "/../../" .. source } do
+    local text = posix.read_file(path)
+    if text then return text end
+  end
+  fail("%s is missing", installed)
+end
+
+local run_dir = must(os.getenv("XDG_RUNTIME_DIR"), "XDG_RUNTIME_DIR is not set")
+local root = run_dir .. "/tam-workshop"
+local quote = proc.shell_quote
+
+-- ---------------------------------------------------------------- programs
+
+local function output(argv, env)
+  local r = proc.run(argv, { capture = true, env = env, timeout = WAIT })
+  return r.code == 0 and r.stdout or nil, r.stderr
+end
+
+-- A held lock means that the program is running; it goes when that ends.
+local function running(name)
+  local lock = root .. "/" .. name .. ".lock"
+  return posix.exists(lock) and proc.run({ "flock", "-n", lock, "true" }).code ~= 0
+end
+
+-- Start a program that outlives this one, with its process ID in NAME.pid,
+-- its lock in NAME.lock and what it prints in NAME.log.
+local function start(name, argv, env, wrapper)
+  local words = {}
+  for i, word in ipairs(argv) do words[i] = quote(word) end
+  local path = quote(root .. "/" .. name)
+  local inner = "cd \"$HOME\"; echo $$ > " .. path .. ".pid; exec " .. table.concat(words, " ")
+  local script = "setsid flock -n -o " .. path .. ".lock " .. (wrapper or "")
+    .. " sh -c " .. quote(inner) .. " </dev/null >" .. path .. ".log 2>&1 &"
+  proc.run({ "sh", "-c", script }, { env = env })
+end
+
+local function stop(name)
+  if running(name) then
+    local pid = (posix.read_file(root .. "/" .. name .. ".pid") or ""):match("^%d+")
+    if pid then proc.run({ "kill", pid }) end
+    local lock = root .. "/" .. name .. ".lock"
+    if proc.run({ "flock", "-w", "5", lock, "true" }).code ~= 0 then
+      if pid then proc.run({ "kill", "-9", pid }) end
+      proc.run({ "flock", "-w", "5", lock, "true" })
+    end
+  end
+end
+
+local function last_line(name)
+  local text = posix.read_file(root .. "/" .. name .. ".log") or ""
+  return text:match("([^\n]+)\n*$") or "it printed nothing"
+end
+
+-- ------------------------------------------------------- the real desktop
+
+local function records(text)
+  local out = {}
+  for line in (text or ""):gmatch("[^\n]+") do
+    local r = {}
+    for key, value in line:gmatch("\t([%w_]+)=([^\t]*)") do r[key] = value end
+    if next(r) then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function msg(...)
+  local text, err = output{ "tam-pane", "msg", ... }
+  if not text then fail("tam-pane: %s", (err or ""):match("[^\n]+") or "no answer") end
+  return text
+end
+
+local function displays()
+  local list = {}
+  for _, m in ipairs(records(msg("monitors"))) do
+    if m.enabled ~= "0" then list[#list + 1] = m end
+  end
+  table.sort(list, function(a, b)
+    local ax, bx = tonumber(a.x), tonumber(b.x)
+    if ax ~= bx then return ax < bx end
+    return tonumber(a.y) < tonumber(b.y)
+  end)
+  return list
+end
+
+local function focused_display()
+  for _, m in ipairs(displays()) do
+    if m.focused == "1" then return m.name end
+  end
+end
+
+local function window_of(pid)
+  for _, w in ipairs(records(msg("windows"))) do
+    if w.pid == pid then return w end
+  end
+end
+
+ffi.cdef("struct tam_workshop_address { unsigned short family; char path[108]; };")
+
+-- A connection that gets a line for each change to a window. It is set up
+-- once tam-pane has answered, so nothing after that is missed. The
+-- "tam-pane msg subscribe" client does not say when that is.
+local function window_events()
+  local socket = os.getenv("TAM_PANE_SOCKET") or fail("no tam-pane desktop here")
+  local address = ffi.new("struct tam_workshop_address")
+  address.family = 1 -- AF_UNIX
+  if #socket >= 108 then fail("TAM_PANE_SOCKET is too long") end
+  ffi.copy(address.path, socket)
+  local fd = ffi.C.socket(1, posix.SOCK_STREAM, 0)
+  local request = "subscribe window.open window.close window.change\n"
+  if fd < 0 or ffi.C.connect(fd, address, ffi.sizeof(address)) ~= 0
+      or ffi.C.write(fd, request, #request) ~= #request then
+    fail("cannot follow the windows: %s", posix.strerror())
+  end
+  local waiting, buffer = ffi.new("struct pollfd[1]"), ffi.new("char[4096]")
+  waiting[0].fd, waiting[0].events = fd, posix.POLLIN
+  -- Wait for more lines. False at the deadline or when tam-pane is gone.
+  return function(deadline)
+    local left = math.ceil((deadline - posix.monotonic()) * 1000)
+    if left <= 0 or ffi.C.poll(waiting, 1, left) <= 0 then return false end
+    return ffi.C.read(fd, buffer, 4096) > 0
+  end, function() ffi.C.close(fd) end
+end
+
+-- Run `begin`, then wait for `ready` to be true, looking again after each
+-- change to a window. Nil when it is still false after WAIT seconds.
+local function after_window_change(begin, ready)
+  local next_change, close = window_events()
+  local deadline = posix.monotonic() + WAIT
+  next_change(deadline) -- the answer: from here on nothing is missed
+  begin()
+  local result = ready()
+  while not result and next_change(deadline) do result = ready() end
+  close()
+  return result
+end
+
+-- Do something on another display, then give the keyboard back.
+local function on_display(name, back, fn)
+  local known = false
+  for _, m in ipairs(displays()) do known = known or m.name == name end
+  if not known then fail("there is no display called %s", name) end
+  back = back or focused_display()
+  msg("dispatch", "monitor", "focus", name)
+  local result = fn()
+  if back then msg("dispatch", "monitor", "focus", back) end
+  return result
+end
+
+local function pid_of(name)
+  return (posix.read_file(root .. "/" .. name .. ".pid") or ""):match("^%d+")
+end
+
+-- ----------------------------------------------------------------- designs
+
+local function read_design(dir)
+  dir = must(posix.realpath(dir), "no such folder: " .. dir)
+  local function parse(name)
+    local text = posix.read_file(dir .. "/" .. name)
+    if not text then return nil end
+    local ok, value = pcall(json.decode, text)
+    if not ok or type(value) ~= "table" then
+      fail("%s/%s is not a JSON object", dir, name)
+    end
+    return value, text
+  end
+  local design = must(parse("design.json"), dir .. "/design.json is missing")
+  design.dir = dir
+  local _
+  _, design.layout = parse("layout.json")
+  _, design.settings = parse("settings.json")
+  design.pane = posix.read_file(dir .. "/pane.lua")
+  if design.pane then must(load(design.pane, "@" .. dir .. "/pane.lua", "t")) end
+  if design.dock then
+    local found
+    for _, path in ipairs{ design.dock, dir .. "/" .. design.dock,
+        support .. "/bin/" .. design.dock, support .. "/../../build/" .. design.dock } do
+      if path:sub(1, 1) == "/" and not found then found = posix.which(path) end
+    end
+    design.dock = must(found, ("%s: cannot find the dock %s"):format(dir, design.dock))
+  end
+  for name, value in pairs(design.env or {}) do
+    if type(value) ~= "string" or not name:match("^TAM_DOCK_[A-Z_]+$") then
+      fail("%s/design.json: env takes only TAM_DOCK_ names with text", dir)
+    end
+  end
+  return design
+end
+
+-- -------------------------------------------- a private home for the showcase
+
+-- Programs of ours that are safe to run here. Any other tam- command, and
+-- those that stop or change the computer, only says what it would have done.
+local safe = {}
+for name in ([[tam tam-app tam-atom tam-balm tam-clam tam-copy tam-dock tam-dump
+  tam-edit tam-file tam-glot tam-grid tam-keys tam-last tam-launch-terminal
+  tam-lets tam-math tam-menu tam-menu-keybindings tam-moon tam-notification-send
+  tam-open tam-osd tam-pane tam-paste tam-shell tam-taos tam-toggle-enabled
+  tam-view]]):gmatch("%S+") do safe[name] = true end
+
+-- The menu asks these whether something is there. They only look.
+local function is_safe(name)
+  return safe[name] or name:match("^tam%-hw%-") or name:match("%-present$")
+    or name:match("%-available$") or name:match("%-list$")
+end
+
+local function write(path, text, mode)
+  must(posix.atomic_write(root .. "/" .. path, text, mode or 384, { fsync = false }))
+end
+
+local function which(name)
+  return posix.which(name) or fail("%s is not installed", name)
+end
+
+local function make_commands(dock)
+  local bin = root .. "/bin"
+  must(posix.makedirs(bin, 448))
+  write("bin/pretend", ([[#!/bin/sh
+# Say what would have run. The first argument, or this file's other names.
+name=${0##*/}
+[ "$name" = pretend ] || set -- "$name $*"
+# The dock asks some of these how things are. Not knowing is an answer.
+case $1 in *status*|*--json*|*availability*|*--configured*|*" enabled "*) exit 1;; esac
+case $1 in tam-default-*|tam-dns*) [ "$1" != "${1%% ?*}" ] || exit 1;; esac
+text=$(printf %%s "$1" | tr -d '\\"' | tr '\n\t' '  ')
+exec %s osd show "{\"icon\":\"\",\"message\":\"Not run in a workshop: $text\"}"
+]]):format(quote(dock)), 448)
+  local function pretend(name)
+    if not posix.lexists(bin .. "/" .. name) then posix.symlink("pretend", bin .. "/" .. name) end
+  end
+  for _, dir in ipairs{ posix.dirname(which("tam-pane")), "/usr/bin/tamlinux", home .. "/.local/bin" } do
+    for _, name in ipairs(posix.is_dir(dir) and posix.listdir(dir) or {}) do
+      if name:match("^tam%-") and not is_safe(name) then pretend(name) end
+    end
+  end
+  for name in ("systemctl loginctl pkexec sudo doas shutdown reboot poweroff halt"):gmatch("%S+") do
+    pretend(name)
+  end
+  -- The dock looks for its helpers in this folder alone.
+  for _, name in ipairs{ "tam-lets", "tam-shell", "tam-pane", "tam-keys", "tam-toggle-enabled" } do
+    local path = posix.which(name)
+    if path then posix.symlink(path, bin .. "/" .. name) end
+  end
+end
+
+local function make_menu()
+  local text = product("menu/default.jsonc", "src/desktop/menu/default.jsonc")
+  local real = { "tam-launch-terminal", "tam-app -- tam-math",
+    "tam-shell tamlinux-shell setBarPosition top",
+    "tam-shell tamlinux-shell setBarPosition bottom" }
+  for _, action in ipairs(real) do real[action] = true end
+  local out, at = {}, 1
+  while true do
+    local from, to = text:find('"action"%s*:%s*"', at)
+    if not from then break end
+    local stop_at = to + 1
+    while text:sub(stop_at, stop_at) ~= '"' do
+      stop_at = stop_at + (text:sub(stop_at, stop_at) == "\\" and 2 or 1)
+    end
+    local action = json.decode("[" .. text:sub(to, stop_at) .. "]")[1]
+    if not real[action] then
+      action = quote(root .. "/bin/pretend") .. " " .. quote(action)
+    end
+    out[#out + 1] = text:sub(at, to - 1) .. json.encode({ action }):match("^%[(.*)%]$")
+    at = stop_at + 1
+  end
+  write("menu.jsonc", table.concat(out) .. text:sub(at))
+end
+
+local function make_calendar()
+  local function event(uid, days, from, to, summary)
+    local day = os.date("%Y%m%d", os.time() + days * 86400)
+    return ("BEGIN:VEVENT\r\nUID:%s@workshop\r\nDTSTAMP:%sT000000Z\r\nDTSTART:%sT%s00\r\n"
+      .. "DTEND:%sT%s00\r\nSUMMARY:%s\r\nEND:VEVENT\r\n"):format(uid, day, day, from, day, to, summary)
+  end
+  write("config/clock/local.ics", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tam-workshop//EN\r\n"
+    .. event("a", 0, "1000", "1030", "Team standup") .. event("b", 0, "1500", "1530", "Dentist")
+    .. event("c", 1, "0900", "1000", "Library volunteering") .. "END:VCALENDAR\r\n")
+  write("config/clock/calendars.json", json.encode{ { account = "Local", name = "Local Events",
+    path = root .. "/config/clock/local.ics", color = "#fbbc05", enabled = true } })
+end
+
+local function make_home()
+  for _, dir in ipairs{ "", "/home/Documents", "/home/Pictures", "/home/.local/share",
+      "/config/clock", "/config/tamlinux/clock", "/config/tam-last", "/data" } do
+    must(posix.makedirs(root .. dir, 448))
+  end
+  write("home/Documents/notes.md", "# Meeting notes\n\nBring the drawings.\n\n"
+    .. "- Which design is easiest to read from a step away?\n- Which one stays out of the way?\n")
+  write("home/Documents/budget.csv", "Item,Cost\nPaint,42\nBrushes,18\nFrames,96\n")
+  local fonts = home .. "/.local/share/fonts"
+  if posix.is_dir(fonts) then posix.symlink(fonts, root .. "/home/.local/share/fonts") end
+  local config = os.getenv("XDG_CONFIG_HOME") or home .. "/.config"
+  for _, name in ipairs{ "tam-last/tam-last.ini", "atom/theme.ini" } do
+    local text = posix.read_file(config .. "/" .. name)
+    if text then write("config/" .. name, text) end
+  end
+  make_calendar()
+  for _, name in ipairs{ "weather", "tides", "agents", "sysinfo", "network", "bluetooth",
+      "audio", "display", "tray", "power" } do
+    -- The scripts write where each widget looks below one folder.
+    local r = proc.run({ "/usr/bin/lua", tree .. "/" .. name .. "-fixture", root .. "/data" },
+      { capture = true })
+    if r.code ~= 0 then fail("sample data for %s: %s", name, r.stderr) end
+  end
+end
+
+-- The programs in the showcase see none of the real session but its display.
+local function environment(dock)
+  local env = {}
+  for name, value in pairs(posix.environ()) do
+    if name == "LANG" or name == "TZ" or name == "USER" or name == "LOGNAME" or name == "SHELL"
+        or name == "XDG_RUNTIME_DIR" or name == "XDG_DATA_DIRS" or name == "WAYLAND_DISPLAY"
+        or name:match("^LC_") or name:match("^LUA_C?PATH") or name:match("^XCURSOR_") then
+      env[name] = value
+    end
+  end
+  env.PATH = root .. "/bin:" .. posix.dirname(dock) .. ":" .. os.getenv("PATH")
+  env.HOME = root .. "/home"
+  env.XDG_CONFIG_HOME, env.XDG_STATE_HOME = root .. "/config", root .. "/data"
+  env.XDG_CACHE_HOME, env.XDG_DATA_HOME = root .. "/data", root .. "/home/.local/share"
+  env.TAMLINUX_BIN = root .. "/bin"
+  -- Menu actions run as they are, without the user's systemd.
+  env.TAM_SESSION_INIT = "openrc"
+  env.TAMLINUX_BAR_LAYOUT = root .. "/layout.json"
+  env.TAMLINUX_MENU_DEFAULT = root .. "/menu.jsonc"
+  env.TAMLINUX_MENU_EXTENSION = root .. "/none"
+  env.TAM_DOCK_TEST_TIMEZONE = root .. "/bin/pretend"
+  env.TAM_DOCK_TEST_OPEN = root .. "/bin/pretend"
+  env.TAMLINUX_CLOCK_OFFLINE = "1"
+  env.TAMLINUX_VERSION = product("version", "VERSION"):match("%S+")
+  for _, name in ipairs{ "WEATHER", "TIDES", "AGENTS", "SYSINFO", "NETWORK", "BLUETOOTH",
+      "AUDIO", "DISPLAY", "MONITOR", "TRAY", "POWER", "DISK_SPEEDTEST" } do
+    env["TAMLINUX_" .. name .. "_OFFLINE"] = "1"
+  end
+  for _, name in ipairs{ "sysinfo", "network", "bluetooth", "audio", "display", "tray", "power" } do
+    env["TAMLINUX_" .. name:upper() .. "_FIXTURE"] =
+      root .. "/data/" .. name .. "-fixture.json"
+  end
+  return env
+end
+
+-- ---------------------------------------------------------------- showing
+
+local function write_design(design)
+  local config = os.getenv("XDG_CONFIG_HOME") or home .. "/.config"
+  local own = config .. "/tamlinux/shell/"
+  -- Without a layout of its own, a design uses the one you have now.
+  write("layout.json", design.layout or posix.read_file(own .. "layout.json")    or product("shell/host/dock-layout.json", "data/dock-layout.json"))
+  write("config/tamlinux/shell/settings.json", design.settings
+    or posix.read_file(own .. "settings.json") or '{"version":1,"entries":{}}\n')
+  local theme = (os.getenv("XDG_STATE_HOME") or home .. "/.local/state")
+    .. "/tamlinux/current/theme/tam-pane.lua"
+  write("pane.lua", table.concat({ ("local root = %q"):format(root), must(posix.read_file(support .. "/pane.lua")),
+    posix.read_file(theme) or "", design.pane or "" }, "\n"))
+end
+
+local function session()
+  local text = posix.read_file(root .. "/session") or ""
+  return text:match("^(%S+)\n(%S+)\n")
+end
+
+local function start_dock(design, env)
+  local display, socket = session()
+  env.WAYLAND_DISPLAY, env.TAM_PANE_SOCKET = display, socket
+  for name, value in pairs(design.env or {}) do env[name] = value end
+  local dock = design.dock or which("tam-dock")
+  posix.unlink(root .. "/bin/tam-dock")
+  must(posix.symlink(dock, root .. "/bin/tam-dock"))
+  start("dock", { dock, "--menu-control" }, env)
+  local deadline = posix.monotonic() + WAIT
+  while not output({ dock, "menu", "ping" }, env) do
+    if posix.monotonic() > deadline or (pid_of("dock") and not running("dock")) then
+      fail("the dock did not start: %s", last_line("dock"))
+    end
+    posix.sleep(0.05)
+  end
+end
+
+local function start_pane(display, env)
+  if proc.run({ "mkfifo", "-m", "600", root .. "/ready" }).code ~= 0 then
+    fail("cannot make %s/ready", root)
+  end
+  on_display(display, nil, function()
+    local window = after_window_change(function()
+      start("pane", { which("tam-pane"), "-c", root .. "/pane.lua" }, env,
+        "dbus-run-session --")
+      -- The new tam-pane writes its names here once it takes connections.
+      local names = output{ "timeout", tostring(WAIT), "cat", root .. "/ready" }
+      if not names or names == "" then
+        fail("the second tam-pane did not start: %s", last_line("pane"))
+      end
+      write("session", names)
+    end, function() return window_of(pid_of("pane")) end)
+    if not window then fail("the showcase window did not open") end
+    if records(msg("focused"))[1].id ~= window.id then
+      fail("the showcase window did not get the keyboard")
+    end
+    if window.fullscreen ~= "1" then msg("dispatch", "toggle_fullscreen") end
+  end)
+end
+
+local commands = {}
+
+function commands.show(display, dir)
+  local design = read_design(dir)
+  local dock = design.dock or which("tam-dock")
+  if running("pane") then
+    stop("dock")
+    write_design(design)
+    local _, socket = session()
+    local ok, err = output{ "tam-pane", "msg", "-S", socket, "reload" }
+    if not ok then fail("%s", (err or ""):match("[^\n]+") or "the design's pane.lua failed") end
+    start_dock(design, environment(dock))
+    return
+  end
+  posix.rmtree(root)
+  make_home()
+  make_commands(dock)
+  make_menu()
+  write_design(design)
+  local ok, err = pcall(function()
+    start_pane(display, environment(dock))
+    start_dock(design, environment(dock))
+    -- Windows to look at, opened after the dock has taken its place.
+    local env = environment(dock)
+    env.WAYLAND_DISPLAY, env.TAM_PANE_SOCKET = session()
+    output({ "tam-pane", "msg", "dispatch", "spawn", "tam-last -e tam-file "
+      .. quote(root .. "/home/Documents") }, env)
+    output({ "tam-pane", "msg", "dispatch", "spawn", "tam-last" }, env)
+  end)
+  if not ok then stop("dock"); stop("pane"); fail("%s", err) end
+end
+
+function commands.move(display)
+  if not running("pane") then return end
+  local window = window_of(pid_of("pane"))
+  if not window or window.monitor == display then return end
+  local back = focused_display()
+  on_display(window.monitor, back, function()
+    if records(msg("focused"))[1].id ~= window.id then
+      fail("bring the showcase to the front on %s first", window.monitor)
+    end
+    msg("dispatch", "monitor", "move", display)
+  end)
+end
+
+function commands.stop()
+  stop("dock")
+  stop("pane")
+  posix.rmtree(root)
+end
+
+function commands.open(display, back, argv)
+  local terminal = { which("tam-last"), "-e" }
+  table.move(argv, 1, #argv, 3, terminal)
+  must(posix.makedirs(run_dir .. "/tam-workshop-panel", 448))
+  local pid_file = run_dir .. "/tam-workshop-panel/pid"
+  local function panel()
+    local pid = (posix.read_file(pid_file) or ""):match("^%d+")
+    return pid and window_of(pid)
+  end
+  local open = panel()
+  if open then fail("the control panel is already open on %s", open.monitor) end
+  posix.unlink(pid_file)
+  on_display(display, back, function()
+    local opened = after_window_change(function()
+      local words = {}
+      for i, word in ipairs(terminal) do words[i] = quote(word) end
+      proc.run{ "sh", "-c", "setsid sh -c " .. quote("echo $$ > " .. quote(pid_file) .. "; exec "
+        .. table.concat(words, " ")) .. " </dev/null >/dev/null 2>&1 &" }
+    end, panel)
+    if not opened then fail("the control panel did not open") end
+  end)
+end
+
+-- --------------------------------------------------------------- arguments
+
+local command = table.remove(arg, 1)
+local options, rest = {}, {}
+local i = 1
+while arg[i] do
+  if arg[i] == "--" then
+    table.move(arg, i + 1, #arg, #rest + 1, rest)
+    break
+  elseif arg[i] == "--display" or arg[i] == "--return" then
+    options[arg[i]:sub(3)] = arg[i + 1]
+    i = i + 1
+  else
+    rest[#rest + 1] = arg[i]
+  end
+  i = i + 1
+end
+
+if command == "displays" and #rest == 0 then
+  for _, m in ipairs(displays()) do print(m.name) end
+elseif command == "show" and options.display and #rest == 1 then
+  commands.show(options.display, rest[1])
+elseif command == "move" and options.display and #rest == 0 then
+  commands.move(options.display)
+elseif command == "check" and #rest == 1 then
+  read_design(rest[1])
+elseif command == "stop" and #rest == 0 then
+  commands.stop()
+elseif command == "open" and options.display and #rest > 0 then
+  commands.open(options.display, options["return"], rest)
+else
+  io.stderr:write("usage: tam-workshop-showcase displays | show --display NAME FOLDER"
+    .. " | move --display NAME | check FOLDER | stop\n"
+    .. "       tam-workshop-showcase open --display NAME [--return NAME] -- COMMAND...\n")
+  os.exit(2)
+end

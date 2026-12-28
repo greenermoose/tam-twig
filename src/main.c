@@ -2645,9 +2645,18 @@ static void sysinfo_changed(void)
 	(void)docks;
 }
 
+/* A workshop's trial build shows other rows; see dock-designs.h. */
+#ifdef DOCK_DESIGNS
+static void design_status_changed(void);
+#else
+#define design_status_changed() ((void)0)
+#define design_row(dock, width) ((atom_widget *)NULL)
+#endif
+
 static void network_changed(void)
 {
 	const char *label = network_label();
+	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2693,6 +2702,7 @@ static void notify_changed(void)
 static void audio_changed(void)
 {
 	const char *label = audio_label();
+	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2757,6 +2767,7 @@ static void tray_changed(void)
 static void power_changed(void)
 {
 	const char *label = power_label();
+	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2958,6 +2969,10 @@ static void log_bar_row(struct dock *dock, int width, atom_widget *row)
 	fclose(log);
 }
 
+#ifdef DOCK_DESIGNS
+#include "dock-designs.h"
+#endif
+
 static void prepare_bar(atom_widget *window, int width, void *data)
 {
 	(void)window;
@@ -2987,8 +3002,10 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 		bar_widgets_update();
 	}
 
-	atom_widget *row = dock->row;
-	if (dock->control_count && !atom_box_fits(row, width, dock->centered)) {
+	atom_widget *row = dock->row, *design = design_row(dock, width);
+	if (design) {
+		row = design;
+	} else if (dock->control_count && !atom_box_fits(row, width, dock->centered)) {
 		row = NULL;
 		for (size_t l = 0; l < PROG_LEVELS; l++) {
 			if (dock->prog[l] && atom_box_fits(dock->prog[l], width, false)) {
@@ -3183,7 +3200,13 @@ static bool add_dock(struct dock *dock)
 	if (dock->anchor_index != SIZE_MAX)
 		dock->compact = add_overflow_row(dock, dock->controls[dock->anchor_index],
 			&dock->compact_button);
-	for (size_t l = 0; l < PROG_LEVELS; l++)
+	size_t first = 0;
+#ifdef DOCK_DESIGNS
+	if (design_is("quiet"))
+		dock->prog[first++] = add_quiet_row(dock, dock->prog_kept[0],
+			&dock->prog_buttons[0]);
+#endif
+	for (size_t l = first; l < PROG_LEVELS; l++)
 		dock->prog[l] = add_prog_row(dock, prog_keeps[l], dock->prog_kept[l],
 			&dock->prog_buttons[l]);
 	if (dock->overflow_only)

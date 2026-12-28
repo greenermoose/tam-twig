@@ -1,0 +1,10 @@
+{
+  "name": "Today",
+  "about": "The dock as it is now, with the items and settings you have now. Every item has its own place and its own panel.",
+  "try": [
+    "Open Go, then the clock and the weather.",
+    "Look for the network name. Count the items you passed.",
+    "Hold Alt and drag the dock to the other edge.",
+    "Hold Alt and press 2, then 1, to change tags."
+  ]
+}

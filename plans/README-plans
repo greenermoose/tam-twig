@@ -43,3 +43,4 @@ IN THIS REPOSITORY
   P14-arm64-file-checks.md  Read files correctly on ARM64
   P15-applets.md          Applets in their own programs (tam-lets)
   P16-system-controls.md  Controls the dock still lacks (PH08)
+  P17-workshop.md         Graphical workshops (PH09)

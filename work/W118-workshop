@@ -1,0 +1,37 @@
+W118 - Graphical workshop with two dock designs (2026-12-27)
+
+AI: Claude Code 2.1.358 with claude-opus-5-6
+
+ASKED
+  A place where an agent can show designs and Fred can use them before
+  choosing one (tam-stem plans/P06-workshop.md). The first designs are about
+  the graphical dock. It goes in Tamlinux 0.9.2.
+
+DONE
+  tam-twig 0.4.68 (plans/P17). This is slice WS02 of the project plan,
+  tamlinux plans/P42-workshop.md.
+  - tam-workshop-showcase runs a second tam-pane, full screen on one
+    display, with a private home and made-up data.
+  - workshops/dock has Today (the present dock) and Quiet (workspaces,
+    clock and one status button).
+  - build/tam-dock-designs is a second build of the dock that also contains
+    Quiet. tam-dock contains no design.
+
+CHECKED
+  - tests/workshop-headless.lua: starting, switching, moving, the panel's
+    window, stopping, and broken designs, with three invisible displays.
+  - Pictures of both designs. A first start took 0.3 s, a switch 0.13 s.
+
+NOT CHECKED
+  A real click on Quiet's status button, by an agent. No tool here can
+  click inside tam-pane. The list it opens was drawn another way.
+
+FRED
+  Opened the workshop on bosgame on 2026-12-27: "Good first work slice."
+  He gave no opinion yet on Today or Quiet.
+
+FOUND
+  - tam-pane msg subscribe does not show when it is ready, so the
+    showcase reads tam-pane's socket itself.
+  - Changing the tag on one display can change the others too (Set mode).
+    A picture taken after that shows an empty workspace.

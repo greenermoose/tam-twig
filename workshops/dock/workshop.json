@@ -1,0 +1,6 @@
+{
+  "title": "The dock",
+  "kind": "graphical",
+  "about": "Directions for the bar at the edge of the display. The dock you use every day is not touched. In the showcase, hold Alt where you would hold Meta. Its sound, network, Bluetooth and power controls use made-up data and change nothing.",
+  "designs": ["today", "quiet"]
+}
