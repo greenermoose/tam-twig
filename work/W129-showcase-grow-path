@@ -1,0 +1,20 @@
+W129 GROW CAN BUILD THE WORKSHOP SHOWCASE (0.4.79)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "yes", to fixing what stopped a build of Tamlinux 0.9.2.
+
+DONE
+
+  Grow rewrites `dir .. "/../share/tamlinux/` in installed scripts and
+  refuses any other relative data path. tam-workshop-showcase now uses
+  that form.
+
+CHECKED
+
+  A scratch Grow build of 0.9.2 completed. The showcase was not opened
+  from that build.

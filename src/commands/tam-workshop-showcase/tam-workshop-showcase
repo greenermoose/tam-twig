@@ -36,13 +36,14 @@ local function must(value, err, ...)
   return value, err, ...
 end
 
-local here = posix.dirname(must(posix.realpath(arg[0]), "cannot find this program"))
+-- Grow rewrites the path that starts at `dir`, so keep this name.
+local dir = posix.dirname(must(posix.realpath(arg[0]), "cannot find this program"))
 
 -- Installed in bin; in the source tree, beside the other commands.
 local support
-for _, dir in ipairs{ here .. "/../share/tamlinux/workshops/support",
-    here .. "/../../../workshops/support" } do
-  support = support or posix.realpath(dir)
+for _, path in ipairs{ dir .. "/../share/tamlinux/workshops/support",
+    dir .. "/../../../workshops/support" } do
+  support = support or posix.realpath(path)
 end
 must(support, "the workshop files of tam-twig are missing")
 local tree = posix.is_dir(support .. "/sample") and support .. "/sample"
