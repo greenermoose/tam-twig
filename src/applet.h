@@ -11,8 +11,8 @@
 
 /* The calendar has no item of its own: a click on the clock opens its panel,
  * and it keeps the clock's settings. */
-enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_AGENTS, APPLET_SYSINFO, APPLET_CALENDAR,
-	APPLET_COUNT };
+enum applet { APPLET_WEATHER, APPLET_TIDES, APPLET_AGENTS, APPLET_SYSINFO, APPLET_MONITOR,
+	APPLET_CALENDAR, APPLET_COUNT };
 
 enum applet_panel {
 	APPLET_OPEN,

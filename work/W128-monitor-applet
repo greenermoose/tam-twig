@@ -1,0 +1,36 @@
+W128 THE MONITORS PANEL MOVES TO TAM-LETS (0.4.78)
+
+Date: 2026-12-28
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Plan: do the next work slice of tam-lets" then "Start the plan".
+
+DONE
+
+  - The panel and its helpers left the dock for tam-lets 0.3.1. The dock
+    keeps the bar place, the Overflow "Monitors" tile and right click for
+    Night Light. Meta+Ctrl+D and every saved file are as before.
+  - Back to Overflow from an applet's panel: the click is the applet's,
+    so the dock has no input to open a popup with. It now draws Overflow
+    as it draws a panel opened by a shortcut.
+
+CHECKED
+
+  - make test, and the Go, Overflow and monitor proofs of tam-pane 0.9.22.
+  - Screenshots beside the old popup: the same on both edges but for two
+    pixels of size. At 1.25 the new panel's text is very slightly softer.
+
+FAILED
+
+  - Back to Overflow opened nothing on a click. From reading the code it
+    did the same for the other applets since 0.4.70; that was not run.
+
+NOT DONE
+
+  - Fred has not tried it.
+  - Closing the panel during the 10 second power off countdown still
+    seems to leave that display off, as before. Read from the code only.

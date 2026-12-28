@@ -92,8 +92,8 @@ BUILD AND USE
   TAMLINUX_NOTIFICATIONS_OFFLINE=1 to run a dock that leaves the
   session's notification name alone.
 
-  TAMLINUX_MONITOR_OFFLINE=1 stops the monitor widget from starting any
-  program, so it neither reads nor changes real monitors. To give it
+  TAMLINUX_MONITOR_OFFLINE=1 stops the Monitors applet (tam-lets) from
+  starting any program, so it neither reads nor changes real monitors. To give it
   sample monitors, set TAMLINUX_MONITOR_FIXTURE to a file in the format
   that fred-monitor-state prints.
 

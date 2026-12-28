@@ -6,7 +6,8 @@ Fred accepted tides on Tamlinux 0.9.1. Weather and the settings messages
 (NB45a) are built in tam-twig 0.4.70 and tam-lets 0.2.0, and agents
 (NB45b) in tam-twig 0.4.71 and tam-lets 0.2.1, and system information
 (NB45c) in tam-twig 0.4.73 and tam-lets 0.2.2. The calendar is built in
-tam-twig 0.4.74 and tam-lets 0.3.0. The monitor is next.
+tam-twig 0.4.74 and tam-lets 0.3.0, and the monitor in tam-twig 0.4.78
+and tam-lets 0.3.1.
 
 ## Goal
 
@@ -223,7 +224,8 @@ Each step leaves a dock that works and can be installed.
    (NB45b), and system information in 0.4.73 (NB45c).
 4. **NB66: calendar, then monitor.** These two are tied most closely to the
    dock. Check that an event added in the calendar reaches the clock as soon
-   as it does today. The calendar is done in 0.4.74. Measure all six together, and correct the Guide pages
+   as it does today. The calendar is done in 0.4.74 and the monitor in
+   0.4.78. Measure all six together, and correct the Guide pages
    that say widgets are compiled into `tam-dock`.
 5. **NB46:** Fred uses them daily.
 

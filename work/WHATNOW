@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-28, with W127
+Updated: 2026-12-28, with W128
 
 STATE
+
+  W128 on dev (0.4.78): the Monitors panel runs as an applet, tam-monitor,
+  from tam-lets 0.3.1; install the two together, built with tam-atom
+  0.6.29. Its input test is in tam-pane 0.9.22. Back to Overflow from an
+  applet's panel now works by pointer. All six applets are out of the
+  dock. Fred has not tried it.
 
   W127 on dev (0.4.77): the tag hover no longer marks every display focused
   when the compositor sends no focus flags (B8). To see the one focused
@@ -19,8 +25,7 @@ STATE
 
   W124 on dev (0.4.74): the calendar runs as an applet, tam-calendar, from
   tam-lets 0.3.0; install the two together. The clock stays in the dock.
-  Its input test is in tam-pane 0.9.21. Fred has not tried it. The monitor
-  (NB66b) is next.
+  Its input test is in tam-pane 0.9.21. Fred has not tried it.
 
   W123 on dev (0.4.73): system information runs in a process of its own,
   from tam-lets 0.2.2, and the power profile code is in libtam 0.54.0.

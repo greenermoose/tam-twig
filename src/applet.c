@@ -30,6 +30,7 @@ static const struct {
 	[APPLET_TIDES] = { "fred.tides", "tides" },
 	[APPLET_AGENTS] = { "fred.agents", "agents" },
 	[APPLET_SYSINFO] = { "fred.sysinfo", "sysinfo" },
+	[APPLET_MONITOR] = { "fred.monitor", "monitor" },
 	[APPLET_CALENDAR] = { "fred.clock", "calendar" },
 };
 
@@ -365,9 +366,10 @@ void applets_update(const bool shown[APPLET_COUNT])
 {
 	for (int i = 0; i < APPLET_COUNT; i++) {
 		struct running *it = &running[i];
-		/* The calendar starts at its first panel, then stays: a helper it
-		 * runs or a copy it made outlives the panel. */
-		it->shown = shown[i] || (i == APPLET_CALENDAR && it->link);
+		/* The calendar and the monitor, once started, stay: a helper one runs
+		 * outlives its panel, and so does a staged or previewed layout. */
+		it->shown = shown[i] ||
+			((i == APPLET_CALENDAR || i == APPLET_MONITOR) && it->link);
 		kill_leaving(it);
 		if (shown[i])
 			(void)start_applet(it);

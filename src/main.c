@@ -10,7 +10,6 @@
 #include "bluetooth-widget.h"
 #include "audio-widget.h"
 #include "display-widget.h"
-#include "monitor-widget.h"
 #include "clipboard-history.h"
 #include "clipboard-panel.h"
 #include "disk-speedtest-panel.h"
@@ -69,7 +68,6 @@ enum panel_kind {
 	PANEL_BLUETOOTH,
 	PANEL_AUDIO,
 	PANEL_DISPLAY,
-	PANEL_MONITOR,
 	PANEL_TRAY,
 	PANEL_POWER,
 	PANEL_VERSION,
@@ -125,7 +123,6 @@ struct dock {
 	size_t bluetooth_index;
 	size_t audio_index;
 	size_t display_index;
-	size_t monitor_index;
 	size_t tray_index;
 	size_t power_index;
 	size_t notify_index;
@@ -259,7 +256,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	dock->menu_height = 0;
 	dock->clock_index = dock->applet_index =
 		dock->network_index = dock->bluetooth_index =
-		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
+		dock->audio_index = dock->display_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
 	dock->menu_search = dock->menu_back = NULL;
 	g_clear_pointer(&dock->menu_route, g_free);
@@ -674,7 +671,7 @@ static bool register_menu(struct dock *dock)
 	note_menu_output(dock);
 	dock->clock_index = dock->applet_index =
 		dock->network_index = dock->bluetooth_index =
-		dock->audio_index = dock->display_index = dock->monitor_index = dock->tray_index =
+		dock->audio_index = dock->display_index = dock->tray_index =
 		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
 	open_menu = dock;
 	dock->frozen = true;
@@ -1068,7 +1065,8 @@ static void show_overflow_notes(atom_widget *button, void *data)
 	struct dock *dock = data;
 	dock->notes_index = GPOINTER_TO_UINT(atom_data_get(button));
 	atom_del(dock->menu_body);
-	atom_widget *col = atom_box_add(dock->menu, ATOM_VERTICAL);
+	atom_widget *col = atom_box_add(dock->menu_parent ? dock->menu_parent : dock->menu,
+		ATOM_VERTICAL);
 	dock->menu_body = col;
 	if (col)
 		atom_expand(col, 1, 1);
@@ -1371,35 +1369,6 @@ static void overflow_audio(atom_widget *button, void *data)
 	show_audio(dock);
 }
 
-static void back_from_monitor(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->monitor_index);
-}
-
-static void show_monitor(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->monitor_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_monitor, dock);
-	}
-	if (!col || !monitor_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, 0);
-}
-
-static void overflow_monitor(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->monitor_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_monitor(dock);
-}
 
 static void back_from_display(atom_widget *button, void *data)
 {
@@ -1629,12 +1598,14 @@ static const struct {
 	[APPLET_TIDES] = { "\xf3\xb0\x8e\x8c", "Tides" }, /* 󰎌 */
 	[APPLET_AGENTS] = { "\xf3\xb1\x9a\xa3", "Agents" },
 	[APPLET_SYSINFO] = { "\xf3\xb0\x8d\x9b", "System" },
+	[APPLET_MONITOR] = { "\xf3\xb0\x8d\xb9", "Monitors" }, /* 󰍹 */
 };
 
 static const char *overflow_glyph_for(const char *id)
 {
 	int applet = applet_find(id);
-	if (applet >= 0)
+	/* Outside its own tile the monitor shows the display glyph. */
+	if (applet >= 0 && applet != APPLET_MONITOR)
 		return applet_tiles[applet].glyph;
 	if (!strcmp(id, "fred.clock"))
 		return "\xf3\xb0\xa5\x94"; /* 󰥔 */
@@ -1644,7 +1615,7 @@ static const char *overflow_glyph_for(const char *id)
 		return bluetooth_label();
 	if (!strcmp(id, AUDIO_ID))
 		return audio_label();
-	if (!strcmp(id, DISPLAY_ID) || !strcmp(id, "fred.monitor"))
+	if (!strcmp(id, DISPLAY_ID) || applet == APPLET_MONITOR)
 		return display_label();
 	if (!strcmp(id, TRAY_ID))
 		return tray_label();
@@ -1728,7 +1699,8 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 	}
 	size_t grid_rows = tiles ? (tiles + OVERFLOW_COLS - 1) / OVERFLOW_COLS : 1;
 
-	atom_widget *col = atom_box_add(dock->menu, ATOM_VERTICAL);
+	atom_widget *col = atom_box_add(dock->menu_parent ? dock->menu_parent : dock->menu,
+		ATOM_VERTICAL);
 	dock->menu_body = col;
 	atom_box_padding_set(col, 8);
 	atom_box_spacing_set(col, 8);
@@ -1761,7 +1733,7 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 			button = overflow_tile_add(cell, overflow_glyph_for(id),
 				clock_label(), overflow_clock, dock);
 		} else if (applet_find(id) >= 0) {
-			button = overflow_tile_add(cell, overflow_glyph_for(id),
+			button = overflow_tile_add(cell, applet_tiles[applet_find(id)].glyph,
 				applet_tiles[applet_find(id)].title, overflow_applet, dock);
 		} else if (!strcmp(id, NETWORK_ID)) {
 			button = overflow_tile_add(cell, network_label(), "Network",
@@ -1775,9 +1747,6 @@ static void show_overflow(struct dock *dock, size_t focus_index)
 		} else if (!strcmp(id, DISPLAY_ID)) {
 			button = overflow_tile_add(cell, display_label(), "Display",
 				overflow_display, dock);
-		} else if (!strcmp(id, MONITOR_ID)) {
-			button = overflow_tile_add(cell, monitor_label(), "Monitors",
-				overflow_monitor, dock);
 		} else if (!strcmp(id, TRAY_ID)) {
 			button = overflow_tile_add(cell, tray_label(), "Tray",
 				overflow_tray, dock);
@@ -1912,6 +1881,27 @@ static void popup_hover(atom_widget *window, bool inside, void *data)
 		panel_hovered(dock, inside);
 }
 
+/* A popup needs input of the dock's own, and a click on an applet's Back button
+ * is the applet's. Draw Overflow as a shortcut draws a panel, at the row's end. */
+static bool open_overflow_overlay(struct dock *dock)
+{
+	close_menu();
+	if (!open_overlay(dock))
+		return false;
+	atom_widget *card = atom_box_add(dock->menu, ATOM_VERTICAL);
+	if (!card) {
+		close_menu();
+		return false;
+	}
+	atom_style(card, "card");
+	atom_box_padding_set(card, 0);
+	atom_min_size(card, OVERFLOW_WIDTH, MENU_HEIGHT);
+	atom_expand(card, 1, 1);
+	atom_align(card, ATOM_END, bottom ? ATOM_END : ATOM_START);
+	dock->menu_parent = card;
+	return true;
+}
+
 static void applet_panel_changed(enum applet applet, enum applet_panel state)
 {
 	struct dock *dock = applet_dock;
@@ -1934,7 +1924,8 @@ static void applet_panel_changed(enum applet applet, enum applet_panel state)
 		size_t tile = dock->applet_index;
 		applet_panel_gone();
 		const struct atom_rect anchor = {dock->menu_x, 0, 1, BAR_HEIGHT};
-		if (!open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false))
+		if (!open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false) &&
+		    !open_overflow_overlay(dock))
 			break;
 		if (applet == APPLET_CALENDAR) {
 			/* Back to Clock: its actions, inside Overflow. */
@@ -2059,10 +2050,6 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		if (open_popup(dock, dock->window, rect, ephemeral))
 			show_display(dock);
 		return true;
-	case PANEL_MONITOR:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_monitor(dock);
-		return true;
 	case PANEL_NOTIFY:
 		if (open_popup(dock, dock->window, rect, ephemeral))
 			show_notify(dock);
@@ -2109,6 +2096,12 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	if (panel.widget)
 		hit = panel.widget;
 	if (is_applet(panel.kind)) {
+		/* The monitor's right click is Night Light, which the dock has. */
+		if (button == ATOM_POINTER_RIGHT &&
+		    panel.kind - PANEL_APPLET == APPLET_MONITOR) {
+			display_toggle_nightlight();
+			return true;
+		}
 		/* System information has no right click of its own: it opens. */
 		if (button == ATOM_POINTER_LEFT || (button == ATOM_POINTER_RIGHT &&
 		    panel.kind - PANEL_APPLET == APPLET_SYSINFO))
@@ -2161,16 +2154,6 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		}
 		if (button == ATOM_POINTER_MIDDLE) {
 			display_refresh();
-			return true;
-		}
-		return bar_open_panel(dock, panel, &anchor, false, false);
-	case PANEL_MONITOR:
-		if (button == ATOM_POINTER_RIGHT) {
-			display_toggle_nightlight();
-			return true;
-		}
-		if (button == ATOM_POINTER_MIDDLE) {
-			monitor_refresh();
 			return true;
 		}
 		return bar_open_panel(dock, panel, &anchor, false, false);
@@ -2304,14 +2287,6 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 			return register_panel(dock, display, PANEL_DISPLAY);
 		}
 		return display;
-	}
-	if (!strcmp(id, MONITOR_ID)) {
-		atom_widget *mon = atom_button_add(row, monitor_label());
-		if (mon) {
-			atom_style(mon, "flat");
-			return register_panel(dock, mon, PANEL_MONITOR);
-		}
-		return mon;
 	}
 	if (!strcmp(id, NOTIFY_ID)) {
 		atom_widget *notify = atom_button_add(row, notify_label());
@@ -2534,22 +2509,6 @@ static void audio_changed(void)
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
 			if (dock->panels[j].kind != PANEL_AUDIO)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_button_text_set(widget, label);
-		}
-	}
-}
-
-static void monitor_changed(void)
-{
-	const char *label = monitor_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_MONITOR)
 				continue;
 			atom_widget *widget = dock->panels[j].widget;
 			bool show = !control_is_displaced(dock, widget);
@@ -3195,7 +3154,6 @@ static bool refresh_outputs(void *unused)
 	bluetooth_update(member(entries, BLUETOOTH_ID), present[PANEL_BLUETOOTH]);
 	audio_update(member(entries, AUDIO_ID), present[PANEL_AUDIO]);
 	display_update(member(entries, DISPLAY_ID), present[PANEL_DISPLAY]);
-	monitor_update(member(entries, MONITOR_ID), present[PANEL_MONITOR]);
 	tray_update(member(entries, TRAY_ID), layout, present[PANEL_TRAY]);
 	power_update(member(entries, POWER_ID), present[PANEL_POWER]);
 	send_applet_settings();
@@ -3215,7 +3173,6 @@ static const char *canonical_panel_id(const char *id)
 	    strcmp(id, BLUETOOTH_ID) == 0 ||
 	    strcmp(id, AUDIO_ID) == 0 ||
 	    strcmp(id, DISPLAY_ID) == 0 ||
-	    strcmp(id, MONITOR_ID) == 0 ||
 	    strcmp(id, TRAY_ID) == 0 ||
 	    strcmp(id, POWER_ID) == 0 ||
 	    strcmp(id, NOTIFY_ID) == 0 ||
@@ -3240,7 +3197,6 @@ static bool is_bar_panel_id(const char *id)
 		strcmp(id, NETWORK_ID) == 0 ||
 		strcmp(id, BLUETOOTH_ID) == 0 ||
 		strcmp(id, AUDIO_ID) == 0 ||
-		strcmp(id, MONITOR_ID) == 0 ||
 		strcmp(id, NOTIFY_ID) == 0 ||
 		strcmp(id, KEYBOARD_EXPLORER_ID) == 0;
 }
@@ -3343,8 +3299,6 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		show_audio(dock);
 	else if (strcmp(id, DISPLAY_ID) == 0)
 		show_display(dock);
-	else if (strcmp(id, MONITOR_ID) == 0)
-		show_monitor(dock);
 	else if (strcmp(id, TRAY_ID) == 0)
 		show_tray(dock);
 	else if (strcmp(id, POWER_ID) == 0)
@@ -3866,7 +3820,6 @@ int main(int argc, char **argv)
 			bluetooth_start(bluetooth_changed);
 			audio_start(audio_changed);
 		display_start(display_changed);
-		monitor_start(monitor_changed);
 		tray_start(tray_changed);
 		power_start(power_changed);
 		keyboard_board_start();
@@ -3900,7 +3853,6 @@ int main(int argc, char **argv)
 		bluetooth_stop();
 		audio_stop();
 		display_stop();
-		monitor_stop();
 		tray_stop();
 		power_stop();
 		disk_speedtest_stop();

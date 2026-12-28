@@ -1,9 +1,9 @@
 DESKTOP WIDGET HELPERS
 
 tam-dock owns the native desktop widgets. This directory supplies the clock
-calendar helpers, keyboard layout data, and monitor helpers used by the dock.
-The agent usage collectors moved to tam-lets with the Agents applet. The fred.* names identify these resources and the
-corresponding widget settings.
+calendar helpers and keyboard layout data used by the dock. The agent usage
+collectors and the monitor helpers moved to tam-lets with their applets. The
+fred.* names identify these resources and the corresponding widget settings.
 
 FROZEN OMARCHY-ERA REPOSITORIES
 
