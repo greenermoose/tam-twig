@@ -20,12 +20,12 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(single->windows->len == 2);
 	free_desktop(single);
 
-	/* Three-output Set mode 'S': 3 sets (width=3, count=9/3=3) */
+	/* Three-output Set mode 'S': 3 sets (width=3, count=9/3=3) with focus flags */
 	struct desktop_state *set3 = parse_desktop(
 		"desktop\tS\t3\t3\t7\t2\n"
-		"output\tDP-1\t1\n"
-		"output\tDP-2\t1\n"
-		"output\tHDMI-A-1\t1\n"
+		"output\tDP-1\t1\t0\n"
+		"output\tDP-2\t1\t1\n"
+		"output\tHDMI-A-1\t1\t2\n"
 		"window\t1\t\tLeftApp\n"
 		"window\t2\t\tCenterApp\n"
 		"window\t4\t\tRightApp\n"
@@ -37,7 +37,7 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(set3->outputs->len == 3);
 	assert(set3->windows->len == 4);
 
-	/* Verify preview_titles formatting for occupied, empty, local, and omitted */
+	/* Verify preview_titles formatting and focus flags/annotations */
 	desktop = set3;
 	const char *names[] = { "DP-1", "DP-2", "HDMI-A-1" };
 	for (unsigned i = 0; i < 3; i++) {
@@ -46,11 +46,14 @@ static void test_parse_desktop_modes_and_rejection(void)
 		assert(button_tag(output, 2) == 4 + i);
 		assert(button_tag(output, 3) == 7 + i);
 	}
+	assert(!desktop_output("DP-1")->focused && !desktop_output("DP-1")->pointer);
+	assert(desktop_output("DP-2")->focused && !desktop_output("DP-2")->pointer);
+	assert(!desktop_output("HDMI-A-1")->focused && desktop_output("HDMI-A-1")->pointer);
 	GString *preview = desktop_tooltip(desktop_output("DP-2"), 1);
 	assert(g_str_has_prefix(preview->str, "Tag 2\n"));
 	assert(strstr(preview->str, "DP-1 · Tag 1\nLeftApp"));
-	assert(strstr(preview->str, "DP-2 · Tag 2\nCenterApp\nPinnedLocal"));
-	assert(strstr(preview->str, "HDMI-A-1 · Tag 3\nRightApp"));
+	assert(strstr(preview->str, "DP-2 · Tag 2 (focused)\nCenterApp\nPinnedLocal"));
+	assert(strstr(preview->str, "HDMI-A-1 · Tag 3 (pointer)\nRightApp"));
 	g_string_free(preview, TRUE);
 	set3->occupied = 1u << 4;
 	for (unsigned i = 0; i < 3; i++)
@@ -78,10 +81,12 @@ static void test_parse_desktop_modes_and_rejection(void)
 	desktop = NULL;
 	free_desktop(set3);
 
-	/* Reordered displays keep layout order, independent of connector names. */
+	/* Legacy 3-field output rows default to focused+pointer for compatibility */
 	desktop = parse_desktop("desktop\tS\t4\t2\t0\t0\n"
 		"output\tDP-2\t4\noutput\tDP-1\t4\n");
 	assert(desktop);
+	assert(desktop_output("DP-2")->focused && desktop_output("DP-2")->pointer);
+	assert(desktop_output("DP-1")->focused && desktop_output("DP-1")->pointer);
 	for (unsigned n = 1; n <= 4; n++) {
 		assert(button_tag(desktop_output("DP-2"), n) == 2 * n - 1);
 		assert(button_tag(desktop_output("DP-1"), n) == 2 * n);
@@ -109,8 +114,10 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(parse_desktop("desktop\t-\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	assert(parse_desktop("desktop\tS\t9\t3\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\noutput\tDP-3\t1\n") == NULL);
 	assert(parse_desktop("desktop\tO\t9\t2\t512\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
-	/* Duplicate output rejected */
+	/* Duplicate output and out-of-range focus flags rejected */
 	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-1\t1\n") == NULL);
+	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\t4\noutput\tDP-2\t1\t0\n") == NULL);
+	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\tx\noutput\tDP-2\t1\t0\n") == NULL);
 }
 
 static void test_parse_tags_legacy(void)
@@ -121,11 +128,12 @@ static void test_parse_tags_legacy(void)
 	assert(snap != NULL);
 	struct tag_state *s1 = g_hash_table_lookup(snap, "DP-1");
 	struct tag_state *s2 = g_hash_table_lookup(snap, "DP-2");
-	assert(s1 && s1->view == 1 && s1->occupied == 5);
-	assert(s2 && s2->view == 2 && s2->occupied == 2);
+	assert(s1 && s1->view == 1 && s1->occupied == 5 && s1->focused);
+	assert(s2 && s2->view == 2 && s2->occupied == 2 && !s2->focused);
 	g_hash_table_unref(snap);
 
 	assert(parse_tags("tag\tmonitor=DP-1\tview=0\toccupied=0\n") == NULL);
+	assert(parse_tags("tag\tmonitor=DP-1\tview=1\toccupied=0\tfocused=2\n") == NULL);
 	assert(parse_tags("bogus\tmonitor=DP-1\tview=1\toccupied=0\n") == NULL);
 }
 

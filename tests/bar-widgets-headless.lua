@@ -74,8 +74,8 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             -- Trigger indicator probe refresh on both outputs and confirm all 5 indicators were probed
             T.eq(call("shell", "refreshIndicators"), "2")
             local log = D.wait_until(function()
-                local text = P.read(probe_log)
-                if text and text:find("recording", 1, true)
+                local ok, text = pcall(P.read, probe_log)
+                if ok and text and text:find("recording", 1, true)
                     and text:find("reminder", 1, true)
                     and text:find("nightlight", 1, true)
                     and text:find("dnd", 1, true)
@@ -97,8 +97,11 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             end, 5)
             T.ok(rows, "dock did not log row choices for narrow output")
 
-            -- Cycle desktop modes S -> M -> O -> S while dock is live
-            T.contains(pane_msg("desktop"), "desktop\tS\t4\t2\t")
+            -- Cycle desktop modes S -> M -> O -> S while dock is live and verify focus flags
+            local snap = pane_msg("desktop")
+            T.contains(snap, "desktop\tS\t4\t2\t")
+            T.ok(snap:find("output\tHEADLESS%-1\t1\t[0-3]\n") and snap:find("output\tHEADLESS%-2\t1\t[0-3]\n"),
+                "desktop output rows missing focus flags:\n" .. snap)
             pane_msg("desktop", "cycle")
             T.contains(pane_msg("desktop"), "desktop\tM\t9\t2\t")
             pane_msg("desktop", "cycle")

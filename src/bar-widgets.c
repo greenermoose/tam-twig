@@ -62,11 +62,13 @@ static const char *indicator_tip(struct indicator *indicator)
 
 struct tag_state {
 	unsigned view, occupied;
+	bool focused;
 };
 
 struct desktop_output {
 	char *name;
 	unsigned selection, index;
+	bool focused, pointer;
 };
 
 struct desktop_window {
@@ -84,6 +86,7 @@ struct view {
 	atom_widget *group, *buttons[TAG_COUNT], *mode_button;
 	char *output;
 	int rendered[TAG_COUNT];
+	int rendered_focus;
 	unsigned rendered_tag[TAG_COUNT];
 	unsigned preview_revision;
 	const bool *reveal, *frozen;
@@ -134,7 +137,7 @@ static GHashTable *parse_tags(const char *text)
 		g_auto(GStrv) fields = g_strsplit(lines[i], "\t", -1);
 		if (i >= MAX_TAG_ROWS || strcmp(fields[0], "tag") != 0)
 			goto invalid;
-		const char *monitor = NULL, *view = NULL, *occupied = NULL;
+		const char *monitor = NULL, *view = NULL, *occupied = NULL, *focused = NULL;
 		for (size_t j = 1; fields[j]; j++) {
 			if (g_str_has_prefix(fields[j], "monitor=") && !monitor)
 				monitor = fields[j] + 8;
@@ -142,11 +145,14 @@ static GHashTable *parse_tags(const char *text)
 				view = fields[j] + 5;
 			else if (g_str_has_prefix(fields[j], "occupied=") && !occupied)
 				occupied = fields[j] + 9;
-			else if (!g_str_has_prefix(fields[j], "prev_view=") &&
-			    !g_str_has_prefix(fields[j], "focused="))
+			else if (g_str_has_prefix(fields[j], "focused=") && !focused)
+				focused = fields[j] + 8;
+			else if (!g_str_has_prefix(fields[j], "prev_view="))
 				goto invalid;
 		}
 		if (!monitor || !view || !occupied)
+			goto invalid;
+		if (focused && strcmp(focused, "0") != 0 && strcmp(focused, "1") != 0)
 			goto invalid;
 		g_autofree char *name = g_strcompress(monitor);
 		struct tag_state state;
@@ -154,6 +160,7 @@ static GHashTable *parse_tags(const char *text)
 		    !mask_read(view, &state.view) || !state.view ||
 		    !mask_read(occupied, &state.occupied))
 			goto invalid;
+		state.focused = !focused || strcmp(focused, "1") == 0;
 		g_hash_table_insert(snapshot, g_steal_pointer(&name), g_memdup2(&state, sizeof(state)));
 	}
 	return snapshot;
@@ -212,13 +219,17 @@ static struct desktop_state *parse_desktop(const char *text)
 	for (size_t i = 1; lines[i] && *lines[i]; i++) {
 		g_auto(GStrv) fields = g_strsplit(lines[i], "\t", -1);
 		if (state->outputs->len < outputs) {
-			if (g_strv_length(fields) != 3)
+			guint nfields = g_strv_length(fields);
+			if (nfields != 3 && nfields != 4)
 				goto invalid;
 			struct desktop_output output;
+			unsigned flags = 3u;
 			g_autofree char *name = g_strcompress(fields[1]);
 			if (strcmp(fields[0], "output") || !valid_output(name) ||
 			    !mask_read(fields[2], &output.selection) ||
 			    !output.selection || (output.selection & ~valid))
+				goto invalid;
+			if (nfields == 4 && (!mask_read(fields[3], &flags) || flags > 3u))
 				goto invalid;
 			for (guint j = 0; j < state->outputs->len; j++) {
 				if (!strcmp(name, g_array_index(state->outputs, struct desktop_output, j).name))
@@ -226,6 +237,8 @@ static struct desktop_state *parse_desktop(const char *text)
 			}
 			output.name = g_steal_pointer(&name);
 			output.index = state->outputs->len;
+			output.focused = (flags & 1u) != 0;
+			output.pointer = (flags & 2u) != 0;
 			g_array_append_val(state->outputs, output);
 		} else {
 			struct desktop_window window;
@@ -317,7 +330,9 @@ static GString *desktop_tooltip(const struct desktop_output *current, unsigned n
 			const struct desktop_output *output = &g_array_index(desktop->outputs, struct desktop_output, i);
 			unsigned member = button_tag(output, number);
 			if (member) {
-				g_string_append_printf(tip, "\n\n%s · Tag %u", output->name, member);
+				const char *tag_focus = output->focused ? " (focused)" :
+					output->pointer ? " (pointer)" : "";
+				g_string_append_printf(tip, "\n\n%s · Tag %u%s", output->name, member, tag_focus);
 				preview_titles(tip, 1u << (member - 1), output->name);
 			} else {
 				g_string_append_printf(tip, "\n\n%s\nNo tag", output->name);
@@ -513,13 +528,35 @@ void bar_widgets_start(void)
 {
 	struct atom_theme theme = *atom_theme_get();
 	atom_theme_load_string(&theme, "[style]\n"
+		"box.workspace-group.bg = #00000000\n"
+		"box.workspace-group-active.bg = #1d1b12\n"
+		"box.workspace-group-active.radius = radius\n"
+		"box.workspace-group-pointer.bg = #152126\n"
+		"box.workspace-group-pointer.radius = radius\n"
 		"button.workspace-active.pad-x = 5\n"
 		"button.workspace-active.bg = accent-bg\n"
 		"button.workspace-active.fg = accent\n"
+		"button.workspace-active.border = #5c4f26\n"
+		"button.workspace-pointer.pad-x = 5\n"
+		"button.workspace-pointer.bg = card\n"
+		"button.workspace-pointer.fg = fg\n"
+		"button.workspace-pointer.border = focus\n"
+		"button.workspace-displayed.pad-x = 5\n"
+		"button.workspace-displayed.bg = surface\n"
+		"button.workspace-displayed.fg = muted\n"
+		"button.workspace-displayed.border = border\n"
 		"button.workspace-occupied.pad-x = 5\n"
 		"button.workspace-empty.pad-x = 5\n"
 		"button.workspace-empty.bg = #00000000\n"
-		"button.workspace-empty.border = #00000000\n");
+		"button.workspace-empty.border = #00000000\n"
+		"button.workspace-mode-active.pad-x = 5\n"
+		"button.workspace-mode-active.bg = #00000000\n"
+		"button.workspace-mode-active.border = #00000000\n"
+		"button.workspace-mode-active.fg = accent\n"
+		"button.workspace-mode-pointer.pad-x = 5\n"
+		"button.workspace-mode-pointer.bg = #00000000\n"
+		"button.workspace-mode-pointer.border = #00000000\n"
+		"button.workspace-mode-pointer.fg = focus\n");
 	atom_theme_set(&theme);
 	loop = tam_loop_new();
 	views = g_ptr_array_new();
@@ -604,6 +641,17 @@ static void update_view(struct view *view)
 		const struct desktop_output *output = desktop_output(view->output);
 		const bool refresh = view->preview_revision != desktop_revision;
 		view->preview_revision = desktop_revision;
+		bool focused = output ? output->focused : (state ? state->focused : false);
+		bool pointer = output ? output->pointer : false;
+		int focus_tier = focused ? 2 : pointer ? 1 : 0;
+		if (focus_tier != view->rendered_focus) {
+			view->rendered_focus = focus_tier;
+			atom_style(view->group, focus_tier == 2 ? "workspace-group-active" :
+				focus_tier == 1 ? "workspace-group-pointer" : "workspace-group");
+			if (view->mode_button)
+				atom_style(view->mode_button, focus_tier == 2 ? "workspace-mode-active" :
+					focus_tier == 1 ? "workspace-mode-pointer" : "workspace-empty");
+		}
 		unsigned count = output ? desktop->count : TAG_COUNT;
 		for (unsigned i = 0; i < TAG_COUNT; i++) {
 			atom_widget *button = view->buttons[i];
@@ -620,7 +668,9 @@ static void update_view(struct view *view)
 				g_autoptr(GString) tip = output ? desktop_tooltip(output, i + 1) : NULL;
 				atom_tooltip_set(button, tip ? tip->str : NULL);
 			}
-			int appearance = !state && !output ? 0 : active ? 3 : occupied ? 2 : 1;
+			int appearance = !state && !output ? 0 :
+				active ? (focus_tier == 2 ? 5 : focus_tier == 1 ? 4 : 3) :
+				occupied ? 2 : 1;
 			if (appearance == view->rendered[i] && tag == view->rendered_tag[i])
 				continue;
 			view->rendered[i] = appearance;
@@ -630,10 +680,15 @@ static void update_view(struct view *view)
 				g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", tag);
 			else
 				g_snprintf(label, sizeof(label), "Tag %u%s", tag,
-					active ? " (active)" : occupied ? " (occupied)" : "");
+					appearance == 5 ? " (focused)" :
+					appearance == 4 ? " (pointer)" :
+					appearance == 3 ? " (displayed)" :
+					appearance == 2 ? " (occupied)" : "");
 			atom_button_text_set(button, label);
-			atom_style(button, active ? "workspace-active" :
-				occupied ? "workspace-occupied" : "workspace-empty");
+			atom_style(button, appearance == 5 ? "workspace-active" :
+				appearance == 4 ? "workspace-pointer" :
+				appearance == 3 ? "workspace-displayed" :
+				appearance == 2 ? "workspace-occupied" : "workspace-empty");
 			atom_disabled_set(button, !state && !output);
 		}
 		bool show_mode = output && desktop->mode != '-';
@@ -776,9 +831,10 @@ atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *ou
 	view->data = data;
 	for (size_t i = 0; i < TAG_COUNT; i++)
 		view->rendered[i] = -1;
+	view->rendered_focus = -1;
 	atom_box_padding_set(view->group, 0);
 	atom_box_spacing_set(view->group, 2);
-	atom_style(view->group, "dock-widget-group");
+	atom_style(view->group, workspace ? "workspace-group" : "dock-widget-group");
 	size_t count = workspace ? TAG_COUNT : order_count;
 	for (size_t i = 0; i < count; i++) {
 		struct indicator *indicator = workspace ? NULL : &indicators[order[i]];

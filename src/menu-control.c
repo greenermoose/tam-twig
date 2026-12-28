@@ -588,7 +588,8 @@ static bool desktop_connect(void *data)
 	if (fd < 0)
 		return true;
 	const char request[] = "subscribe desktop.click session.lock window.open window.close "
-		"window.change tag.change monitor.add monitor.remove config.reload\n";
+		"window.focus window.change tag.change monitor.add monitor.remove monitor.focus "
+		"config.reload\n";
 	if (same_user(fd) &&
 	    send(fd, request, sizeof(request) - 1, MSG_DONTWAIT | MSG_NOSIGNAL) ==
 		(ssize_t)(sizeof(request) - 1) &&
