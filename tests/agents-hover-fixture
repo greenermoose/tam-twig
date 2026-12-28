@@ -1,0 +1,14 @@
+#!/usr/bin/env lua
+-- The fifth tab needs more room than the first four.
+local here = arg[0]:match("^(.*)/[^/]+$") or "."
+local F = dofile(here .. "/fixture-data.lua")
+F.private()
+local dir = assert(arg[1]) .. "/tamlinux/agents/usage"
+F.D.checked({ "mkdir", "-p", dir })
+for id, name in pairs({ antigravity = "Antigravity", claude = "Claude", codex = "Codex",
+        cursor = "Grok Build", muse = "Muse" }) do
+    local notice = id == "muse" and [[,"usageStatusText":"Last known Muse limits",
+        "authHelpText":"Usage data is unavailable for this subscription. Showing the last known reading until you use the new window."]] or ""
+    F.D.P.write(dir .. "/" .. id .. ".json",
+        ('{"id":"%s","name":"%s","ready":true,"totalPrompts":10%s}'):format(id, name, notice))
+end

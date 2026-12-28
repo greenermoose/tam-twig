@@ -1,0 +1,37 @@
+W119 GROK BUILD TO MUSE HOVER
+
+Date: 2026-12-27
+AI harness: Codex 0.180.0
+AI model: gpt-6.3-astra
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred (excerpt): "I want there to be a smooth transition to show all
+  the agent details, not a stuttering glitchy UI."
+
+  Fred (excerpt): "Resizing the panel is okay, but we need to also move
+  the pointer if we resize."
+
+  Fred: "Solve this in a more general way that allows for panel resizing.
+  We can't always know the size of the panel beforehand. But we should
+  always be able to know the state of the UI before and after a resize
+  and move the pointer correctly to deliver a great UI/UX."
+
+DONE
+
+  - Reproduced a width change from 438 to 524 pixels in a five-agent
+    fixture. The longer notice on Muse moved the tab under the pointer.
+  - Added the five-agent case to the dock input tests. The panel grows
+    in one frame and the pointer follows Muse. Five runs on both edges
+    passed. The full dock suite passed in isolation.
+
+FAILED
+
+  The missing-applet test found the installed tam-lets. Ran make test
+  in a private mount namespace with that one executable hidden.
+
+HANDOFF
+
+  The shared fix needs the new toolkit and compositor. The live dock
+  and fred.agents version are unchanged.

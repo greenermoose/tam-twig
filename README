@@ -29,9 +29,9 @@ BUILD AND USE
   which has the connection to the applets. Build tam-pane
   build/tests/test_input_headless with the dock widget seat proof
   to exercise real pointer and shortcut input, including clock and weather.
-  Build with tam-atom 0.6.24 or later, which draws the tide curve and
-  opens popup scrollers at the top, and
-  use tam-pane 0.9.8 or later for the keyboard in panels. make install and make uninstall honor PREFIX
+  Use tam-atom 0.6.26 and tam-pane 0.9.14 or later to keep the pointer
+  on the same control when panels resize. Both need libtam 0.51.2.
+  make install and make uninstall honor PREFIX
   (default ~/.local) and DESTDIR.
 
   make install places the dock and the whole session: commands, session

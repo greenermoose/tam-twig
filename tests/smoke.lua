@@ -13,6 +13,8 @@ local PROOFS = {
     { "prompt", "TAM_DOCK_PROMPT_PROOF", "1", "dock select and input return results and cancel on both edges" },
     { "drag", "TAM_DOCK_DRAG_PROOF", "1", "Meta+left drag moves the dock both ways" },
     { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
+    { "agents", "TAM_DOCK_AGENTS_FIXTURE", fixture("agents-hover-fixture"),
+        "pointer follows the agent tab on both edges" },
     { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover, notes and Overflow on both edges" },
     { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures and Overflow on both edges" },
     { "weather", "TAM_DOCK_WEATHER_FIXTURE", fixture("weather-fixture"),
