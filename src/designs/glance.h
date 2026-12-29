@@ -1,28 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Glance: words on the bar, so most things need no panel. System is one page
- * with a row for each control. */
+/* Glance: words on the bar, so most things need no panel. The version opens
+ * the components, and the gear at the end one page with a row for each
+ * control. */
 
 enum { GLANCE_WIDTH = 460 };
 
-/* What the network is called, and how loud the sound is. The narrowest row
- * has room for the icons alone. */
 static void glance_label(size_t level, char *text, size_t size)
 {
-	if (level == 3) {
-		snprintf(text, size, "%s  %s", network_label(), audio_label());
-		return;
-	}
-	char net[DESIGN_TEXT], sound[DESIGN_TEXT];
-	item_state(ITEM_NETWORK, net, sizeof(net));
-	const char *dot = strstr(net, " \xc2\xb7 ");
-	if (dot)
-		net[dot - net] = '\0';
-	const char *name = g_str_has_prefix(net, "Ethernet") ? "Wired" :
-		!strcmp(net, "Disconnected") ? "Offline" : net;
-	item_state(ITEM_SOUND, sound, sizeof(sound));
-	const char *volume = strrchr(sound, ' ');
-	volume = !strcmp(sound, "none") || !volume ? "No sound" : volume + 1;
-	snprintf(text, size, "%s %s   %s %s", network_label(), name, audio_label(), volume);
+	(void)level;
+	snprintf(text, size, "%s", "\xef\x80\x93"); /* a gear */
 }
 
 static void quick_action(atom_widget *button, void *data)
@@ -133,19 +119,22 @@ static bool glance_fill(struct dock *dock, atom_widget *row, size_t level)
 		return false;
 	atom_widget *left = gap_add(row);
 	atom_widget *clock = add_control(dock, row, "fred.clock");
-	/* Tides go first on a narrow display, then agents, then the weather. */
+	/* Tides go first on a narrow display, then agents, then the rest. */
 	for (size_t i = 0; i + level < 2 || (i == 0 && level == 2); i++)
 		if (!add_control(dock, row, middle[i]))
 			return false;
 	atom_widget *right = gap_add(row);
 	if (!left || !clock || !right ||
 	    (level < 2 && !add_control(dock, row, "fred.agents")) ||
+	    (level < 3 && (!add_control(dock, row, NETWORK_ID) ||
+		!add_control(dock, row, AUDIO_ID))) ||
+	    !add_attention(dock, row, level) ||
 	    !add_control(dock, row, "fred.tamversion"))
 		return false;
 	atom_data_set(left, dock);
 	atom_data_set(right, dock);
 	atom_box_center_on(row, clock, left, right);
-	return add_row_end(dock, row, level);
+	return add_system(dock, row, level);
 }
 
 static const struct design glance_design = {
@@ -157,4 +146,5 @@ static const struct design glance_design = {
 	.pick = pick_item,
 	.width = GLANCE_WIDTH + 16,
 	.words = true,
+	.versions = true,
 };

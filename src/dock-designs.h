@@ -32,7 +32,8 @@ struct design {
 	void (*show)(struct dock *dock);
 	void (*pick)(enum design_item item);
 	int width, height; /* of the panel; height 0 fits its page */
-	bool words; /* weather, tides and agents show words, not an icon */
+	bool words; /* items show words, not only an icon */
+	bool versions; /* the version item opens the components */
 };
 
 struct design_row {
@@ -53,6 +54,7 @@ static const struct design *design_now(void);
 static void design_actions_changed(void);
 
 #include "designs/words.h"
+#include "designs/versions.h"
 
 /* ------------------------------------------------- what the widgets say */
 
@@ -389,21 +391,56 @@ static bool add_row_start(struct dock *dock, atom_widget *row, size_t level,
 	return workspaces != NULL;
 }
 
-/* What needs attention, then System, at the right of every row. */
-static bool add_row_end(struct dock *dock, atom_widget *row, size_t level)
+/* What needs attention, near the right of every row. */
+static bool add_attention(struct dock *dock, atom_widget *row, size_t level)
 {
 	struct design_row *it = row_of(dock, level);
 	it->recording = bar_widgets_add_recording(row, &dock->frozen, show_recording, dock);
 	it->power = add_control(dock, row, POWER_ID);
 	it->notify = add_control(dock, row, NOTIFY_ID);
+	return it->recording && it->power && it->notify;
+}
+
+/* System, the last item of every row. */
+static bool add_system(struct dock *dock, atom_widget *row, size_t level)
+{
+	struct design_row *it = row_of(dock, level);
 	char text[DESIGN_TEXT];
 	design_now()->label(level, text, sizeof(text));
 	atom_widget *system = atom_button_add(row, text);
-	if (!it->recording || !it->power || !it->notify || !system)
+	if (!system)
 		return false;
 	atom_style(system, "flat");
 	it->system = register_panel(dock, system, PANEL_SYSTEM);
 	return it->system && edge_add(dock, row);
+}
+
+static bool add_row_end(struct dock *dock, atom_widget *row, size_t level)
+{
+	return add_attention(dock, row, level) && add_system(dock, row, level);
+}
+
+/* What the network is called. */
+static void network_words(char *text, size_t size)
+{
+	char net[DESIGN_TEXT];
+	item_state(ITEM_NETWORK, net, sizeof(net));
+	const char *dot = strstr(net, " \xc2\xb7 ");
+	if (dot)
+		net[dot - net] = '\0';
+	snprintf(text, size, "%s %s", network_label(),
+		g_str_has_prefix(net, "Ethernet") ? "Wired" :
+		!strcmp(net, "Disconnected") ? "Offline" : net);
+}
+
+/* How loud the sound is. */
+static void sound_words(char *text, size_t size)
+{
+	char sound[DESIGN_TEXT];
+	item_state(ITEM_SOUND, sound, sizeof(sound));
+	const char *volume = strrchr(sound, ' ');
+	snprintf(text, size, "%s %s", audio_label(),
+		!strcmp(sound, "none") || !volume ? "No sound" : volume + 1);
 }
 
 /* Something the designs show has changed. */
@@ -432,6 +469,11 @@ static void design_status_changed(void)
 		for (size_t j = 0; design->words && j < dock->panel_count; j++) {
 			char words[DESIGN_TEXT - 32];
 			const enum panel_kind kind = dock->panels[j].kind;
+			if (kind == PANEL_NETWORK || kind == PANEL_AUDIO) {
+				(kind == PANEL_AUDIO ? sound_words : network_words)(text, sizeof(text));
+				atom_button_text_set(dock->panels[j].widget, text);
+				continue;
+			}
 			if (!is_applet(kind) || !applet_words(kind - PANEL_APPLET,
 			    words, sizeof(words)))
 				continue;
@@ -498,6 +540,7 @@ static void design_report(char *reply, size_t size)
 	static const char *const names[PANEL_APPLET] = {
 		[PANEL_GO] = "go", [PANEL_CLOCK] = "clock", [PANEL_VERSION] = "version",
 		[PANEL_NOTIFY] = "notifications", [PANEL_POWER] = "power",
+		[PANEL_NETWORK] = "network", [PANEL_AUDIO] = "sound",
 		[PANEL_SYSTEM] = "system",
 	};
 	reply[0] = '\0';
@@ -536,6 +579,8 @@ static void design_report(char *reply, size_t size)
  *   designItems      what the bars show
  *   designPick NAME  choose an item in the open System panel
  *   designBack       go back to System's own page
+ *   designVersion N  point at the component N of the open version panel;
+ *                    answers with its name and version
  * Picking answers with what is open after it. */
 static bool design_command(int argc, const char *const *argv, char *reply, size_t size)
 {
@@ -543,6 +588,16 @@ static bool design_command(int argc, const char *const *argv, char *reply, size_
 		return false;
 	if (argc == 1 && !strcmp(argv[0], "designItems")) {
 		design_report(reply, size);
+		return true;
+	}
+	if (argc == 2 && !strcmp(argv[0], "designVersion")) {
+		versions_show(strtoul(argv[1], NULL, 10));
+		tam_jtree *component = versions_component(versions_ui.shown);
+		if (versions_ui.body && versions_is_more(versions_ui.shown))
+			g_strlcpy(reply, "More programs", size);
+		else if (versions_ui.body)
+			snprintf(reply, size, "%s %s", string(component, "name"),
+				string(component, "version"));
 		return true;
 	}
 	const bool back = argc == 1 && !strcmp(argv[0], "designBack");

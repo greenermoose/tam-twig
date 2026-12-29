@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-28, with W136
+Updated: 2026-12-28, with W137
 
 STATE
+
+  W137 on dev (0.4.89): Fred likes Glance best of the three dock designs. It
+  now ends with the version, which opens components and their release notes,
+  and a gear, which opens the controls. Fred has not tried this. The real
+  dock would need the installation to write the component versions and notes.
 
   W136 on dev (0.4.88): the Go menu grows down to the full display when a
   section is long. Its rail does not move. Fred has not tried it.

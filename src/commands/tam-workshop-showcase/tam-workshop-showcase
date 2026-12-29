@@ -384,6 +384,8 @@ local function environment(dock)
   env.TAM_DOCK_TEST_OPEN = root .. "/bin/pretend"
   env.TAMLINUX_CLOCK_OFFLINE = "1"
   env.TAMLINUX_VERSION = product("version", "VERSION"):match("%S+")
+  -- Component versions and notes, for a design that shows them.
+  env.TAM_DOCK_COMPONENTS = support .. "/components.json"
   for _, name in ipairs{ "WEATHER", "TIDES", "AGENTS", "SYSINFO", "NETWORK", "BLUETOOTH",
       "AUDIO", "DISPLAY", "MONITOR", "TRAY", "POWER", "DISK_SPEEDTEST" } do
     env["TAMLINUX_" .. name .. "_OFFLINE"] = "1"

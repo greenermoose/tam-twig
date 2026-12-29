@@ -292,7 +292,9 @@ static void design_status_changed(void);
 static bool design_open(struct dock *dock, const struct atom_rect *rect, bool ephemeral);
 static bool design_open_named(struct dock *dock);
 static bool design_command(int argc, const char *const *argv, char *reply, size_t size);
+static bool versions_panel(struct dock *dock);
 #else
+#define versions_panel(dock) false
 #define design_status_changed() ((void)0)
 #define design_row(dock, width) ((atom_widget *)NULL)
 #endif
@@ -3110,6 +3112,8 @@ static bool is_bar_panel_id(const char *id)
 
 static void show_version_notes_panel(struct dock *dock)
 {
+	if (versions_panel(dock))
+		return;
 	atom_widget *col = replace_popup_body(dock);
 	if (col)
 		atom_expand(col, 1, 1);

@@ -91,6 +91,16 @@ local function check_design(work, inner, name, size)
     for _, item in ipairs(PROMISED) do
         T.ok((items .. " "):find(" " .. item .. " ", 1, true), at .. "no " .. item .. " in " .. items)
     end
+    if name == "glance" then
+        T.ok(items:find(" version system$"), at .. "the version, then System, end the bar: " .. items)
+        dock("toggle", "fred.tamversion")
+        T.ok(D.wait_until(function() return dock("designVersion", "0"):find("^Tamlinux %d") end, 5),
+            at .. "the version opens the components")
+        T.ok(dock("designVersion", "1"):find("^tam%-pane %d"), at .. "tam-pane is next")
+        T.eq(dock("designVersion", "11"), "More programs", at .. "the end of the rail")
+        T.eq(dock("designVersion", "99"), "More programs", at .. "nothing after it")
+        dock("toggle", "fred.tamversion")
+    end
     dock("toggle", "design.system")
     T.ok(D.wait_until(function() return dock("selected"):find("system", 1, true) end, 5), at .. "System opens")
     for _, control in ipairs(CONTROLS) do

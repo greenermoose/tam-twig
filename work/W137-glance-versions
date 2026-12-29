@@ -1,0 +1,43 @@
+Date: 2026-12-28
+Version: 0.4.89
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Of the three, I like Glance the best. I want the far-right widget to
+  settings. Let's try Tamlinux X.Y.Z and then a settings icon as the
+  right-most widgets. When you mouse over the Tamlinux X.Y.Z widget you
+  should see the following:
+
+  1) Versions of key components of the Tamlinux system (you can choose which
+  you think those are)
+  2) Release notes for each of those components, which you can read when you
+  mouse over the components
+
+  Consider how the Tamlinux version widget should show its components and
+  their release notes. I'm thinking maybe a left rail showing the component
+  and a right panel showing the release notes.
+
+  What do you think of this dock design?
+
+Changes, all in the workshop's Glance design:
+  - Glance ends with the version and a gear. The gear opens the page of
+    controls. The network and the sound level are items of their own, and
+    each opens its own panel.
+  - The version opens a rail of Tamlinux and ten components with their
+    versions, then More programs. Beside it are the notes of the one pointed
+    at, newest first. A version in color changed in this Tamlinux version.
+  - Items that need attention are to the left of the version.
+  - tools/workshop-components.lua writes workshops/support/components.json
+    from a delivery, the version notes since 0.8.10 and each VERSION file.
+
+Checked:
+  - tests/workshop-headless.lua: the version and System end the bar at 2048,
+    1280 and 800 wide, and the rail goes from Tamlinux to More programs.
+  - Pictures at 1536, 1280 and 800 wide.
+  - make test and make test-session pass.
+
+Not done:
+  - Nobody has pointed at the version or its components with a mouse.
+  - An installed system keeps only its own version notes, and no list of
+    component versions. For the real dock, the installation has to write a
+    file like components.json.
