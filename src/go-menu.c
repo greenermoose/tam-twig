@@ -1065,6 +1065,28 @@ static size_t go_hit(atom_widget *w, const struct atom_canvas_input *in)
 	return GO_UNSET;
 }
 
+/* Pointing at a rail item shows its section, with no click. Only a pointer
+ * that moved counts: a menu opened under a resting pointer keeps its route.
+ * A typed search and a logout or reboot question stay as they are. */
+static void go_point_rail(const struct atom_canvas_input *in, size_t at)
+{
+	static int x = -1, y = -1;
+	if (in->type != ATOM_CANVAS_MOTION) {
+		x = y = -1;
+		return;
+	}
+	bool moved = x >= 0 && (in->x != x || in->y != y);
+	x = in->x;
+	y = in->y;
+	if (!moved || at == GO_UNSET || go.confirm || (go.query && *go.query))
+		return;
+	const char *id = go_at(go.side_rows, at)->id;
+	if (go.section && strcmp(go.section, id) == 0)
+		return;
+	go.on_side = false;
+	go_navigate(id);
+}
+
 static bool go_input(atom_widget *w, const struct atom_canvas_input *in, void *data)
 {
 	size_t *hover = data;
@@ -1074,6 +1096,8 @@ static bool go_input(atom_widget *w, const struct atom_canvas_input *in, void *d
 	case ATOM_CANVAS_MOTION:
 	case ATOM_CANVAS_LEAVE: {
 		size_t at = in->type == ATOM_CANVAS_MOTION ? go_hit(w, in) : GO_UNSET;
+		if (w == go.side)
+			go_point_rail(in, at);
 		if (at != *hover) {
 			*hover = at;
 			atom_canvas_cursor_set(w, at == GO_UNSET ? ATOM_CANVAS_CURSOR_DEFAULT :

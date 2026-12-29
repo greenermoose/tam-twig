@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-28, with W132
+Updated: 2026-12-28, with W133
 
 STATE
+
+  W133 on dev (0.4.85): pointing at a Go menu rail item shows its section.
+  Fred has not tried it.
 
   W132 on dev (0.4.84): the bar marks the item whose panel is open. Fred
   has not judged the look. The "base" and "height" input proofs fail, as

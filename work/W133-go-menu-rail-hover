@@ -1,0 +1,23 @@
+Date: 2026-12-28
+Version: 0.4.85
+AI: Claude Code 2.1.358, claude-sonnet-5-6
+
+Prompts:
+  When you open the Go menu and mouse over Apps, Learn, etc. show those
+  sub-menus in the right panel instead of leaving the Quick Launch
+  sub-menu. I.e., don't require clicking to display a sub-menu.
+
+Changes:
+  - Moving the pointer onto a rail item shows its section on the right.
+  - A typed search and a logout or reboot question are not replaced by
+    hovering. Clicking a rail item still works as before.
+  - A menu opened under a resting pointer keeps the section it was asked
+    for.
+
+Checked:
+  - Build and tests/go-menu.lua.
+
+Failed on the way:
+  - tam-pane offers no virtual pointer, so no test hovers.
+
+Not done: Fred has not tried it with the mouse.
