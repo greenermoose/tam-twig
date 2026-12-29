@@ -1,0 +1,22 @@
+W141: THE WORKSHOP AFTER GLANCE
+
+Date: 2026-12-28
+Version: 0.4.93
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Plan building Glance into the real dock
+  Start the plan
+
+Changes:
+  - The workshop has no component list of its own, and
+    tools/workshop-components.lua is gone. Grow writes the list when it
+    installs Tamlinux (tam-bud 0.122.0), and the dock in the workshop reads
+    that one. Without it the version shows the Tamlinux notes.
+  - Today, Essentials and Windows are the designs (W140).
+
+Checked:
+  - tests/workshop-headless.lua, and make test.
+
+Not done:
+  - Fred has not tried it.

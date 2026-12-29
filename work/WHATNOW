@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-28, with W140
+Updated: 2026-12-28, with W141
 
 STATE
+
+  W141 on dev (0.4.93): the workshop uses the component list that Grow
+  installs (tam-bud 0.122.0), not one of its own.
 
   W140 on dev (0.4.92): the dock is the Glance design. A gear is in the place
   of Overflow, and the version opens the components. Needs tam-lets 0.4.1,

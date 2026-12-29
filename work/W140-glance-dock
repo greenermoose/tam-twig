@@ -38,5 +38,5 @@ Checked:
   - make test, which includes the session tests.
 
 Not done:
-  - The installation does not write components.json yet (tam-bud).
+  - The installation writes components.json from tam-bud 0.122.0 on.
   - Fred has not tried it.
