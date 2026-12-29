@@ -198,7 +198,7 @@ static void arrange_displays(atom_widget *button, void *data)
 {
 	(void)button;
 	struct dock *dock = data;
-	open_applet(dock, APPLET_MONITOR, dock->menu_x, false, dock->from_system);
+	open_applet(dock, APPLET_MONITOR, dock->menu_x, false, dock->from_system || system_panel_open());
 }
 
 static bool fill_panel(struct dock *dock, atom_widget *col, enum panel_kind kind)
@@ -230,7 +230,7 @@ void show_panel(struct dock *dock, enum panel_kind kind, bool from_system)
 
 static void show_tray_menu(struct dock *dock, size_t index)
 {
-	atom_widget *col = panel_page(dock, dock->from_system);
+	atom_widget *col = panel_page(dock, dock->from_system || system_panel_open());
 	if (!col || !tray_menu_panel(col, close_menu, index))
 		close_menu();
 	else
@@ -250,7 +250,7 @@ bool tray_open_popup(void *data, atom_widget *anchor, int x)
 void tray_ui_show(void *data)
 {
 	struct dock *dock = data;
-	show_panel(dock, PANEL_TRAY, dock->from_system);
+	show_panel(dock, PANEL_TRAY, dock->from_system || system_panel_open());
 }
 
 void tray_ui_menu(void *data, size_t index)
