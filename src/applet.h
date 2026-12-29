@@ -67,6 +67,8 @@ const char *applet_words(enum applet applet);
 /* The program that runs the applets is here. */
 bool applets_installed(void);
 bool applet_alert(enum applet applet);
+/* Optional "#rrggbb" foreground colour for the bar icon, or "". */
+const char *applet_color(enum applet applet);
 
 /* Ask for the panel, starting the applet if needed. One panel is open at a
  * time. False when the applet is missing or keeps failing. */

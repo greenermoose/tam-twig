@@ -44,6 +44,7 @@ static struct running {
 	int messages;
 	char label[2 * LABEL_BYTES + 2];
 	size_t words; /* where the text starts in label */
+	char color[8]; /* "#rrggbb" or "" */
 	char actions[256];
 	bool visible, alert;
 	tam_jtree *settings;
@@ -76,6 +77,7 @@ bool applets_installed(void)
 }
 const char *applet_label(enum applet applet) { return running[applet].label; }
 bool applet_alert(enum applet applet) { return running[applet].alert; }
+const char *applet_color(enum applet applet) { return running[applet].color; }
 
 static void child_ended(pid_t pid, int status, void *data)
 {
@@ -118,7 +120,7 @@ static void stop_applet(struct running *it)
 	}
 	it->ready = it->visible = it->alert = false;
 	it->asked = 0;
-	it->label[0] = it->actions[0] = '\0';
+	it->label[0] = it->color[0] = it->actions[0] = '\0';
 	it->words = 0;
 }
 
@@ -140,10 +142,24 @@ static void fail(struct running *it, const char *reason, bool again)
 		events->item(applet);
 }
 
+static bool valid_hex_color(const char *s)
+{
+	if (!s || s[0] != '#' || strlen(s) != 7)
+		return false;
+	for (size_t i = 1; i < 7; i++) {
+		const char c = s[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+		    (c >= 'A' && c <= 'F')))
+			return false;
+	}
+	return true;
+}
+
 static void item_message(struct running *it, const tam_link_msg_t *msg)
 {
 	const char *icon = tam_link_get(msg, "icon"), *text = tam_link_get(msg, "text");
 	const char *style = tam_link_get(msg, "style");
+	const char *color = tam_link_get(msg, "color");
 	icon = icon ? icon : "";
 	text = text ? text : "";
 	if (strlen(icon) > LABEL_BYTES || strlen(text) > LABEL_BYTES) {
@@ -152,6 +168,10 @@ static void item_message(struct running *it, const tam_link_msg_t *msg)
 	}
 	snprintf(it->label, sizeof(it->label), "%s%s%s", icon, *icon && *text ? " " : "", text);
 	it->words = strlen(it->label) - strlen(text);
+	if (valid_hex_color(color))
+		memcpy(it->color, color, 8);
+	else
+		it->color[0] = '\0';
 	it->alert = style && !strcmp(style, "alert");
 	it->visible = it->label[0] && tam_link_long(msg, "shown", 0, 1, 1) != 0;
 	events->item((enum applet)(it - running));

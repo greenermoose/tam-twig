@@ -1714,6 +1714,82 @@ static GDesktopAppInfo *pin_info(const char *id)
 /* The gear, the last item of the bar, and beside it what needs attention. */
 static atom_widget *add_system(struct dock *dock, atom_widget *row);
 
+static const char *item_style(bool selected, bool alert);
+
+static void applet_icon_sync(atom_widget *canvas, enum applet applet)
+{
+	const struct atom_theme *t = atom_theme_get();
+	const char *label = applet_label(applet);
+	const int font_pt = atom_theme_metric(t, "button", "flat", NULL, "font");
+	const int pad_x = atom_theme_metric(t, "button", "flat", NULL, "pad-x");
+	const int pad_y = atom_theme_metric(t, "button", "flat", NULL, "pad-y");
+	const int border = atom_theme_core_metric(t, "border");
+	struct atom_font *font = atom_widget_font(canvas, ATOM_FONT_SANS, font_pt);
+	const int scale = MAX(1, atom_widget_px(canvas, 1200));
+	int tw_log = font_pt;
+	int th_log = font_pt;
+	if (font && *label) {
+		const int tw = atom_text_width(font, label, strlen(label));
+		tw_log = (int)(((long)tw * 1200 + scale - 1) / scale);
+		th_log = (int)(((long)font->line_h * 1200 + scale - 1) / scale);
+	}
+	atom_min_size(canvas, tw_log + 2 * pad_x + 2 * border,
+		th_log + 2 * pad_y + 2 * border);
+	atom_canvas_redraw(canvas);
+}
+
+static void applet_icon_draw(atom_widget *canvas, struct atom_surface *s,
+	struct atom_rect area, void *data)
+{
+	const size_t packed = GPOINTER_TO_SIZE(data);
+	const struct dock *dock = &docks[packed / APPLET_COUNT];
+	const enum applet applet = (enum applet)(packed % APPLET_COUNT);
+	const bool selected = dock->selected == (int)(PANEL_APPLET + applet);
+	const bool alert = applet_alert(applet);
+	const char *style = item_style(selected, alert);
+	const struct atom_theme *t = atom_theme_get();
+	if (selected) {
+		const int radius = atom_widget_px(canvas,
+			atom_theme_metric(t, "button", style, NULL, "radius"));
+		const int border = MAX(1, atom_widget_px(canvas,
+			atom_theme_core_metric(t, "border")));
+		atom_draw_rrect(s, area, radius,
+			atom_theme_color(t, "button", style, NULL, "bg"));
+		atom_draw_rrect_border(s, area, radius, border,
+			atom_theme_color(t, "button", style, NULL, "border"));
+	}
+	const char *label = applet_label(applet);
+	const int font_pt = atom_theme_metric(t, "button", style, NULL, "font");
+	struct atom_font *font = atom_widget_font(canvas, ATOM_FONT_SANS, font_pt);
+	if (!font || !*label)
+		return;
+	const int border = atom_widget_px(canvas,
+		atom_theme_core_metric(t, "border"));
+	const int pad = atom_widget_px(canvas,
+		atom_theme_metric(t, "button", style, NULL, "pad-x")) + border;
+	const int avail = area.w - 2 * pad;
+	const size_t len = strlen(label);
+	const int tw = atom_text_width(font, label, len);
+	const int x = area.x + pad + (tw < avail ? (avail - tw) / 2 : 0);
+	const int y = area.y + (area.h - font->line_h) / 2 + font->ascent;
+	atom_color fg = 0;
+	const char *color = applet_color(applet);
+	if (!*color || !atom_color_parse(color, &fg))
+		fg = atom_theme_color(t, "button", style, NULL, "fg");
+	atom_text_draw_fit(s, font, x, y, label, len, MAX(1, avail), fg);
+}
+
+static atom_widget *applet_icon_add(struct dock *dock, atom_widget *row,
+	enum applet applet)
+{
+	const size_t packed = (size_t)(dock - docks) * APPLET_COUNT + (size_t)applet;
+	atom_widget *canvas = atom_canvas_add(row, applet_icon_draw,
+		GSIZE_TO_POINTER(packed));
+	if (canvas)
+		applet_icon_sync(canvas, applet);
+	return canvas;
+}
+
 static atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 {
 	if (!strcmp(id, SYSTEM_ID))
@@ -1737,6 +1813,14 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 	}
 	int applet = applet_find(id);
 	if (applet >= 0) {
+		if (applet == APPLET_AGENTS) {
+			atom_widget *item = applet_icon_add(dock, row, applet);
+			if (item) {
+				atom_visible_set(item, applet_visible(applet));
+				return register_panel(dock, item, PANEL_APPLET + applet);
+			}
+			return item;
+		}
 		atom_widget *item = atom_button_add(row, applet_label(applet));
 		if (item) {
 			atom_style(item, applet_alert(applet) ? "danger" : "flat");
@@ -1996,6 +2080,8 @@ static void mark_selected(struct dock *dock)
 			(kind == PANEL_SYSTEM && dock->marked_system);
 		if (kind == PANEL_TRAY)
 			tray_bar_select(dock->panels[j].widget, on);
+		else if (kind == PANEL_APPLET + APPLET_AGENTS)
+			atom_canvas_redraw(dock->panels[j].widget);
 		else
 			atom_style(dock->panels[j].widget, item_style(on,
 				is_applet(kind) && applet_alert(kind - PANEL_APPLET)));
@@ -2029,11 +2115,13 @@ static void items_changed(enum panel_kind kind, const char *label)
 				continue;
 			atom_widget *widget = dock->panels[j].widget;
 			atom_visible_set(widget, item_shown(dock, widget));
-			if (label)
+			if (kind == PANEL_APPLET + APPLET_AGENTS)
+				applet_icon_sync(widget, APPLET_AGENTS);
+			else if (label)
 				atom_button_text_set(widget, label);
 			else
 				tray_bar_sync(widget);
-			if (is_applet(kind))
+			if (is_applet(kind) && kind != PANEL_APPLET + APPLET_AGENTS)
 				atom_style(widget, item_style(dock->selected == (int)kind,
 					applet_alert(kind - PANEL_APPLET)));
 		}
