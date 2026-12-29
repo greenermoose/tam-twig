@@ -19,6 +19,7 @@
 enum go_kind {
 	GO_HEADING,
 	GO_LINE,
+	GO_FACT, /* a line of About: to read, not to pick */
 	GO_NOTE,
 	GO_BACK,
 	GO_ROUTE,
@@ -33,6 +34,7 @@ enum {
 	GO_ROW_H = 34,
 	GO_HEADING_H = 28,
 	GO_LINE_H = 9,
+	GO_FACT_H = 28,
 	GO_NOTE_H = 28,
 	GO_RAIL_W = 176,
 	GO_REPEAT_DELAY = 300,
@@ -62,6 +64,7 @@ static struct {
 	atom_widget *col, *list, *side, *side_scroller;
 	GPtrArray *rows, *side_rows, *apps;
 	size_t selected, hover, side_hover;
+	int read; /* how far the keys scrolled rows that cannot be picked */
 	bool on_side, busy;
 	char *section, *confirm, *query;
 	uint32_t repeat_key;
@@ -136,6 +139,7 @@ static int go_row_height(const struct go_row *row)
 {
 	return row->kind == GO_HEADING ? GO_HEADING_H :
 		row->kind == GO_LINE ? GO_LINE_H :
+		row->kind == GO_FACT ? GO_FACT_H :
 		row->kind == GO_NOTE ? GO_NOTE_H : GO_ROW_H;
 }
 
@@ -635,7 +639,8 @@ static void go_draw_row(atom_widget *w, struct atom_surface *s, struct atom_rect
 	atom_color ink = question ? atom_widget_color(w, "danger") :
 		row->kind == GO_BACK ? muted : fg;
 	int x = r.x + pad;
-	if (row->kind != GO_COMMAND && row->kind != GO_CANCEL && row->kind != GO_CONFIRM) {
+	if (row->kind != GO_COMMAND && row->kind != GO_CANCEL && row->kind != GO_CONFIRM &&
+	    (row->kind != GO_FACT || row->glyph)) {
 		go_draw_icon(w, s, row, (struct atom_rect){ x, middle - icon / 2, icon, icon },
 			row->kind == GO_BACK ? muted : atom_widget_color(w, "primary"));
 		x += icon + atom_widget_px(w, 10);
@@ -703,7 +708,8 @@ static void go_show_selected(void)
 	if (!go.open || !go.target.scroller || !*go.target.scroller)
 		return;
 	if (!go.rows || go.selected >= go.rows->len) {
-		atom_scroller_region_show(*go.target.scroller, 0, 0, 1, 1);
+		atom_scroller_region_show(*go.target.scroller, 0, go.read, 1,
+			atom_geometry(*go.target.scroller).h);
 		return;
 	}
 	for (size_t i = 0; i < go.selected; i++)
@@ -716,18 +722,33 @@ static void go_show_selected(void)
 		first ? y + GO_ROW_H : GO_ROW_H);
 }
 
+/* What tam-launch-about shows in its window. */
+static void go_add_about(GPtrArray *rows)
+{
+	tam_jtree *facts = menu_runtime_provider_rows("about");
+	if (!facts)
+		go_add(rows, GO_NOTE, "", "Reading about this computer", "");
+	for (size_t i = 0; facts && i < tam_jtree_array_length(facts); i++) {
+		tam_jtree *fact = tam_jtree_array_get_idx(facts, i);
+		bool heading = tam_jtree_get_boolean(member(fact, "heading"));
+		const char *glyph = jstr(fact, "glyph");
+		struct go_row *row = go_add(rows, heading ? GO_HEADING : GO_FACT, "",
+			jstr(fact, "label"), "");
+		if (*glyph)
+			row->glyph = g_strdup(glyph);
+	}
+}
+
 static void go_fill_section(const char *route)
 {
 	if (strcmp(route, "about") == 0)
-		go_add_menu(go.rows, "about", "");
+		go_add_about(go.rows);
 	else if (strcmp(route, "quicklaunch") == 0)
 		go_add_children(go.rows, route);
 	else if (*jstr(member(catalog_rows(), route), "provider") || strcmp(route, "apps") == 0)
 		go_add_provider(go.rows, route);
 	else
 		go_add_flat(go.rows, route, "", 0);
-	if (strcmp(route, "system") == 0 && go_shown("about"))
-		go_add_menu(go.rows, "about", "");
 }
 
 static void go_fill_side(void)
@@ -742,8 +763,11 @@ static void go_fill_side(void)
 			continue;
 		go_add_menu(go.side_rows, id, "")->kind = GO_ACTION; /* no arrow on rail items */
 	}
-	if (go_shown("system")) /* last, also after sections a user adds */
-		go_add_menu(go.side_rows, "system", "")->kind = GO_ACTION;
+	/* Last, also after sections a user adds. */
+	static const char *const last[] = { "system", "about" };
+	for (size_t i = 0; i < G_N_ELEMENTS(last); i++)
+		if (go_shown(last[i]))
+			go_add_menu(go.side_rows, last[i], "")->kind = GO_ACTION;
 }
 
 /* Fill both panes again and keep the selection where it was. */
@@ -803,6 +827,7 @@ static void go_rebuild_internal(void)
 static void go_restart(void)
 {
 	go.selected = GO_UNSET;
+	go.read = 0;
 	if (go.rows)
 		g_ptr_array_set_size(go.rows, 0);
 	go_rebuild_internal();
@@ -848,7 +873,8 @@ static void go_navigate(const char *route)
 	*go.target.route = next;
 	g_clear_pointer(&go.confirm, g_free);
 	go_clear_query();
-	menu_runtime_provider(jstr(member(menu_data, next), "provider"), true);
+	menu_runtime_provider(strcmp(next, "about") == 0 ? "about" :
+		jstr(member(menu_data, next), "provider"), true);
 	go_restart();
 	if (go.target.search && *go.target.search)
 		atom_focus(*go.target.search);
@@ -871,7 +897,9 @@ static void go_pick(const struct go_row *row)
 		host.run_action(id);
 		break;
 	case GO_ACTION:
-		if (go_needs_answer(id)) {
+		if (strcmp(id, "about") == 0) { /* found by a search: a section here */
+			go_navigate(id);
+		} else if (go_needs_answer(id)) {
 			go_clear_query();
 			g_free(go.confirm);
 			go.confirm = g_steal_pointer(&id);
@@ -931,8 +959,15 @@ static void go_move_list(int by)
 		last = at;
 		left--;
 	}
-	if (last != GO_UNSET)
+	if (last != GO_UNSET) {
 		go.selected = last;
+	} else if (go.selected == GO_UNSET && go.target.scroller && *go.target.scroller) {
+		/* About has nothing to pick, so the keys scroll it. */
+		int rest = -atom_geometry(*go.target.scroller).h;
+		for (size_t i = 0; i < go.rows->len; i++)
+			rest += go_row_height(go_at(go.rows, i));
+		go.read = CLAMP(go.read + by * GO_FACT_H, 0, MAX(rest, 0));
+	}
 	go_redraw();
 	go_show_selected();
 }

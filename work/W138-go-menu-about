@@ -1,0 +1,31 @@
+Date: 2026-12-28
+Version: 0.4.90
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompt:
+  Let's move About from the System group to its own entry in the left rail.
+  When you mouse over it, have it show the About message in the right panel
+  of the Go menu.
+
+Changes:
+  - About is the last entry in the Go rail, below System, and is no longer
+    in System. Pointing at it shows the About message on the right.
+  - The message is what "tam-launch-about --print" says, read each time About
+    is shown. Its boxes become headings and its glyphs are kept. The logo,
+    the lines and the theme's colour dots are left out, and so is the
+    terminal, which would name tam-dock.
+  - Nothing in it can be picked. Up, Down and the page keys scroll it on a
+    display too short for it.
+  - Finding About by search shows it in the menu too. The About window still
+    opens with "tam-launch-about" or "tam-dock menu summon about".
+
+Checked:
+  - make test, with tam-pane 0.9.27. The proof clicks About and its text,
+    which must not close the menu, and scrolls it with the page keys. With
+    the scrolling taken out, the proof fails.
+  - Headless screenshots of About and System.
+
+Known: the first look at About, just after the menu opens, says "Reading
+about this computer" until the menu's own checks finish, about a second.
+
+Not done: Fred has not tried it with the mouse.

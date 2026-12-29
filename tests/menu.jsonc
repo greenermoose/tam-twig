@@ -47,5 +47,6 @@
   "learn.24": {"label": "Guide 24", "provider": "apps"},
   "system": {"label": "System"},
   "system.suspend": {"label": "Suspend", "action": "true"},
-  "system.logout": {"label": "Logout", "action": "true"}
+  "system.logout": {"label": "Logout", "action": "true"},
+  "system.lock": {"label": "Lock", "action": "true"}
 }

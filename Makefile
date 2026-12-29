@@ -99,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/about-text.c src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -146,7 +146,11 @@ build/test-app-launch: tests/app-launch.c src/app-launch.c src/app-launch.h $(LI
 	mkdir -p build
 	$(CC) $(CPPFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
-build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/menu-model.h src/menu-runtime.h $(ATOM_LIBS) $(LIBTAM_LIB)
+build/test-about-text: tests/about-text.c src/about-text.c src/about-text.h src/menu-model.c src/menu-model.h $(LIBTAM_LIB)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
+
+build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/about-text.c src/about-text.h src/menu-model.h src/menu-runtime.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) -DDEADLINE_MS=1000 $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
@@ -244,7 +248,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(ATOM
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "menu-runtime.h"
+#include "about-text.h"
 #include "menu-model.h"
 
 #include <atom/atom.h>
@@ -18,7 +19,10 @@ struct provider {
 	const char *name, *script, *setter;
 	tam_jtree *rows;
 	bool wanted, loaded;
+	tam_exec_done_fn done; /* when its output is not a list to choose from */
 };
+
+static void about_done(tam_exec_result_t *result, void *data);
 
 static struct provider providers[] = {
 	{
@@ -45,6 +49,13 @@ static struct provider providers[] = {
 		"\"$size\" \"$size\" \"$current\"; done; "
 		"printf 'Reset to default (12 px)\\treset\\t%s\\n' \"$current\"",
 		.setter = "tam-display-text-size "
+	},
+	{
+		.name = "about",
+		/* It names the program that runs it as the terminal: not so here. */
+		.script = "tam-launch-about --print | sed '/: tam-dock/d'; "
+		"exit \"${PIPESTATUS[0]}\"",
+		.done = about_done
 	}
 };
 
@@ -197,6 +208,26 @@ static void provider_done(tam_exec_result_t *result, void *data)
 	notify_changed();
 }
 
+static void about_done(tam_exec_result_t *result, void *data)
+{
+	struct provider *provider = data;
+	finish_job();
+	tam_jtree *rows = about_text_rows(good_read(result) ? result->stdout_buf : "");
+	if (!tam_jtree_array_length(rows)) {
+		tam_jtree *row = tam_jtree_new_object();
+		tam_jtree_object_add(row, "label",
+			tam_jtree_new_string("Nothing could be read about this computer."));
+		tam_jtree_array_add(rows, row);
+	}
+	if (provider->rows && tam_jtree_equal(provider->rows, rows)) {
+		tam_jtree_put(rows);
+		return;
+	}
+	tam_jtree_put(provider->rows);
+	provider->rows = rows;
+	notify_changed();
+}
+
 static void launch(const char *script, tam_exec_done_fn done, void *data)
 {
 	const char *argv[] = {"/bin/bash", "-l", "-s", NULL};
@@ -246,7 +277,7 @@ static bool advance_jobs(void *data)
 		if (!provider->wanted)
 			continue;
 		provider->wanted = false;
-		launch(provider->script, provider_done, provider);
+		launch(provider->script, provider->done ? provider->done : provider_done, provider);
 		if (job)
 			provider->loaded = true;
 	}

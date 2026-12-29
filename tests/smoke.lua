@@ -58,6 +58,8 @@ local function input_proof(variable, value, line)
         env.XDG_DATA_HOME, env.XDG_DATA_DIRS = dir .. "/data", dir .. "/data"
         env.PATH = helpers .. ":" .. env.PATH
         if variable then env[variable] = value end
+        -- About must be longer than the display, on any computer.
+        env["BASH_FUNC_tam-launch-about%%"] = "() { printf 'Fact %s\\n' {1..60}; }"
         local result = P.run({ "sh", runner, test, "--dock", binary, fixture("menu.jsonc"),
             fixture("../preview/tam-pane.lua") }, { env = env, clear_env = true })
         T.eq(result.code, 0, result.stdout .. result.stderr)

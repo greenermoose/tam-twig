@@ -104,7 +104,8 @@ static bool guards_ready(void)
 
 static bool providers_ready(void)
 {
-	return menu_runtime_provider_rows("fonts") && menu_runtime_provider_rows("text-sizes");
+	return menu_runtime_provider_rows("fonts") && menu_runtime_provider_rows("text-sizes") &&
+		menu_runtime_provider_rows("about");
 }
 
 static bool first_font_is(const char *label)
@@ -137,12 +138,18 @@ static void test_runtime(void)
 	menu_runtime_catalog(rows);
 	menu_runtime_provider("fonts", true);
 	menu_runtime_provider("text-sizes", true);
+	g_assert_true(g_setenv("BASH_FUNC_tam-launch-about%%",
+		"() { test \"$1\" = --print && printf 'Kernel: 7\\n'; }", TRUE));
+	menu_runtime_provider("about", true);
 	wait_for(guards_ready, 3000);
 	g_assert_false(menu_visible(rows, menu_runtime_guards(), "no"));
 	/* A group goes with its last visible item. */
 	g_assert_false(menu_visible(rows, menu_runtime_guards(), "group"));
 	g_assert_true(menu_runtime_checked("yes"));
 	wait_for(providers_ready, 4000);
+	tam_jtree *about = menu_runtime_provider_rows("about");
+	g_assert_cmpuint(tam_jtree_array_length(about), ==, 1);
+	g_assert_cmpstr(menu_string(tam_jtree_array_get_idx(about, 0), "label"), ==, "Kernel: 7");
 	tam_jtree *fonts = menu_runtime_provider_rows("fonts");
 	g_assert_cmpuint(tam_jtree_array_length(fonts), ==, 2);
 	tam_jtree *font = tam_jtree_array_get_idx(fonts, 0);
