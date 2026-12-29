@@ -59,7 +59,7 @@ int main(void)
 	assert(got);
 	g_free(got);
 	got = wait_for(wrapped);
-	char *want = g_strdup_printf("-- /usr/bin/gio launch %s\n", entry);
+	char *want = g_strdup_printf("-- sh -c echo ran >%s\n", ran);
 	assert(got && strcmp(got, want) == 0);
 	g_free(got);
 	g_free(want);

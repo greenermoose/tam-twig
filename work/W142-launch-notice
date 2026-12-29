@@ -1,0 +1,38 @@
+W142 LAUNCH NOTICE
+
+Date: 2026-12-29
+Version: 0.4.94
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+GUIDANCE
+
+  Fred: "On slow machines [...] There is absolutely no user feedback between
+  the issuing the chromium command (either by typing it in a terminal or
+  clicking an item on the Go menu)."
+  Fred, of the 150 ms wait after a click: "yes, add removing the timer
+  entirely to the plan"
+
+DONE
+
+  The dock tells tam-pane which program is starting before it starts, so the
+  frame opens on the click. The program gets the launch's ID in its
+  environment. tam-app does the same for what does not come from the dock.
+  Programs start from their Exec line. GIO asked D-Bus to start some of them,
+  and then nobody knew the process.
+  The 150 ms timer before every menu command is gone. Commands start at once.
+  A capture starts when the compositor has confirmed that the menu is off the
+  screen (tam-atom's atom_display_sync). Captures are the commands named
+  tam-capture-*, and entries with "capture": true.
+  The dock writes the commands of the installed programs to
+  ~/.local/state/tamlinux/programs, for tam-pane and tam-clam.
+
+CHECKED
+
+  make test. New: tests/menu-actions-headless.lua (ten captures from the open
+  menu, none with the menu in it; a frame before the program runs) and the
+  "picker" input proof.
+
+NOT DONE
+
+  A program that hands the launch to a running copy and ends at once can show
+  its frame for a moment before the copy's window opens.

@@ -1,0 +1,9 @@
+// The region picker, for the input proof "picker".
+{
+  "apps": {"label": "Apps", "provider": "apps"},
+  "pick": {
+    "label": "Pick",
+    "capture": true,
+    "action": "f=$XDG_RUNTIME_DIR/picked; tam-pick >$f.part 2>/dev/null; echo status=$? >>$f.part; mv $f.part $f"
+  }
+}

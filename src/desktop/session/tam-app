@@ -6,7 +6,30 @@ if [ "$#" -eq 0 ]; then
   echo 'Usage: tam-app -- COMMAND [ARG...]' >&2
   exit 2
 fi
+# TAM_LAUNCH_NAME, _APP_ID and _LABEL say more than the command does when the
+# caller knows it: a wrapper's program, or the page of a web app.
+name=${TAM_LAUNCH_NAME:-${1##*/}}
+app_id=${TAM_LAUNCH_APP_ID:-}
+label=${TAM_LAUNCH_LABEL:-}
+unset TAM_LAUNCH_NAME TAM_LAUNCH_APP_ID TAM_LAUNCH_LABEL
 [ -n "${TAM_PANE_SOCKET:-}" ] || exec "$@"
+# The program's frame opens now (tam-pane's arch/launch.md), unless the caller
+# has opened it: then tam-pane learns the process. The program keeps this
+# process ID through the execs below. An older tam-pane refuses the request.
+case "$name$app_id" in
+  '' | env | *[!A-Za-z0-9._+-]*) ;;
+  *)
+    case "${TAM_LAUNCH_ID:-}" in *[!A-Za-z0-9_-]*) unset TAM_LAUNCH_ID ;; esac
+    launch=$(tam-pane msg launch join ${TAM_LAUNCH_ID:+"id=$TAM_LAUNCH_ID"} \
+      "pid=$$" "name=$name" ${app_id:+"app_id=$app_id"} \
+      ${label:+"label=$label"} 2>/dev/null) || launch=
+    launch=${launch#*id=}
+    if [ -n "$launch" ]; then
+      TAM_LAUNCH_ID=$launch XDG_ACTIVATION_TOKEN=$launch
+      export TAM_LAUNCH_ID XDG_ACTIVATION_TOKEN
+    fi
+    ;;
+esac
 case "${TAM_SESSION_INIT:-}" in
   openrc | runit) exec "$@" ;;
 esac

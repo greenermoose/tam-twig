@@ -99,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/about-text.c src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/about-text.c src/app-launch.c src/launch-notice.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -142,7 +142,7 @@ FORCE:
 
 -include $(wildcard build/dock/*.d)
 
-build/test-app-launch: tests/app-launch.c src/app-launch.c src/app-launch.h $(LIBTAM_LIB)
+build/test-app-launch: tests/app-launch.c src/app-launch.c src/app-launch.h src/launch-notice.c src/launch-notice.h $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
@@ -263,9 +263,10 @@ DOCK_TESTS = \
 	$(foreach s,2048x1152 1280x720 800x600,"$(LUA) tests/bar-fit.lua build/tam-dock $(s)") \
 	"$(LUA) tests/bar-fit.lua build/tam-dock" \
 	$(foreach t,bar-widgets selected version-widget clock-widget weather-widget tides-widget applet keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
-	$(foreach p,base height prompt drag widgets version clock weather tides agents monitor,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
+	$(foreach p,base height prompt drag picker widgets version clock weather tides agents monitor,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
 	"$(LUA) tests/smoke.lua build/tam-dock" \
 	"$(LUA) tests/applet-contract.lua build/tam-dock" \
+	"$(LUA) tests/menu-actions-headless.lua build/tam-dock" \
 	"$(LUA) tests/control-routing.lua build/tam-dock" \
 	"$(LUA) tests/rehearse.lua session build/tam-dock" \
 	$(foreach s,2048x1152 1280x720 800x600,"$(LUA) tests/workshop-headless.lua $(s)") \

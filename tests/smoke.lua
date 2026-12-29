@@ -12,6 +12,8 @@ local PROOFS = {
     { "height", "TAM_DOCK_START_HEIGHT_PROOF", "1", "Start menu fits tall and short outputs" },
     { "prompt", "TAM_DOCK_PROMPT_PROOF", "1", "dock select and input return results and cancel on both edges" },
     { "drag", "TAM_DOCK_DRAG_PROOF", "1", "Meta+left drag moves the dock both ways" },
+    { "picker", "TAM_DOCK_PICKER_PROOF", "1",
+        "the region picker gets the pointer and keyboard from Go on both edges", "picker-menu.jsonc" },
     { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
     { "agents", "TAM_DOCK_AGENTS_FIXTURE", fixture("agents-hover-fixture"),
         "pointer follows the agent tab on both edges" },
@@ -31,7 +33,10 @@ S.test("version and invalid position", function()
     T.ok(P.run({ binary, "--position", "left" }).code ~= 0, "invalid position was accepted")
 end)
 
-local function input_proof(variable, value, line)
+local function input_proof(variable, value, line, menu)
+    if variable == "TAM_DOCK_PICKER_PROOF" and P.run({ "sh", "-c", "command -v tam-pick" }).code ~= 0 then
+        T.skip("tam-pick is not installed")
+    end
     local pane = D.pane()
     local test = os.getenv("TAM_PANE_INPUT_TEST") or "../tam-pane/build/tests/test_input_headless"
     local runner = os.getenv("TAM_PANE_INPUT_RUNNER") or "../tam-pane/tests/run-input-headless.sh"
@@ -53,6 +58,8 @@ local function input_proof(variable, value, line)
             D.checked({ "ln", "-s", D.lets() .. "/tam-lets", helpers .. "/tam-lets" })
         end
         env.TAM_DOCK_WEATHER_BIN = helpers
+        -- No user manager holds a scope for what the picker proof starts.
+        if variable == "TAM_DOCK_PICKER_PROOF" then env.TAM_SESSION_INIT = "openrc" end
         -- The clock's panel is an applet's; an installed tam-lets may be older.
         if variable == "TAM_DOCK_TEST_TIMEZONE" then env.TAMLINUX_BIN = helpers end
         env.TAM_DOCK_TEST_PANE = D.command({ "realpath", pane })
@@ -62,7 +69,7 @@ local function input_proof(variable, value, line)
         if variable then env[variable] = value end
         -- About must be longer than the display, on any computer.
         env["BASH_FUNC_tam-launch-about%%"] = "() { printf 'Fact %s\\n' {1..60}; }"
-        local result = P.run({ "sh", runner, test, "--dock", binary, fixture("menu.jsonc"),
+        local result = P.run({ "sh", runner, test, "--dock", binary, fixture(menu or "menu.jsonc"),
             fixture("../preview/tam-pane.lua") }, { env = env, clear_env = true })
         T.eq(result.code, 0, result.stdout .. result.stderr)
         if line then T.contains(result.stdout, "headless: " .. line) end
@@ -72,7 +79,7 @@ end
 if part then
     for _, proof in ipairs(PROOFS) do
         if proof[1] == part then
-            S.test("input proof: " .. part, function() input_proof(proof[2], proof[3], proof[4]) end)
+            S.test("input proof: " .. part, function() input_proof(proof[2], proof[3], proof[4], proof[5]) end)
             os.exit(S.run() and 0 or 1)
         end
     end

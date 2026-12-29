@@ -14,7 +14,7 @@ enum {
 
 struct go_menu_host {
 	tam_jtree *(*catalog)(void);
-	void (*run_action)(const char *action);
+	void (*run_action)(const char *action, bool capture);
 	void (*close_menu)(void);
 	void (*search_changed)(atom_widget *entry, void *owner);
 	bool (*popup_key_filter)(atom_widget *window, uint32_t code,

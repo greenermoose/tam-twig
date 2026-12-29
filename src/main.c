@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "app-launch.h"
+#include "launch-notice.h"
 #include "applet.h"
 #include "bar-widgets.h"
 #include "clock-widget.h"
@@ -354,9 +355,10 @@ static atom_widget *add_app(atom_widget *parent, const char *id, const char *lab
 
 static void set_menu_route(struct dock *dock, const char *route);
 
-static bool spawn_menu_action_cb(void *data)
+static void spawn_menu_action(void *data)
 {
-	char *action = data;
+	char *action = data, name[64];
+	struct launch_notice notice = {0};
 	const char *argv[] = {"/usr/bin/systemd-run", "--user", "--scope",
 		"--quiet", "--collect", "--slice=app-graphical.slice", "--",
 		"/bin/bash", "-lc", action, NULL};
@@ -366,18 +368,27 @@ static bool spawn_menu_action_cb(void *data)
 	if (g_strcmp0(init, "openrc") == 0 || g_strcmp0(init, "runit") == 0)
 		while (strcmp(*run, "/bin/bash") != 0)
 			run++;
-	if (tam_spawn_detached(run) != 0)
+	/* Its frame opens now; the shell and tam-app come first otherwise. */
+	if (launch_notice_name(action, name, sizeof(name)))
+		launch_notice_send(&notice, name, NULL, NULL);
+	tam_proc_opts_t opts = {.env = notice.id[0] ? notice.env : NULL};
+	if (tam_spawn_detached_opts(run, &opts) != 0) {
 		perror("tam-dock: menu action");
+		launch_notice_end(&notice);
+	}
 	g_free(action);
-	return false;
 }
 
-static void run_menu_action(const char *action)
+/* A capture starts when the compositor says that the menu is off the screen
+ * and has let go of the pointer and the keyboard. Everything else starts at
+ * once. An entry of the user's own says "capture": true. */
+static void run_menu_action(const char *action, bool capture)
 {
 	char *copy = g_strdup(action);
+	capture = capture || g_str_has_prefix(action, "tam-capture-");
 	close_menu();
-	if (!atom_loop_timer(atom_main_loop(), 150, spawn_menu_action_cb, copy))
-		spawn_menu_action_cb(copy);
+	if (!capture || atom_display_sync(spawn_menu_action, copy) != 0)
+		spawn_menu_action(copy);
 }
 
 static tam_jtree *go_menu_catalog(void)
@@ -743,7 +754,8 @@ static bool open_menu_route_mode(const char *input, const char *focused,
 	const char *target = string(member(menu_data, route), "target");
 	const char *action = string(member(menu_data, route), "action");
 	if (*action) {
-		run_menu_action(action);
+		run_menu_action(action, tam_jtree_get_boolean(
+			member(member(menu_data, route), "capture")));
 		return true;
 	}
 	if (*target)
@@ -3325,6 +3337,8 @@ int main(int argc, char **argv)
 				.popup_key_filter = popup_key_filter,
 			};
 			go_menu_init(&go_host);
+			if (control)
+				atom_loop_defer(atom_main_loop(), app_launch_first_list, NULL);
 			menu_runtime_start(menu_results_changed);
 			bar_widgets_start();
 			version_widget_start();

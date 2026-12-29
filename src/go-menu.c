@@ -289,6 +289,7 @@ static void go_load_apps(void)
 		app->words = g_string_free(words, FALSE);
 		g_ptr_array_add(go.apps, app);
 	}
+	app_launch_list(apps);
 	g_list_free_full(apps, g_object_unref);
 }
 
@@ -882,6 +883,11 @@ static void go_navigate(const char *route)
 
 /* ------------------------------------------------------ picking and keys */
 
+static bool go_is_capture(const char *id)
+{
+	return tam_jtree_get_boolean(member(member(catalog_rows(), id), "capture"));
+}
+
 static void go_pick(const struct go_row *row)
 {
 	if (!go_can_pick(row))
@@ -894,7 +900,7 @@ static void go_pick(const struct go_row *row)
 		host.close_menu();
 		break;
 	case GO_COMMAND:
-		host.run_action(id);
+		host.run_action(id, false);
 		break;
 	case GO_ACTION:
 		if (strcmp(id, "about") == 0) { /* found by a search: a section here */
@@ -907,11 +913,13 @@ static void go_pick(const struct go_row *row)
 			if (go.target.search && *go.target.search)
 				atom_focus(*go.target.search);
 		} else {
-			host.run_action(jstr(member(catalog_rows(), id), "action"));
+			host.run_action(jstr(member(catalog_rows(), id), "action"),
+				go_is_capture(id));
 		}
 		break;
 	case GO_CONFIRM:
-		host.run_action(jstr(member(catalog_rows(), go.confirm), "action"));
+		host.run_action(jstr(member(catalog_rows(), go.confirm), "action"),
+			go_is_capture(go.confirm));
 		break;
 	case GO_CANCEL:
 		g_clear_pointer(&go.confirm, g_free);

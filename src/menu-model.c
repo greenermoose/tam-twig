@@ -136,6 +136,9 @@ static bool valid_row(const char *id, tam_jtree *row)
 		} else if (strcmp(field, "aliases") == 0) {
 			if (!valid_string(value, 256))
 				return false;
+		} else if (strcmp(field, "capture") == 0) {
+			if (!tam_jtree_is_type(value, TAM_JTREE_BOOL))
+				return false;
 		} else if (!g_strv_contains(fields, field) || !valid_string(value, 16384)) {
 			return false;
 		}
