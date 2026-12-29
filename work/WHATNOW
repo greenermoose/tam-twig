@@ -4,7 +4,7 @@ Updated: 2026-12-29, with W142
 
 STATE
 
-  W142 on dev (0.4.94): a program picked in Go shows its window's frame at
+  W142 on dev (0.4.95): a program picked in Go shows its window's frame at
   once, and menu commands no longer wait 150 ms. Needs tam-atom 0.6.30;
   the frame needs tam-pane 0.9.31. Fred has not tried it.
 

@@ -32,6 +32,11 @@ CHECKED
   menu, none with the menu in it; a frame before the program runs) and the
   "picker" input proof.
 
+LATER THE SAME DAY (0.4.95)
+
+  A terminal program is announced by the name of its desktop entry
+  (htop.desktop), so that typing its command opens no frame.
+
 NOT DONE
 
   A program that hands the launch to a running copy and ends at once can show

@@ -127,7 +127,9 @@ bool app_launch(const char *id, bool in_session)
 		g_ptr_array_add(argv, NULL);
 		struct launch_notice notice = {0};
 		if (words && in_session) {
-			char *name = command_name(app, words);
+			/* The window is the terminal's: typed at a prompt, the same
+			 * command opens none, so it is not known by its own name. */
+			char *name = terminal ? g_strdup(id) : command_name(app, words);
 			char *app_id = terminal ? NULL : window_app_id(app);
 			launch_notice_send(&notice, name, app_id,
 				g_app_info_get_display_name(G_APP_INFO(app)));
