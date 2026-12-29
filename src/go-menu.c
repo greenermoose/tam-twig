@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "go-private.h"
+#include "about-panel.h"
 
 struct go_menu_host go_host;
 struct go_state go = {
@@ -175,6 +176,11 @@ static void go_draw_row(atom_widget *w, struct atom_surface *s, struct atom_rect
 			row->kind == GO_HEADING ? atom_widget_color(w, "accent") : muted);
 		return;
 	}
+	if (row->kind == GO_FACT) {
+		about_draw_fact(w, s, r, row->key, row->value ? row->value : row->label,
+			row->glyph, row->continuation, go.about_key_w);
+		return;
+	}
 	go_draw_back(w, s, r, selected, hover);
 	bool question = row->kind == GO_CONFIRM;
 	atom_color ink = question ? atom_widget_color(w, "danger") :
@@ -209,6 +215,12 @@ static void go_draw_row(atom_widget *w, struct atom_surface *s, struct atom_rect
 static void go_draw_list(atom_widget *w, struct atom_surface *s, struct atom_rect area, void *data)
 {
 	(void)data;
+	go.about_key_w = 0;
+	if (go.target.route && *go.target.route && strcmp(*go.target.route, "about") == 0) {
+		struct atom_font *f = atom_widget_font(w, ATOM_FONT_SANS, 14);
+		go.about_key_w = about_key_column_width(w, menu_runtime_provider_rows("about"),
+			f, area.w);
+	}
 	int y = 0;
 	for (size_t i = 0; go.rows && i < go.rows->len; i++) {
 		struct go_row *row = go_at(go.rows, i);
@@ -273,10 +285,20 @@ static void go_add_about(GPtrArray *rows)
 		tam_jtree *fact = tam_jtree_array_get_idx(facts, i);
 		bool heading = tam_jtree_get_boolean(go_member(fact, "heading"));
 		const char *glyph = go_jstr(fact, "glyph");
+		const char *key = go_jstr(fact, "key");
+		const char *value = go_jstr(fact, "value");
+		const char *label = go_jstr(fact, "label");
 		struct go_row *row = go_add(rows, heading ? GO_HEADING : GO_FACT, "",
-			go_jstr(fact, "label"), "");
+			label, "");
 		if (*glyph)
 			row->glyph = g_strdup(glyph);
+		if (*key)
+			row->key = g_strdup(key);
+		if (*value)
+			row->value = g_strdup(value);
+		else if (!heading)
+			row->value = g_strdup(label);
+		row->continuation = tam_jtree_get_boolean(go_member(fact, "continuation"));
 	}
 }
 
@@ -672,9 +694,9 @@ static size_t go_hit(atom_widget *w, const struct atom_canvas_input *in)
 static bool go_heading_right(const struct atom_canvas_input *in, bool back)
 {
 	struct go_row *from = go_at(go.side_rows, go.from);
-	if (back || !from || !go.section || strcmp(from->id, go.section))
+	if (!from || !go.section || strcmp(from->id, go.section))
 		return false;
-	return (in->x - go.from_x) * 5 >= abs(in->y - go.from_y) * 2;
+	return dock_heading_right(go.from_x, go.from_y, in->x, in->y, back);
 }
 
 /* Pointing at a rail item shows its section, with no click. Only a pointer

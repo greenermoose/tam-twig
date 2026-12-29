@@ -99,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/about-text.c src/app-launch.c src/launch-notice.c src/dock-data.c \
+SOURCES = src/about-text.c src/about-panel.c src/app-launch.c src/launch-notice.c src/dock-data.c \
   src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c \
   src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c \
   src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c \

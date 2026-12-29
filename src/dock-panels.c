@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "dock-private.h"
+#include "about-panel.h"
 #include "go-menu.h"
 #include "clock-widget.h"
 #include "keyboard-widget.h"
@@ -171,16 +172,6 @@ void size_card(struct dock *dock, int width, int height)
 		atom_min_size(dock->menu_parent, width, height);
 }
 
-/* All of a scrolled page, or as much as the display has room for. */
-static void fit_card(struct dock *dock, atom_widget *page, int width)
-{
-	const long px = MAX(1, atom_widget_px(dock->window, 1000));
-	const long room = dock->menu_output.height * 1000L / px - BAR_HEIGHT;
-	const long need = atom_widget_content_height(page, (int)((width - 16) * px / 1000)) *
-		1000L / px + 17;
-	size_card(dock, width, (int)MIN(need, room));
-}
-
 static void back_to_system(atom_widget *button, void *data)
 {
 	(void)button;
@@ -291,8 +282,47 @@ bool fill_system_item(struct dock *dock, atom_widget *col, enum system_item item
 		[SYSTEM_NOTIFY] = PANEL_NOTIFY, [SYSTEM_TRAY] = PANEL_TRAY,
 		[SYSTEM_POWER] = PANEL_POWER,
 	};
+	if (item == SYSTEM_ABOUT)
+		return about_panel_add(col) != NULL;
 	return item == SYSTEM_KEYBOARD ? keyboard_page(dock, col) :
 		fill_panel(dock, col, kinds[item]);
+}
+
+static void open_applet_button(atom_widget *button, void *data)
+{
+	(void)button;
+	size_t packed = GPOINTER_TO_SIZE(data);
+	struct dock *dock = &docks[packed / SYSTEM_ITEMS];
+	enum system_item item = (enum system_item)(packed % SYSTEM_ITEMS);
+	open_applet(dock, system_item_applet(item), dock->menu_x, false, true);
+}
+
+static bool fill_system_rail_item(atom_widget *col, enum system_item item, void *data)
+{
+	struct dock *dock = data;
+	dock->picked = item;
+	const int applet = system_item_applet(item);
+	if (applet < 0)
+		return fill_system_item(dock, col, item);
+	char text[192];
+	snprintf(text, sizeof(text), "%s  %s", system_item_glyph(item), system_item_name(item));
+	atom_style(atom_label_add(col, text), "title");
+	system_item_state(item, text, sizeof(text));
+	if (*text) {
+		atom_widget *state = atom_label_add(col, text);
+		atom_label_wrap_set(state, true);
+		atom_style(state, "small");
+	}
+	snprintf(text, sizeof(text), "Open %s", system_item_name(item));
+	size_t packed = (size_t)(dock - docks) * SYSTEM_ITEMS + (size_t)item;
+	return dock_button_add(col, text, open_applet_button, GSIZE_TO_POINTER(packed)) != NULL;
+}
+
+static bool system_key_filter(atom_widget *window, uint32_t code,
+	unsigned mods, const char *keysym, bool pressed, void *data)
+{
+	popup_key_filter(window, code, mods, keysym, pressed, data);
+	return system_panel_key(code, mods, pressed);
 }
 
 void pick_system_item(enum system_item item, void *data)
@@ -304,6 +334,8 @@ void pick_system_item(enum system_item item, void *data)
 		open_applet(dock, applet, dock->menu_x, false, true);
 		return;
 	}
+	if (system_panel_select(item))
+		return;
 	atom_widget *col = panel_page(dock, true);
 	if (!col || !fill_system_item(dock, col, item))
 		close_menu();
@@ -335,8 +367,8 @@ static bool left_the_bar(const struct dock *dock, const char *id)
 	return false;
 }
 
-/* The gear's page. It has every control, and whatever the bar has no room
- * for. */
+/* The gear's page. It has every control, whatever the bar has no room for,
+ * indicators pinned at the bottom of the left rail, and About last. */
 void show_system(struct dock *dock)
 {
 #ifdef DOCK_DESIGNS
@@ -345,46 +377,86 @@ void show_system(struct dock *dock)
 		return;
 	}
 #endif
-	/* The keyboard's page has a filter of its own. */
 	if (dock->menu)
-		atom_win_key_filter_set(dock->menu, popup_key_filter, dock);
+		atom_win_key_filter_set(dock->menu, system_key_filter, dock);
 	atom_widget *col = panel_page(dock, false);
-	bool extra[SYSTEM_ITEMS] = {0};
-	for (size_t i = SYSTEM_WEATHER; i < SYSTEM_ITEMS; i++)
-		extra[i] = left_the_bar(dock, applet_id(system_item_applet(i)));
-	size_card(dock, system_width(dock), 0);
-	/* Taller than a small display, it scrolls; the keyboard goes along. */
-	atom_widget *scroller = col ? atom_scroller_add(col) : NULL;
-	atom_widget *page = scroller ? atom_box_add(scroller, ATOM_VERTICAL) : NULL;
-	atom_expand(scroller, 1, 1);
-	atom_box_padding_set(page, 0);
-	atom_box_spacing_set(page, 4);
-	if (!page || !system_panel(page, system_width(dock), extra, dock->picked, pick_system_item, dock)) {
+	if (!col) {
 		close_menu();
 		return;
 	}
+	bool extra[SYSTEM_ITEMS] = {0};
+	for (size_t i = SYSTEM_WEATHER; i < SYSTEM_ABOUT; i++)
+		extra[i] = left_the_bar(dock, applet_id(system_item_applet(i)));
+
+	GArray *displaced = g_array_new(FALSE, FALSE, sizeof(struct system_extra));
+	GPtrArray *owned_names = g_ptr_array_new_with_free_func(g_free);
 	for (size_t i = 0; i < dock->control_count; i++) {
 		const char *id = dock->controls[i];
-		if (dock->control_displaced[i] && !strcmp(id, "fred.clock"))
-			system_panel_button(clock_label(), "Calendar", calendar_from_system, dock);
-		if (dock->control_displaced[i] && !strcmp(id, "fred.tamversion"))
-			system_panel_button("Tamlinux version", "Version", version_from_system, dock);
-		GDesktopAppInfo *app = dock->control_displaced[i] ? pin_info(id) : NULL;
+		if (!dock->control_displaced[i])
+			continue;
+		if (!strcmp(id, "fred.clock")) {
+			struct system_extra item = {
+				.name = "Calendar",
+				.glyph = "\xf3\xb0\x83\xad", /* 󰃭 */
+				.detail = clock_label(),
+				.action_label = "Open Calendar",
+				.cb = calendar_from_system,
+				.data = dock,
+			};
+			g_array_append_val(displaced, item);
+			continue;
+		}
+		if (!strcmp(id, "fred.tamversion")) {
+			struct system_extra item = {
+				.name = "Version",
+				.glyph = "\xf3\xb0\x8b\xbc", /* 󰋼 */
+				.detail = "Tamlinux version notes and components",
+				.action_label = "Open Version",
+				.cb = version_from_system,
+				.data = dock,
+			};
+			g_array_append_val(displaced, item);
+			continue;
+		}
+		GDesktopAppInfo *app = pin_info(id);
 		if (!app)
 			continue;
-		const char *name = g_app_info_get_display_name(G_APP_INFO(app));
-		system_panel_button(name, name, desktop_launch, (void *)(id + 4));
+		char *name = g_strdup(g_app_info_get_display_name(G_APP_INFO(app)));
+		g_ptr_array_add(owned_names, name);
+		struct system_extra item = {
+			.name = name,
+			.glyph = "",
+			.detail = "Pinned program",
+			.cb = desktop_launch,
+			.data = (void *)(id + 4),
+		};
+		g_array_append_val(displaced, item);
 		g_object_unref(app);
 	}
-	/* Recording, reminder, night light, silence and stay awake. */
-	atom_widget *line = atom_box_add(page, ATOM_HORIZONTAL);
-	atom_style(line, "card");
-	atom_box_padding_set(line, 4);
-	bar_widgets_add(line, "tamlinux.indicators", "", NULL, show_recording, dock);
-	bar_widgets_refresh(true);
+
+	const int width = system_width(dock);
+	const long px = MAX(1, atom_widget_px(dock->window, 1000));
+	const long room = dock->menu_output.height > 0 ?
+		dock->menu_output.height * 1000L / px - BAR_HEIGHT - 16 : SYSTEM_HEIGHT;
+	const int height = (int)CLAMP(room, 240, SYSTEM_HEIGHT);
+	size_card(dock, width, height);
+
+	atom_widget *footer = NULL;
+	bool ok = system_panel(col, width, height, extra,
+		(const struct system_extra *)displaced->data, displaced->len,
+		dock->picked, fill_system_rail_item, pick_system_item, &footer, dock);
+	g_array_free(displaced, TRUE);
+	g_ptr_array_free(owned_names, TRUE);
+	if (!ok) {
+		close_menu();
+		return;
+	}
+	if (footer) {
+		bar_widgets_add(footer, "tamlinux.indicators", "", NULL, show_recording, dock);
+		bar_widgets_refresh(true);
+	}
 	watch_display();
-	fit_popup(dock, system_width(dock));
-	fit_card(dock, page, system_width(dock));
+	fit_popup(dock, width);
 }
 
 atom_widget *register_panel(struct dock *dock, atom_widget *widget,

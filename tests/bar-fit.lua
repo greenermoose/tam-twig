@@ -9,7 +9,7 @@ local S = T.suite("bar-fit")
 local STOCK = P.read(here .. "/../data/dock-layout.json")
 local NEVER_LEAVES = { "workspaces", "go", "clock", "version", "system" }
 local CONTROLS = { "Network", "Bluetooth", "Sound", "Keyboard", "Display", "Notifications",
-    "Tray icons", "Battery" }
+    "Tray icons", "Battery", "About" }
 local WIDGETS = { "weather", "tides", "agents", "sysinfo", "network", "bluetooth", "audio",
     "display", "tray", "power" }
 
@@ -92,13 +92,13 @@ for _, size in ipairs(sizes) do
                 local page = h.page()
                 h.wait("the gear is not marked", function() return h.shell("selected") == "HEADLESS-1=system" end)
                 for _, name in ipairs(CONTROLS) do T.contains(page, ", " .. name .. ", ") end
+                T.ok(page:find(", About, $") ~= nil, "About must be last in" .. page)
                 for name, id in pairs(applets) do
                     T.eq(page:find(", " .. name .. ", ", 1, true) ~= nil, not h.has(id), name .. " in" .. page)
                 end
                 for _, name in ipairs(CONTROLS) do
-                    T.eq(h.shell("systemPick", name), "panel", name)
+                    T.eq(h.shell("systemPick", name), "page", name)
                     T.eq(h.shell("selected"), "HEADLESS-1=system", name)
-                    T.eq(h.shell("systemBack"), "page", "back from " .. name)
                 end
                 T.eq(h.shell("systemPick", "System information"), "applet")
                 T.eq(h.shell("selected"), "HEADLESS-1=system")
@@ -170,8 +170,10 @@ if not arg[2] then
             T.ok(not h.has("fred.weather"))
             local page = h.page()
             T.contains(page, ", Network, ")
+            T.contains(page, ", About, ")
             T.eq(page:find("System information", 1, true), nil)
-            T.eq(h.shell("systemPick", "Display"), "panel")
+            T.eq(h.shell("systemPick", "Display"), "page")
+            T.eq(h.shell("systemPick", "About"), "page")
         end)
     end)
 

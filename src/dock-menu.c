@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "dock-private.h"
+#include "about-panel.h"
 #include "app-launch.h"
 #include "launch-notice.h"
 #include "clipboard-history.h"
@@ -157,10 +158,13 @@ tam_jtree *go_menu_catalog(void)
 void menu_results_changed(void)
 {
 	struct dock *dock = open_menu;
-	if (!dock || !dock->menu_search)
+	if (!dock)
 		return;
-	go_menu_rebuild(dock, atom_entry_text_get(dock->menu_search));
-	atom_focus(dock->menu_search);
+	if (dock->menu_search) {
+		go_menu_rebuild(dock, atom_entry_text_get(dock->menu_search));
+		atom_focus(dock->menu_search);
+	}
+	about_panel_refresh();
 }
 
 void search_changed(atom_widget *entry, void *data)

@@ -4,7 +4,9 @@
 
 #include <tam_jtree.h>
 
-/* The message of tam-launch-about --print as rows for the Go menu. Each has
- * a "label", and "heading" true or, where the message has one, a "glyph". */
+/* The message of tam-launch-about --print as rows for the About panels.
+ * Each has a "label". Headings have "heading": true. Fact rows have "value",
+ * and where available "key" and "glyph". Consecutive rows sharing a key omit
+ * "key" and "glyph" and set "continuation": true so they group cleanly. */
 tam_jtree *about_text_rows(const char *text);
 #endif

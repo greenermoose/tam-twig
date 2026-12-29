@@ -150,6 +150,8 @@ static void test_runtime(void)
 	tam_jtree *about = menu_runtime_provider_rows("about");
 	g_assert_cmpuint(tam_jtree_array_length(about), ==, 1);
 	g_assert_cmpstr(menu_string(tam_jtree_array_get_idx(about, 0), "label"), ==, "Kernel: 7");
+	g_assert_cmpstr(menu_string(tam_jtree_array_get_idx(about, 0), "key"), ==, "Kernel");
+	g_assert_cmpstr(menu_string(tam_jtree_array_get_idx(about, 0), "value"), ==, "7");
 	tam_jtree *fonts = menu_runtime_provider_rows("fonts");
 	g_assert_cmpuint(tam_jtree_array_length(fonts), ==, 2);
 	tam_jtree *font = tam_jtree_array_get_idx(fonts, 0);

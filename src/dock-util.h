@@ -7,8 +7,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+static inline bool dock_heading_right(int from_x, int from_y, int x, int y, bool back)
+{
+	return !back && (x - from_x) * 5 >= abs(y - from_y) * 2;
+}
 
 static inline atom_widget *dock_button_add(atom_widget *parent, const char *text,
 	atom_cb cb, void *data)

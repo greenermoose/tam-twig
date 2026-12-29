@@ -415,7 +415,7 @@ bool handle_shell_cmd(const char *focused, int argc,
 				break;
 			}
 		g_strlcpy(reply, applet_dock ? "applet" : !open_menu ? "closed" :
-			open_menu->from_system ? "panel" : "page", reply_size);
+			system_panel_open() ? "page" : open_menu->from_system ? "panel" : "page", reply_size);
 		return true;
 	}
 	if (strcmp(method, "systemBack") == 0) {

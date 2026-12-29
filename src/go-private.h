@@ -8,6 +8,7 @@
 #include "go-menu.h"
 
 #include "app-launch.h"
+#include "dock-util.h"
 #include "menu-model.h"
 #include "menu-runtime.h"
 
@@ -49,7 +50,8 @@ struct go_row {
 	enum go_kind kind;
 	char *id; /* menu id, desktop id, or a provider's command */
 	char *label, *where, *glyph, *icon;
-	bool checked;
+	char *key, *value;
+	bool checked, continuation;
 	int score;
 };
 
@@ -67,6 +69,7 @@ struct go_state {
 	GPtrArray *rows, *side_rows, *apps;
 	size_t selected, hover, side_hover;
 	int read; /* how far the keys scrolled rows that cannot be picked */
+	int about_key_w;
 	bool on_side, busy;
 	char *section, *confirm, *query;
 	uint32_t repeat_key;

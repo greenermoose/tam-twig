@@ -30,6 +30,8 @@ void go_row_free(void *data)
 	g_free(row->where);
 	g_free(row->glyph);
 	g_free(row->icon);
+	g_free(row->key);
+	g_free(row->value);
 	g_free(row);
 }
 
