@@ -9,7 +9,7 @@ end
 local runtime = assert(os.getenv("XDG_RUNTIME_DIR"))
 if arg[0]:match("[^/]+$") == "tam-pane" then
     if arg[1] == "msg" and arg[2] == "desktop" and exists(runtime .. "/dock-tags-invalid") then
-        print("desktop\tO\t9\t2\t512\t0")
+        print("desktop\tW\t9\t2\t512\t0")
         return
     end
     local ffi = require("ffi")

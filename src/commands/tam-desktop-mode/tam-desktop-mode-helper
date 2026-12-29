@@ -604,7 +604,7 @@ local function ensure_tam_pane_independent()
   if not is_tam_pane() then return end
   for _ = 1, 3 do
     local mode, outputs = tam_pane_desktop_mode()
-    if outputs < 2 or mode == "" or mode == "-" or mode == "O" then return end
+    if outputs < 2 or mode == "" or mode == "-" or mode == "W" then return end
     local res = run_named("desktop-cycle")
     if res.code ~= 0 then return end
   end

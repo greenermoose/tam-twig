@@ -253,7 +253,7 @@ local CFG3 = table.concat({
   'tp.monitor{ output = "HEADLESS-3", mode = "1920x1080@60", position = "2560x0", scale = 1.5 }',
 }, "\n") .. "\n"
 
-S.test("native set mirror omarchy and previews", function()
+S.test("native set mirror wend and previews", function()
   T.with_tempdir(function(td)
     local sess = Session.new(td, CFG3, 3)
     local ok, err = pcall(function()
@@ -282,8 +282,8 @@ S.test("native set mirror omarchy and previews", function()
       T.eq(mask_to_tag(tags["HEADLESS-2"].view), 3)
       T.eq(mask_to_tag(tags["HEADLESS-3"].view), 3)
       sess:pane_checked("desktop", "cycle")
-      local snap_o = parse_desktop(sess:pane_checked("desktop").stdout)
-      T.eq(snap_o.mode, "O"); T.eq(snap_o.count, 9)
+      local snap_w = parse_desktop(sess:pane_checked("desktop").stdout)
+      T.eq(snap_w.mode, "W"); T.eq(snap_w.count, 9)
       sess:pane_checked("desktop", "select", "7", "HEADLESS-2")
       tags = parse_tags(sess:pane_checked("tags").stdout)
       T.eq(mask_to_tag(tags["HEADLESS-2"].view), 7)

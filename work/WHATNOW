@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-29, with W143
+Updated: 2026-12-29, with W144
 
 STATE
+
+  W144 on dev (0.4.97): the dock shows S, M or W and calls the third mode
+  Wend; tam-desktop-mode checks for W. Needs tam-pane 0.9.34. make test
+  stops only at the smoke proof "widgets", which failed before; the later
+  session checks pass when run alone. Fred has not tried it.
 
   W143 on dev (0.4.96): a program in ~/.local/bin is used until it is
   removed, in the dock, the services and the session. Needs libtam 0.56.1

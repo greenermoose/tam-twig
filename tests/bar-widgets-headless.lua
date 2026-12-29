@@ -97,7 +97,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             end, 5)
             T.ok(rows, "dock did not log row choices for narrow output")
 
-            -- Cycle desktop modes S -> M -> O -> S while dock is live and verify focus flags
+            -- Cycle desktop modes S -> M -> W -> S while dock is live and verify focus flags
             local snap = pane_msg("desktop")
             T.contains(snap, "desktop\tS\t4\t2\t")
             T.ok(snap:find("output\tHEADLESS%-1\t1\t[0-3]\n") and snap:find("output\tHEADLESS%-2\t1\t[0-3]\n"),
@@ -105,7 +105,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             pane_msg("desktop", "cycle")
             T.contains(pane_msg("desktop"), "desktop\tM\t9\t2\t")
             pane_msg("desktop", "cycle")
-            T.contains(pane_msg("desktop"), "desktop\tO\t9\t2\t")
+            T.contains(pane_msg("desktop"), "desktop\tW\t9\t2\t")
             pane_msg("desktop", "cycle")
             T.contains(pane_msg("desktop"), "desktop\tS\t4\t2\t")
 

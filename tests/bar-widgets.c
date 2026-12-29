@@ -97,7 +97,7 @@ static void test_parse_desktop_modes_and_rejection(void)
 	free_desktop(desktop);
 	desktop = NULL;
 
-	/* Mirror 'M' and Omarchy 'O' on 2 outputs */
+	/* Mirror 'M' and Wend 'W' on 2 outputs */
 	struct desktop_state *mir = parse_desktop(
 		"desktop\tM\t9\t2\t3\t0\n"
 		"output\tDP-1\t2\n"
@@ -105,22 +105,22 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(mir != NULL && mir->mode == 'M' && mir->count == 9);
 	free_desktop(mir);
 
-	struct desktop_state *oma = parse_desktop(
-		"desktop\tO\t9\t2\t3\t0\n"
+	struct desktop_state *wend = parse_desktop(
+		"desktop\tW\t9\t2\t3\t0\n"
 		"output\tDP-1\t1\n"
 		"output\tDP-2\t4\n");
-	assert(oma != NULL && oma->mode == 'O' && oma->count == 9);
-	free_desktop(oma);
+	assert(wend != NULL && wend->mode == 'W' && wend->count == 9);
+	free_desktop(wend);
 
 	/* Reject invalid snapshots */
 	assert(parse_desktop("desktop\tX\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	assert(parse_desktop("desktop\t-\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	assert(parse_desktop("desktop\tS\t9\t3\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\noutput\tDP-3\t1\n") == NULL);
-	assert(parse_desktop("desktop\tO\t9\t2\t512\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
+	assert(parse_desktop("desktop\tW\t9\t2\t512\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	/* Duplicate output and out-of-range focus flags rejected */
-	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-1\t1\n") == NULL);
-	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\t4\noutput\tDP-2\t1\t0\n") == NULL);
-	assert(parse_desktop("desktop\tO\t9\t2\t0\t0\noutput\tDP-1\t1\tx\noutput\tDP-2\t1\t0\n") == NULL);
+	assert(parse_desktop("desktop\tW\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-1\t1\n") == NULL);
+	assert(parse_desktop("desktop\tW\t9\t2\t0\t0\noutput\tDP-1\t1\t4\noutput\tDP-2\t1\t0\n") == NULL);
+	assert(parse_desktop("desktop\tW\t9\t2\t0\t0\noutput\tDP-1\t1\tx\noutput\tDP-2\t1\t0\n") == NULL);
 }
 
 static void test_parse_tags_legacy(void)

@@ -200,7 +200,7 @@ static struct desktop_state *parse_desktop(const char *text)
 	g_auto(GStrv) header = g_strsplit(lines[0], "\t", -1);
 	unsigned outputs, count, occupied, omitted;
 	if (g_strv_length(header) != 6 || strcmp(header[0], "desktop") ||
-	    strlen(header[1]) != 1 || !strchr("-SMO", header[1][0]) ||
+	    strlen(header[1]) != 1 || !strchr("-SMW", header[1][0]) ||
 	    !mask_read(header[2], &count) || count == 0 || count > TAG_COUNT ||
 	    !mask_read(header[3], &outputs) || outputs > MAX_TAG_ROWS ||
 	    !mask_read(header[4], &occupied) || !mask_read(header[5], &omitted))
@@ -723,7 +723,7 @@ static void update_view(struct view *view)
 		atom_visible_set(view->mode_button, show_mode);
 		if (show_mode) {
 			const char *name = desktop->mode == 'S' ? "Set Mode" :
-				desktop->mode == 'M' ? "Mirror Mode" : "Omarchy Mode";
+				desktop->mode == 'M' ? "Mirror Mode" : "Wend Mode";
 			char label[] = { desktop->mode, '\0' };
 			atom_button_text_set(view->mode_button, label);
 			atom_tooltip_set(view->mode_button, name);

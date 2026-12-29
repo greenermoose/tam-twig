@@ -128,7 +128,7 @@ T("set mode maps requested staging tag to the focused output", function()
   local mirror = TB._parse_pane_desktop(
     "desktop\tM\t9\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
   local indep = TB._parse_pane_desktop(
-    "desktop\tO\t9\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
+    "desktop\tW\t9\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
   local single = TB._parse_pane_desktop(
     "desktop\t-\t9\t1\t1\t0\noutput\tDP-1\t1\n")
   H.eq(TB._resolve_staging_tag(9, mirror, "DP-1"), 9)
