@@ -1,64 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#define _GNU_SOURCE
-#include "bluetooth-widget.h"
-#include "dock-util.h"
-#include "dock-data.h"
-#include <sys/param.h>
-#include "dock-bus.h"
+#include "bluetooth-private.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <tam.h>
-
-#define BLUETOOTH_VERSION "0.3.4"
-#define STATUS_POLL_MS 4000
-#define PANEL_POLL_MS 1500
-#define DISCOVERY_RETRY_MS 1000
-#define PHRASE_MS 2800
-#define PENDING_TIMEOUT_MS 20000
-#define AUDIO_RETRY_MS 500
-#define AUDIO_RETRY_MAX 8
-#define OUTPUT_LIMIT 65536
-#define DEVICE_LIMIT 128
-
-enum job_kind {
-	JOB_NONE = 0,
-	JOB_ACTION,
-	JOB_AUDIO,
-	JOB_LAST = JOB_AUDIO
-};
-
-struct bt_device {
-	char address[32];
-	char path[256];
-	char name[256];
-	bool connected;
-	bool paired;
-	bool trusted;
-	bool battery_available;
-	int battery_percent;
-	char pending[16]; /* connecting|disconnecting|forgetting */
-};
-
-struct panel_view {
-	atom_widget *root;
-	atom_widget *content;
-	atom_widget *phrase_label;
-	void (*close_cb)(void);
-	int poll_timer;
-	int phrase_timer;
-	int discovery_timer;
-	int pending_timer;
-	int audio_timer;
-	size_t phrase_index;
-	bool owes_discovery_stop;
-	char audio_address[32];
-	char audio_name[256];
-	int audio_attempts;
-};
+struct bluetooth_state bluetooth;
 
 static const char *const phrases[] = {
 	"Untangling wires", "Streaming vikings", "Pairing mysteries",
@@ -66,36 +9,9 @@ static const char *const phrases[] = {
 	"Wrangling codecs", "Polishing packets"
 };
 
-static void (*changed_cb)(void);
-static bool enabled;
-static bool offline;
-static bool adapter_present;
-static bool powered;
-static bool discovering;
-static char adapter_address[32];
-static char *tooltip;
-static char glyph_buf[16];
-static dock_list *devices;
-static struct panel_view *open_panel;
-static tam_exec_proc_t *jobs[JOB_LAST + 1];
-static int status_timer;
-static char *spawn_count_env;
-static struct dock_bus bluez;
-static char *bluez_owner;
-static char adapter_path[256];
-static bool pairable, snapshot_dirty;
-static tam_dbus_id_t snapshot, changes, objects, device_call, scan_call;
-static char target_path[256], target_address[32], scan_adapter[256];
-static bool scan_wanted, scan_started, changed_pairable;
-
-#define BLUEZ_ADAPTER "org.bluez.Adapter1"
-#define BLUEZ_DEVICE "org.bluez.Device1"
-#define BLUEZ_BATTERY "org.bluez.Battery1"
-#define OBJECT_MANAGER "org.freedesktop.DBus.ObjectManager"
-
 /* ---------- pure helpers (unit-tested) ---------- */
 
-static bool is_uuid_like(const char *value)
+bool bluetooth_is_uuid_like(const char *value)
 {
 	if (!value || !*value)
 		return false;
@@ -128,7 +44,7 @@ static bool is_uuid_like(const char *value)
 	return false;
 }
 
-static bool is_address_like(const char *value)
+bool bluetooth_is_address_like(const char *value)
 {
 	if (!value)
 		return false;
@@ -146,7 +62,7 @@ static bool is_address_like(const char *value)
 	return true;
 }
 
-static bool valid_address(const char *value)
+bool bluetooth_valid_address(const char *value)
 {
 	if (!value || strlen(value) != 17)
 		return false;
@@ -161,17 +77,17 @@ static bool valid_address(const char *value)
 	return true;
 }
 
-static bool has_human_name(const char *name)
+bool bluetooth_has_human_name(const char *name)
 {
 	const char *label = name ? name : "";
 	while (*label && ascii_space(*label))
 		label++;
 	if (!*label)
 		return false;
-	return !is_uuid_like(label) && !is_address_like(label);
+	return !bluetooth_is_uuid_like(label) && !bluetooth_is_address_like(label);
 }
 
-static const char *device_label(const struct bt_device *dev)
+const char *bluetooth_device_label(const struct bt_device *dev)
 {
 	if (!dev)
 		return "";
@@ -182,10 +98,10 @@ static int cmp_device_label(const void * a, const void * b)
 {
 	const struct bt_device *const *da = a;
 	const struct bt_device *const *db = b;
-	return dock_ascii_compare(device_label(*da), device_label(*db));
+	return dock_ascii_compare(bluetooth_device_label(*da), bluetooth_device_label(*db));
 }
 
-static const char *bluetooth_icon(bool present, bool on, bool has_connected)
+const char *bluetooth_icon(bool present, bool on, bool has_connected)
 {
 	if (!present)
 		return "";
@@ -196,7 +112,7 @@ static const char *bluetooth_icon(bool present, bool on, bool has_connected)
 	return BLUETOOTH_GLYPH_ON;
 }
 
-static const char *hero_status_text(bool present, bool on, size_t phrase_index)
+const char *bluetooth_hero_status_text(bool present, bool on, size_t phrase_index)
 {
 	if (!present)
 		return "No adapter";
@@ -205,7 +121,7 @@ static const char *hero_status_text(bool present, bool on, size_t phrase_index)
 	return phrases[phrase_index % TAM_ARRAY_LEN(phrases)];
 }
 
-static const char *section_for_device(const struct bt_device *dev)
+const char *bluetooth_section_for_device(const struct bt_device *dev)
 {
 	if (!dev)
 		return "";
@@ -216,7 +132,7 @@ static const char *section_for_device(const struct bt_device *dev)
 	return "discovered";
 }
 
-static const char *scroll_section_title(const char *section, bool first_of_section)
+const char *bluetooth_scroll_section_title(const char *section, bool first_of_section)
 {
 	if (!first_of_section)
 		return "";
@@ -227,12 +143,12 @@ static const char *scroll_section_title(const char *section, bool first_of_secti
 	return "";
 }
 
-static bool forget_available(const char *section)
+bool bluetooth_forget_available(const char *section)
 {
 	return section && (!strcmp(section, "known") || !strcmp(section, "connected"));
 }
 
-static char *device_status_text(const struct bt_device *dev, const char *section)
+char *bluetooth_device_status_text(const struct bt_device *dev, const char *section)
 {
 	if (!dev)
 		return dock_duplicate("");
@@ -260,7 +176,7 @@ static void normalize_address(const char *in, char *out, size_t out_n)
 	out[j] = '\0';
 }
 
-static bool address_in_text(const char *haystack, const char *address)
+bool bluetooth_address_in_text(const char *haystack, const char *address)
 {
 	char want[32];
 	char have[512];
@@ -271,62 +187,62 @@ static bool address_in_text(const char *haystack, const char *address)
 
 /* ---------- device list helpers ---------- */
 
-static void free_device(void * p)
+void bluetooth_free_device(void * p)
 {
 	free(p);
 }
 
 static void clear_devices(void)
 {
-	if (devices)
-		dock_list_trim(devices, 0);
+	if (bluetooth.devices)
+		dock_list_trim(bluetooth.devices, 0);
 }
 
-static struct bt_device *find_device(const char *address)
+struct bt_device *bluetooth_find_device(const char *address)
 {
-	if (!devices || !address)
+	if (!bluetooth.devices || !address)
 		return NULL;
-	for (size_t i = 0; i < devices->len; i++) {
-		struct bt_device *d = (devices)->data[i];
+	for (size_t i = 0; i < bluetooth.devices->len; i++) {
+		struct bt_device *d = (bluetooth.devices)->data[i];
 		if (!dock_ascii_compare(d->address, address))
 			return d;
 	}
 	return NULL;
 }
 
-static size_t connected_count(void)
+size_t bluetooth_connected_count(void)
 {
 	size_t n = 0;
-	if (!devices)
+	if (!bluetooth.devices)
 		return 0;
-	for (size_t i = 0; i < devices->len; i++) {
-		struct bt_device *d = (devices)->data[i];
-		if (d->connected && has_human_name(d->name))
+	for (size_t i = 0; i < bluetooth.devices->len; i++) {
+		struct bt_device *d = (bluetooth.devices)->data[i];
+		if (d->connected && bluetooth_has_human_name(d->name))
 			n++;
 	}
 	return n;
 }
 
-static void sync_pending(void)
+void bluetooth_sync_pending(void)
 {
-	if (!devices)
+	if (!bluetooth.devices)
 		return;
-	for (size_t i = 0; i < devices->len; i++) {
-		struct bt_device *d = (devices)->data[i];
+	for (size_t i = 0; i < bluetooth.devices->len; i++) {
+		struct bt_device *d = (bluetooth.devices)->data[i];
 		if (!d->pending[0])
 			continue;
 		if (!strcmp(d->pending, "connecting") && d->connected)
 			d->pending[0] = '\0';
 		else if (!strcmp(d->pending, "disconnecting") && !d->connected)
 			d->pending[0] = '\0';
-		else if (!strcmp(d->pending, "forgetting") && !find_device(d->address))
+		else if (!strcmp(d->pending, "forgetting") && !bluetooth_find_device(d->address))
 			d->pending[0] = '\0';
 	}
 }
 
-static void set_pending(const char *address, const char *action)
+void bluetooth_set_pending(const char *address, const char *action)
 {
-	struct bt_device *d = find_device(address);
+	struct bt_device *d = bluetooth_find_device(address);
 	if (!d)
 		return;
 	if (action && *action)
@@ -339,17 +255,17 @@ static void set_pending(const char *address, const char *action)
 
 static char *build_tooltip(void)
 {
-	if (!adapter_present)
+	if (!bluetooth.adapter_present)
 		return dock_format("No Bluetooth adapter\n\ntamlinux.bluetooth v%s",
 			BLUETOOTH_VERSION);
-	if (!powered)
+	if (!bluetooth.powered)
 		return dock_format("Bluetooth off\n\ntamlinux.bluetooth v%s",
 			BLUETOOTH_VERSION);
 	dock_text *out = dock_text_new("Bluetooth on");
-	if (devices) {
-		for (size_t i = 0; i < devices->len; i++) {
-			struct bt_device *d = (devices)->data[i];
-			if (!d->connected || !has_human_name(d->name))
+	if (bluetooth.devices) {
+		for (size_t i = 0; i < bluetooth.devices->len; i++) {
+			struct bt_device *d = (bluetooth.devices)->data[i];
+			if (!d->connected || !bluetooth_has_human_name(d->name))
 				continue;
 			dock_text_printf(out, "\n%s", d->name);
 			if (d->battery_available)
@@ -360,20 +276,20 @@ static char *build_tooltip(void)
 	return dock_text_take(out);
 }
 
-static void publish(void)
+void bluetooth_publish(void)
 {
-	dock_copy(glyph_buf,
-		bluetooth_icon(adapter_present, powered, connected_count() > 0),
-		sizeof(glyph_buf));
-	free(tooltip);
-	tooltip = build_tooltip();
-	if (changed_cb)
-		changed_cb();
+	dock_copy(bluetooth.glyph_buf,
+		bluetooth_icon(bluetooth.adapter_present, bluetooth.powered, bluetooth_connected_count() > 0),
+		sizeof(bluetooth.glyph_buf));
+	free(bluetooth.tooltip);
+	bluetooth.tooltip = build_tooltip();
+	if (bluetooth.changed_cb)
+		bluetooth.changed_cb();
 }
 
 /* ---------- closed-env spawn ---------- */
 
-static char **closed_env_argv(void)
+char **bluetooth_closed_env_argv(void)
 {
 	static const char *const keys[] = {
 		"HOME", "LC_ALL", "LANG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
@@ -385,28 +301,26 @@ static char **closed_env_argv(void)
 
 static void bump_spawn(void)
 {
-	if (!spawn_count_env)
+	if (!bluetooth.spawn_count_env)
 		return;
-	const char *cur = getenv(spawn_count_env);
+	const char *cur = getenv(bluetooth.spawn_count_env);
 	int n = cur ? atoi(cur) : 0;
 	DOCK_OWNED(char) *next = dock_format("%d", n + 1);
-	setenv(spawn_count_env, next, true);
+	setenv(bluetooth.spawn_count_env, next, true);
 }
 
-static void clear_job(enum job_kind kind)
+void bluetooth_clear_job(enum job_kind kind)
 {
-	DOCK_CLEAR(&jobs[kind], tam_exec_finish);
+	DOCK_CLEAR(&bluetooth.jobs[kind], tam_exec_finish);
 }
 
-static void render_panel(void);
-
-static bool start_helper(enum job_kind kind, const char *const argv_tail[],
+bool bluetooth_start_helper(enum job_kind kind, const char *const argv_tail[],
 	tam_exec_done_fn done, void *data, int timeout_ms)
 {
-	if (jobs[kind] || offline)
+	if (bluetooth.jobs[kind] || bluetooth.offline)
 		return false;
 	bump_spawn();
-	DOCK_OWNED(string_list) env = closed_env_argv();
+	DOCK_OWNED(string_list) env = bluetooth_closed_env_argv();
 	dock_list *argv = dock_list_new(NULL);
 	for (size_t i = 0; env[i]; i++)
 		dock_list_add(argv, env[i]);
@@ -417,15 +331,15 @@ static bool start_helper(enum job_kind kind, const char *const argv_tail[],
 		.timeout_ms = timeout_ms,
 		.max_output = OUTPUT_LIMIT
 	};
-	jobs[kind] = tam_exec_start(atom_main_loop(), (const char *const *)argv->data,
+	bluetooth.jobs[kind] = tam_exec_start(atom_main_loop(), (const char *const *)argv->data,
 		&opts, done, data);
 	dock_list_free(argv);
-	return jobs[kind] != NULL;
+	return bluetooth.jobs[kind] != NULL;
 }
 
 /* ---------- parsers ---------- */
 
-static bool load_fixture(void)
+bool bluetooth_load_fixture(void)
 {
 	const char *path = getenv("TAMLINUX_BLUETOOTH_FIXTURE");
 	if (!path || !*path)
@@ -433,18 +347,18 @@ static bool load_fixture(void)
 	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
-	adapter_present = tam_jtree_get_boolean(tam_jtree_object_get(doc, "adapter_present"));
+	bluetooth.adapter_present = tam_jtree_get_boolean(tam_jtree_object_get(doc, "adapter_present"));
 	tam_jtree *ap = tam_jtree_object_get(doc, "adapter_present");
 	if (!ap && tam_jtree_object_get(doc, "adapter"))
-		adapter_present = true;
-	powered = tam_jtree_get_boolean(tam_jtree_object_get(doc, "powered"));
-	discovering = tam_jtree_get_boolean(tam_jtree_object_get(doc, "discovering"));
-	dock_copy(adapter_address, tam_jtree_str(doc, "adapter", ""), sizeof(adapter_address));
-	if (adapter_address[0])
-		adapter_present = true;
+		bluetooth.adapter_present = true;
+	bluetooth.powered = tam_jtree_get_boolean(tam_jtree_object_get(doc, "powered"));
+	bluetooth.discovering = tam_jtree_get_boolean(tam_jtree_object_get(doc, "discovering"));
+	dock_copy(bluetooth.adapter_address, tam_jtree_str(doc, "adapter", ""), sizeof(bluetooth.adapter_address));
+	if (bluetooth.adapter_address[0])
+		bluetooth.adapter_present = true;
 	clear_devices();
-	if (!devices)
-		devices = dock_list_new(free_device);
+	if (!bluetooth.devices)
+		bluetooth.devices = dock_list_new(bluetooth_free_device);
 	tam_jtree *list = tam_jtree_object_get(doc, "devices");
 	if (tam_jtree_is_type(list, TAM_JTREE_ARRAY)) {
 		size_t n = tam_jtree_array_length(list);
@@ -453,7 +367,7 @@ static bool load_fixture(void)
 			if (!tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 				continue;
 			const char *addr = tam_jtree_str(row, "address", "");
-			if (!valid_address(addr))
+			if (!bluetooth_valid_address(addr))
 				continue;
 			struct bt_device *dev = calloc(1, sizeof(struct bt_device));
 			dock_copy(dev->address, addr, sizeof(dev->address));
@@ -467,18 +381,16 @@ static bool load_fixture(void)
 				dev->battery_available = true;
 				dev->battery_percent = (int)tam_jtree_get_double(bat);
 			}
-			dock_list_add(devices, dev);
+			dock_list_add(bluetooth.devices, dev);
 		}
-		dock_list_sort(devices, cmp_device_label);
+		dock_list_sort(bluetooth.devices, cmp_device_label);
 	}
 	tam_jtree_put(doc);
-	publish();
+	bluetooth_publish();
 	return true;
 }
 
 /* ---------- live helpers ---------- */
-
-static void poll_status(void);
 
 static bool interface_props(DBusMessageIter interfaces, const char *name,
 	DBusMessageIter *props)
@@ -503,7 +415,7 @@ static const char *bluez_string(DBusMessageIter props, const char *name)
 static void status_reply(enum tam_dbus_status result, DBusMessage *message, void *data)
 {
 	(void)data;
-	snapshot = 0;
+	bluetooth.snapshot = 0;
 	DBusMessageIter args, rows, row, interfaces, props;
 	if (result != TAM_DBUS_OK || !dbus_message_iter_init(message, &args) ||
 	    !dock_bus_child(&args, DBUS_TYPE_ARRAY, &rows))
@@ -513,7 +425,7 @@ static void status_reply(enum tam_dbus_status result, DBusMessage *message, void
 	for (DBusMessageIter iter = rows; dock_bus_child(&iter, DBUS_TYPE_DICT_ENTRY, &row);
 	     dbus_message_iter_next(&iter)) {
 		const char *path = dock_bus_string(&row);
-		if (!path || strlen(path) >= sizeof adapter_path || !dbus_message_iter_next(&row) ||
+		if (!path || strlen(path) >= sizeof bluetooth.adapter_path || !dbus_message_iter_next(&row) ||
 		    !dock_bus_child(&row, DBUS_TYPE_ARRAY, &interfaces) ||
 		    !interface_props(interfaces, BLUEZ_ADAPTER, &props))
 			continue;
@@ -522,18 +434,18 @@ static void status_reply(enum tam_dbus_status result, DBusMessage *message, void
 			continue;
 		selected = path;
 		selected_on = on;
-		discovering = dock_bus_property(props, "Discovering", false);
-		pairable = dock_bus_property(props, "Pairable", false);
-		dock_copy(adapter_address, bluez_string(props, "Address"), sizeof adapter_address);
+		bluetooth.discovering = dock_bus_property(props, "Discovering", false);
+		bluetooth.pairable = dock_bus_property(props, "Pairable", false);
+		dock_copy(bluetooth.adapter_address, bluez_string(props, "Address"), sizeof bluetooth.adapter_address);
 	}
-	adapter_present = selected != NULL;
-	powered = selected_on;
-	dock_copy(adapter_path, selected ? selected : "", sizeof adapter_path);
+	bluetooth.adapter_present = selected != NULL;
+	bluetooth.powered = selected_on;
+	dock_copy(bluetooth.adapter_path, selected ? selected : "", sizeof bluetooth.adapter_path);
 	if (!selected) {
-		adapter_address[0] = 0;
-		discovering = pairable = false;
+		bluetooth.adapter_address[0] = 0;
+		bluetooth.discovering = bluetooth.pairable = false;
 	}
-	dock_list *next = dock_list_new(free_device);
+	dock_list *next = dock_list_new(bluetooth_free_device);
 	for (; selected && next->len < DEVICE_LIMIT && dock_bus_child(&rows, DBUS_TYPE_DICT_ENTRY, &row);
 	     dbus_message_iter_next(&rows)) {
 		const char *path = dock_bus_string(&row);
@@ -543,7 +455,7 @@ static void status_reply(enum tam_dbus_status result, DBusMessage *message, void
 		    strcmp(bluez_string(props, "Adapter"), selected))
 			continue;
 		const char *address = bluez_string(props, "Address");
-		if (!valid_address(address))
+		if (!bluetooth_valid_address(address))
 			continue;
 		struct bt_device *device = calloc(1, sizeof(struct bt_device));
 		dock_copy(device->address, address, sizeof device->address);
@@ -563,34 +475,34 @@ static void status_reply(enum tam_dbus_status result, DBusMessage *message, void
 			device->battery_available = percent <= 100;
 			device->battery_percent = percent;
 		}
-		const struct bt_device *old = find_device(address);
+		const struct bt_device *old = bluetooth_find_device(address);
 		if (old)
 			dock_copy(device->pending, old->pending, sizeof device->pending);
 		dock_list_add(next, device);
 	}
-	DOCK_CLEAR(&devices, dock_list_free);
-	devices = next;
-	dock_list_sort(devices, cmp_device_label);
-	sync_pending();
-	publish();
-	if (open_panel)
-		render_panel();
+	DOCK_CLEAR(&bluetooth.devices, dock_list_free);
+	bluetooth.devices = next;
+	dock_list_sort(bluetooth.devices, cmp_device_label);
+	bluetooth_sync_pending();
+	bluetooth_publish();
+	if (bluetooth.open_panel)
+		bluetooth_render_panel();
 finish:
-	if (snapshot_dirty)
-		poll_status();
+	if (bluetooth.snapshot_dirty)
+		bluetooth_poll_status();
 }
 
-static void poll_status(void)
+void bluetooth_poll_status(void)
 {
-	if (offline || !enabled || !bluez_owner)
+	if (bluetooth.offline || !bluetooth.enabled || !bluetooth.bluez_owner)
 		return;
-	if (snapshot) {
-		snapshot_dirty = true;
+	if (bluetooth.snapshot) {
+		bluetooth.snapshot_dirty = true;
 		return;
 	}
-	snapshot_dirty = false;
-	snapshot = dock_bus_send(bluez.bus, dbus_message_new_method_call(bluez_owner,
-		"/", OBJECT_MANAGER, "GetManagedObjects"), bluez_owner,
+	bluetooth.snapshot_dirty = false;
+	bluetooth.snapshot = dock_bus_send(bluetooth.bluez.bus, dbus_message_new_method_call(bluetooth.bluez_owner,
+		"/", OBJECT_MANAGER, "GetManagedObjects"), bluetooth.bluez_owner,
 		"a{oa{sa{sv}}}", 3000, status_reply, NULL);
 }
 
@@ -600,41 +512,41 @@ static void bluez_changed(DBusMessage *message, void *data)
 	if (!dbus_message_has_interface(message, OBJECT_MANAGER) ||
 	    dbus_message_has_member(message, "InterfacesAdded") ||
 	    dbus_message_has_member(message, "InterfacesRemoved"))
-		poll_status();
+		bluetooth_poll_status();
 }
 
-static void on_bluez_owner(const char *owner, void *data)
+void bluetooth_on_bluez_owner(const char *owner, void *data)
 {
 	(void)data;
-	tam_dbus_cancel(bluez.bus, snapshot);
-	tam_dbus_cancel(bluez.bus, changes);
-	tam_dbus_cancel(bluez.bus, objects);
-	tam_dbus_cancel(bluez.bus, device_call);
-	tam_dbus_cancel(bluez.bus, scan_call);
-	snapshot = changes = objects = device_call = scan_call = 0;
-	scan_started = changed_pairable = false;
-	scan_adapter[0] = adapter_path[0] = adapter_address[0] = 0;
-	adapter_present = powered = discovering = pairable = false;
+	tam_dbus_cancel(bluetooth.bluez.bus, bluetooth.snapshot);
+	tam_dbus_cancel(bluetooth.bluez.bus, bluetooth.changes);
+	tam_dbus_cancel(bluetooth.bluez.bus, bluetooth.objects);
+	tam_dbus_cancel(bluetooth.bluez.bus, bluetooth.device_call);
+	tam_dbus_cancel(bluetooth.bluez.bus, bluetooth.scan_call);
+	bluetooth.snapshot = bluetooth.changes = bluetooth.objects = bluetooth.device_call = bluetooth.scan_call = 0;
+	bluetooth.scan_started = bluetooth.changed_pairable = false;
+	bluetooth.scan_adapter[0] = bluetooth.adapter_path[0] = bluetooth.adapter_address[0] = 0;
+	bluetooth.adapter_present = bluetooth.powered = bluetooth.discovering = bluetooth.pairable = false;
 	clear_devices();
-	free(bluez_owner);
-	bluez_owner = *owner ? strdup(owner) : NULL;
-	if (bluez_owner) {
-		changes = tam_dbus_subscribe(bluez.bus, bluez_owner, NULL,
+	free(bluetooth.bluez_owner);
+	bluetooth.bluez_owner = *owner ? strdup(owner) : NULL;
+	if (bluetooth.bluez_owner) {
+		bluetooth.changes = tam_dbus_subscribe(bluetooth.bluez.bus, bluetooth.bluez_owner, NULL,
 			DOCK_PROPERTIES, "PropertiesChanged", NULL, bluez_changed, NULL);
-		objects = tam_dbus_subscribe(bluez.bus, bluez_owner, "/", OBJECT_MANAGER,
+		bluetooth.objects = tam_dbus_subscribe(bluetooth.bluez.bus, bluetooth.bluez_owner, "/", OBJECT_MANAGER,
 			NULL, NULL, bluez_changed, NULL);
-		poll_status();
+		bluetooth_poll_status();
 	}
-	publish();
-	if (open_panel)
-		render_panel();
+	bluetooth_publish();
+	if (bluetooth.open_panel)
+		bluetooth_render_panel();
 }
 
-static void action_done(tam_exec_result_t *res, void *data)
+void bluetooth_action_done(tam_exec_result_t *res, void *data)
 {
 	(void)res;
 	(void)data;
-	clear_job(JOB_ACTION);
+	bluetooth_clear_job(JOB_ACTION);
 	bluetooth_refresh();
 }
 
@@ -646,163 +558,163 @@ static void discovery_reply(enum tam_dbus_status result, DBusMessage *reply, voi
 {
 	(void)reply;
 	enum discovery_step step = (enum discovery_step)(intptr_t)data;
-	scan_call = 0;
+	bluetooth.scan_call = 0;
 	if (result == TAM_DBUS_DISCONNECTED)
 		return;
 	if (step == SET_PAIRABLE && result != TAM_DBUS_OK && result != TAM_DBUS_TIMEOUT)
-		changed_pairable = false;
+		bluetooth.changed_pairable = false;
 	if (step == START_SCAN && result != TAM_DBUS_OK && result != TAM_DBUS_TIMEOUT)
-		scan_started = false;
-	poll_status();
+		bluetooth.scan_started = false;
+	bluetooth_poll_status();
 	/* A timeout may have taken effect remotely. The cleanup path handles
 	 * either outcome, and the panel timer bounds retries on a failed start. */
-	if (!scan_wanted || (step == SET_PAIRABLE && changed_pairable))
+	if (!bluetooth.scan_wanted || (step == SET_PAIRABLE && bluetooth.changed_pairable))
 		reconcile_discovery();
 }
 
 static void reconcile_discovery(void)
 {
-	if (scan_call || !bluez_owner)
+	if (bluetooth.scan_call || !bluetooth.bluez_owner)
 		return;
 	DBusMessage *call = NULL;
 	enum discovery_step step;
-	if (scan_wanted) {
-		if (!powered || scan_started || !adapter_path[0])
+	if (bluetooth.scan_wanted) {
+		if (!bluetooth.powered || bluetooth.scan_started || !bluetooth.adapter_path[0])
 			return;
-		if (!scan_adapter[0])
-			dock_copy(scan_adapter, adapter_path, sizeof scan_adapter);
-		if (!pairable && !changed_pairable) {
+		if (!bluetooth.scan_adapter[0])
+			dock_copy(bluetooth.scan_adapter, bluetooth.adapter_path, sizeof bluetooth.scan_adapter);
+		if (!bluetooth.pairable && !bluetooth.changed_pairable) {
 			dbus_bool_t yes = TRUE;
 			step = SET_PAIRABLE;
-			call = dock_bus_set(bluez_owner, scan_adapter, BLUEZ_ADAPTER,
+			call = dock_bus_set(bluetooth.bluez_owner, bluetooth.scan_adapter, BLUEZ_ADAPTER,
 				"Pairable", "b", &yes);
 		} else {
 			step = START_SCAN;
-			call = dbus_message_new_method_call(bluez_owner, scan_adapter,
+			call = dbus_message_new_method_call(bluetooth.bluez_owner, bluetooth.scan_adapter,
 				BLUEZ_ADAPTER, "StartDiscovery");
 		}
-	} else if (scan_started) {
+	} else if (bluetooth.scan_started) {
 		step = STOP_SCAN;
-		scan_started = false;
-		call = dbus_message_new_method_call(bluez_owner, scan_adapter,
+		bluetooth.scan_started = false;
+		call = dbus_message_new_method_call(bluetooth.bluez_owner, bluetooth.scan_adapter,
 			BLUEZ_ADAPTER, "StopDiscovery");
-	} else if (changed_pairable) {
+	} else if (bluetooth.changed_pairable) {
 		step = RESTORE_PAIRABLE;
-		changed_pairable = false;
+		bluetooth.changed_pairable = false;
 		dbus_bool_t no = FALSE;
-		call = dock_bus_set(bluez_owner, scan_adapter, BLUEZ_ADAPTER,
+		call = dock_bus_set(bluetooth.bluez_owner, bluetooth.scan_adapter, BLUEZ_ADAPTER,
 			"Pairable", "b", &no);
 	} else {
-		scan_adapter[0] = 0;
+		bluetooth.scan_adapter[0] = 0;
 		return;
 	}
-	scan_call = dock_bus_send(bluez.bus, call, bluez_owner, "", 3000,
+	bluetooth.scan_call = dock_bus_send(bluetooth.bluez.bus, call, bluetooth.bluez_owner, "", 3000,
 		discovery_reply, (void *)(intptr_t)step);
-	if (scan_call && step == SET_PAIRABLE)
-		changed_pairable = true;
-	if (scan_call && step == START_SCAN)
-		scan_started = true;
-	if (!scan_call && step == STOP_SCAN)
+	if (bluetooth.scan_call && step == SET_PAIRABLE)
+		bluetooth.changed_pairable = true;
+	if (bluetooth.scan_call && step == START_SCAN)
+		bluetooth.scan_started = true;
+	if (!bluetooth.scan_call && step == STOP_SCAN)
 		reconcile_discovery();
 }
 
-static void start_discovery(void)
+void bluetooth_start_discovery(void)
 {
-	if (offline || !enabled || !open_panel || !adapter_present || !powered)
+	if (bluetooth.offline || !bluetooth.enabled || !bluetooth.open_panel || !bluetooth.adapter_present || !bluetooth.powered)
 		return;
-	open_panel->owes_discovery_stop = true;
-	scan_wanted = true;
+	bluetooth.open_panel->owes_discovery_stop = true;
+	bluetooth.scan_wanted = true;
 	reconcile_discovery();
 }
 
-static void stop_discovery(void)
+void bluetooth_stop_discovery(void)
 {
-	scan_wanted = false;
+	bluetooth.scan_wanted = false;
 	reconcile_discovery();
 }
 
-static void stop_bluez(void)
+void bluetooth_stop_bluez(void)
 {
-	if (bluez_owner && changed_pairable && scan_adapter[0]) {
+	if (bluetooth.bluez_owner && bluetooth.changed_pairable && bluetooth.scan_adapter[0]) {
 		dbus_bool_t no = FALSE;
-		dock_bus_send(bluez.bus, dock_bus_set(bluez_owner, scan_adapter,
-			BLUEZ_ADAPTER, "Pairable", "b", &no), bluez_owner, "", 3000, NULL, NULL);
+		dock_bus_send(bluetooth.bluez.bus, dock_bus_set(bluetooth.bluez_owner, bluetooth.scan_adapter,
+			BLUEZ_ADAPTER, "Pairable", "b", &no), bluetooth.bluez_owner, "", 3000, NULL, NULL);
 	}
-	dock_bus_stop(&bluez);
-	free(bluez_owner);
-	bluez_owner = NULL;
-	snapshot = changes = objects = device_call = scan_call = 0;
-	scan_wanted = scan_started = changed_pairable = false;
-	scan_adapter[0] = 0;
+	dock_bus_stop(&bluetooth.bluez);
+	free(bluetooth.bluez_owner);
+	bluetooth.bluez_owner = NULL;
+	bluetooth.snapshot = bluetooth.changes = bluetooth.objects = bluetooth.device_call = bluetooth.scan_call = 0;
+	bluetooth.scan_wanted = bluetooth.scan_started = bluetooth.changed_pairable = false;
+	bluetooth.scan_adapter[0] = 0;
 }
 
-static bool status_tick(void *unused)
+bool bluetooth_status_tick(void *unused)
 {
 	(void)unused;
-	if (!enabled)
+	if (!bluetooth.enabled)
 		return false;
-	if (offline) {
-		load_fixture();
+	if (bluetooth.offline) {
+		bluetooth_load_fixture();
 		return true;
 	}
-	poll_status();
+	bluetooth_poll_status();
 	return true;
 }
 
-static bool panel_tick(void *unused)
+bool bluetooth_panel_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!bluetooth.open_panel)
 		return false;
-	if (offline) {
-		load_fixture();
-		render_panel();
+	if (bluetooth.offline) {
+		bluetooth_load_fixture();
+		bluetooth_render_panel();
 		return true;
 	}
-	poll_status();
+	bluetooth_poll_status();
 	return true;
 }
 
-static bool discovery_tick(void *unused)
+bool bluetooth_discovery_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!bluetooth.open_panel)
 		return false;
-	if (offline || !adapter_present || !powered)
+	if (bluetooth.offline || !bluetooth.adapter_present || !bluetooth.powered)
 		return true;
-	start_discovery();
+	bluetooth_start_discovery();
 	return true;
 }
 
-static bool phrase_tick(void *unused)
+bool bluetooth_phrase_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!bluetooth.open_panel)
 		return false;
-	open_panel->phrase_index++;
-	if (open_panel->phrase_label && adapter_present && powered) {
+	bluetooth.open_panel->phrase_index++;
+	if (bluetooth.open_panel->phrase_label && bluetooth.adapter_present && bluetooth.powered) {
 		DOCK_OWNED(char) *phrase = dock_duplicate(
-			phrases[open_panel->phrase_index % TAM_ARRAY_LEN(phrases)]);
+			phrases[bluetooth.open_panel->phrase_index % TAM_ARRAY_LEN(phrases)]);
 		for (char *p = phrase; *p; p++)
 			*p = (char)ascii_upper(*p);
-		atom_label_text_set(open_panel->phrase_label, phrase);
+		atom_label_text_set(bluetooth.open_panel->phrase_label, phrase);
 	}
 	return true;
 }
 
-static bool pending_tick(void *unused)
+bool bluetooth_pending_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!bluetooth.open_panel)
 		return false;
-	if (devices) {
-		for (size_t i = 0; i < devices->len; i++) {
-			struct bt_device *d = (devices)->data[i];
+	if (bluetooth.devices) {
+		for (size_t i = 0; i < bluetooth.devices->len; i++) {
+			struct bt_device *d = (bluetooth.devices)->data[i];
 			d->pending[0] = '\0';
 		}
 	}
-	if (open_panel)
-		render_panel();
+	if (bluetooth.open_panel)
+		bluetooth_render_panel();
 	return false;
 }
 
@@ -811,11 +723,11 @@ static bool pending_tick(void *unused)
 static void audio_done(tam_exec_result_t *res, void *data)
 {
 	(void)data;
-	clear_job(JOB_AUDIO);
-	if (!open_panel || !open_panel->audio_address[0])
+	bluetooth_clear_job(JOB_AUDIO);
+	if (!bluetooth.open_panel || !bluetooth.open_panel->audio_address[0])
 		return;
 	if (!res || !res->stdout_buf || res->exit_code != 0) {
-		open_panel->audio_attempts++;
+		bluetooth.open_panel->audio_attempts++;
 		return;
 	}
 	DOCK_OWNED(char) *raw = strndup(res->stdout_buf, res->stdout_len);
@@ -826,10 +738,10 @@ static void audio_done(tam_exec_result_t *res, void *data)
 		DOCK_OWNED(string_list) parts = dock_split(lines[i], "\t", 3);
 		if (!parts[0] || !parts[1])
 			continue;
-		bool match = address_in_text(parts[1], open_panel->audio_address);
-		if (!match && open_panel->audio_name[0])
-			match = strstr(parts[1], open_panel->audio_name) != NULL ||
-				(parts[2] && strstr(parts[2], open_panel->audio_name));
+		bool match = bluetooth_address_in_text(parts[1], bluetooth.open_panel->audio_address);
+		if (!match && bluetooth.open_panel->audio_name[0])
+			match = strstr(parts[1], bluetooth.open_panel->audio_name) != NULL ||
+				(parts[2] && strstr(parts[2], bluetooth.open_panel->audio_name));
 		if (!match)
 			continue;
 		DOCK_OWNED(char) *helper = dock_tam_helper("tam-audio-output-set-default");
@@ -838,20 +750,20 @@ static void audio_done(tam_exec_result_t *res, void *data)
 			parts[0], parts[1], NULL
 		};
 		tam_spawn_detached(argv);
-		open_panel->audio_address[0] = '\0';
-		open_panel->audio_name[0] = '\0';
-		if (open_panel->audio_timer) {
-			atom_loop_timer_cancel(atom_main_loop(), open_panel->audio_timer);
-			open_panel->audio_timer = 0;
+		bluetooth.open_panel->audio_address[0] = '\0';
+		bluetooth.open_panel->audio_name[0] = '\0';
+		if (bluetooth.open_panel->audio_timer) {
+			atom_loop_timer_cancel(atom_main_loop(), bluetooth.open_panel->audio_timer);
+			bluetooth.open_panel->audio_timer = 0;
 		}
 		return;
 	}
-	open_panel->audio_attempts++;
+	bluetooth.open_panel->audio_attempts++;
 }
 
 static void poll_audio_sink(void)
 {
-	if (!open_panel || !open_panel->audio_address[0] || offline)
+	if (!bluetooth.open_panel || !bluetooth.open_panel->audio_address[0] || bluetooth.offline)
 		return;
 	static const char *script =
 		"pactl list sinks 2>/dev/null | awk '"
@@ -862,516 +774,32 @@ static void poll_audio_sink(void)
 		"  print id \"\\t\" name \"\\t\" desc \" \" $0 "
 		"}'";
 	const char *argv[] = { "/bin/sh", "-c", script, NULL };
-	start_helper(JOB_AUDIO, argv, audio_done, NULL, 4000);
+	bluetooth_start_helper(JOB_AUDIO, argv, audio_done, NULL, 4000);
 }
 
 static bool audio_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel || !open_panel->audio_address[0])
+	if (!bluetooth.open_panel || !bluetooth.open_panel->audio_address[0])
 		return false;
-	if (open_panel->audio_attempts >= AUDIO_RETRY_MAX) {
-		open_panel->audio_address[0] = '\0';
+	if (bluetooth.open_panel->audio_attempts >= AUDIO_RETRY_MAX) {
+		bluetooth.open_panel->audio_address[0] = '\0';
 		return false;
 	}
 	poll_audio_sink();
 	return true;
 }
 
-static void schedule_audio_switch(const struct bt_device *dev)
+void bluetooth_schedule_audio_switch(const struct bt_device *dev)
 {
-	if (!open_panel || !dev || offline)
+	if (!bluetooth.open_panel || !dev || bluetooth.offline)
 		return;
-	dock_copy(open_panel->audio_address, dev->address, sizeof(open_panel->audio_address));
-	dock_copy(open_panel->audio_name, device_label(dev), sizeof(open_panel->audio_name));
-	open_panel->audio_attempts = 0;
-	if (open_panel->audio_timer)
-		atom_loop_timer_cancel(atom_main_loop(), open_panel->audio_timer);
-	open_panel->audio_timer = atom_loop_timer(atom_main_loop(), AUDIO_RETRY_MS,
+	dock_copy(bluetooth.open_panel->audio_address, dev->address, sizeof(bluetooth.open_panel->audio_address));
+	dock_copy(bluetooth.open_panel->audio_name, bluetooth_device_label(dev), sizeof(bluetooth.open_panel->audio_name));
+	bluetooth.open_panel->audio_attempts = 0;
+	if (bluetooth.open_panel->audio_timer)
+		atom_loop_timer_cancel(atom_main_loop(), bluetooth.open_panel->audio_timer);
+	bluetooth.open_panel->audio_timer = atom_loop_timer(atom_main_loop(), AUDIO_RETRY_MS,
 		audio_tick, NULL);
 	poll_audio_sink();
-}
-
-/* ---------- actions ---------- */
-
-static void free_addr(atom_widget *widget, void *data)
-{
-	(void)widget;
-	free(data);
-}
-
-static void run_power(const char *on_off)
-{
-	if (offline) {
-		if (adapter_present) {
-			powered = !strcmp(on_off, "on");
-			if (!powered)
-				discovering = false;
-			publish();
-			if (open_panel)
-				render_panel();
-		}
-		return;
-	}
-	DOCK_OWNED(char) *helper = dock_tam_helper("tam-bluetooth-power");
-	const char *argv[] = { helper ? helper : "tam-bluetooth-power", on_off, NULL };
-	start_helper(JOB_ACTION, argv, action_done, NULL, 8000);
-}
-
-void bluetooth_toggle_power(void)
-{
-	if (!adapter_present)
-		return;
-	run_power(powered ? "off" : "on");
-}
-
-static void toggle_power_clicked(atom_widget *button, void *unused)
-{
-	(void)button;
-	(void)unused;
-	bluetooth_toggle_power();
-}
-
-enum device_step { PAIR, TRUST, CONNECT, DISCONNECT, REMOVE };
-
-static bool send_device(enum device_step step);
-
-static void device_reply(enum tam_dbus_status result, DBusMessage *reply, void *data)
-{
-	enum device_step step = (enum device_step)(intptr_t)data;
-	device_call = 0;
-	if (result == TAM_DBUS_DISCONNECTED)
-		return;
-	bool paired = result == TAM_DBUS_OK ||
-		(reply && dbus_message_is_error(reply, "org.bluez.Error.AlreadyExists"));
-	if (step == PAIR && paired && send_device(TRUST))
-		return;
-	if (step == TRUST && send_device(CONNECT))
-		return;
-	set_pending(target_address, NULL);
-	poll_status();
-	if (open_panel)
-		render_panel();
-}
-
-static bool send_device(enum device_step step)
-{
-	if (!bluez_owner)
-		return false;
-	static const char *const methods[] = { "Pair", NULL, "Connect", "Disconnect", "RemoveDevice" };
-	DBusMessage *call;
-	const char *path = target_path;
-	if (step == TRUST) {
-		dbus_bool_t yes = TRUE;
-		call = dock_bus_set(bluez_owner, path, BLUEZ_DEVICE, "Trusted", "b", &yes);
-	} else if (step == REMOVE) {
-		call = dbus_message_new_method_call(bluez_owner, adapter_path, BLUEZ_ADAPTER, methods[step]);
-		if (call && !dbus_message_append_args(call, DBUS_TYPE_OBJECT_PATH,
-		    &path, DBUS_TYPE_INVALID)) {
-			dbus_message_unref(call);
-			call = NULL;
-		}
-	} else {
-		call = dbus_message_new_method_call(bluez_owner, path, BLUEZ_DEVICE, methods[step]);
-	}
-	device_call = dock_bus_send(bluez.bus, call, bluez_owner, "",
-		step == PAIR || step == CONNECT ? 20000 : 5000, device_reply, (void *)(intptr_t)step);
-	return device_call != 0;
-}
-
-static void run_device_action(const char *action, const char *address, const char *pending)
-{
-	if (!valid_address(address) || (!offline && (device_call || !bluez_owner)))
-		return;
-	char address_copy[32];
-	dock_copy(address_copy, address, sizeof address_copy);
-	address = address_copy;
-	set_pending(address, pending);
-	if (open_panel) {
-		if (open_panel->pending_timer)
-			atom_loop_timer_cancel(atom_main_loop(), open_panel->pending_timer);
-		open_panel->pending_timer = atom_loop_timer(atom_main_loop(), PENDING_TIMEOUT_MS,
-			pending_tick, NULL);
-		render_panel();
-	}
-	if (offline) {
-		struct bt_device *d = find_device(address);
-		if (d) {
-			if (!strcmp(action, "disconnect"))
-				d->connected = false;
-			else if (!strcmp(action, "connect") || !strcmp(action, "pair"))
-				d->connected = true;
-			else if (!strcmp(action, "forget")) {
-				for (size_t i = 0; devices && i < devices->len; i++) {
-					struct bt_device *x = (devices)->data[i];
-					if (!dock_ascii_compare(x->address, address)) {
-						dock_list_remove_at(devices, i);
-						break;
-					}
-				}
-			}
-			d = find_device(address);
-			if (d)
-				d->pending[0] = '\0';
-		}
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	struct bt_device *device = find_device(address);
-	if (!device || !device->path[0])
-		return;
-	dock_copy(target_path, device->path, sizeof target_path);
-	dock_copy(target_address, address, sizeof target_address);
-	enum device_step step = !strcmp(action, "pair") ? PAIR :
-		!strcmp(action, "connect") ? TRUST :
-		!strcmp(action, "disconnect") ? DISCONNECT : REMOVE;
-	if (!send_device(step))
-		set_pending(address, NULL);
-	else if ((step == PAIR || step == TRUST) && open_panel)
-		schedule_audio_switch(device);
-}
-
-static void device_activate(atom_widget *button, void *data)
-{
-	(void)button;
-	char *address = data;
-	struct bt_device *d = find_device(address);
-	if (!d || d->pending[0])
-		return;
-	const char *section = section_for_device(d);
-	if (!strcmp(section, "connected"))
-		run_device_action("disconnect", address, "disconnecting");
-	else if (!strcmp(section, "discovered"))
-		run_device_action("pair", address, "connecting");
-	else
-		run_device_action("connect", address, "connecting");
-}
-
-static void device_forget(atom_widget *button, void *data)
-{
-	(void)button;
-	char *address = data;
-	struct bt_device *d = find_device(address);
-	if (!d || d->pending[0])
-		return;
-	run_device_action("forget", address, "forgetting");
-}
-
-/* ---------- panel ---------- */
-
-static void add_device_row(atom_widget *col, struct bt_device *dev, const char *section)
-{
-	if (!has_human_name(dev->name))
-		return;
-	atom_widget *row = atom_box_add(col, ATOM_HORIZONTAL);
-	if (!row)
-		return;
-	atom_box_padding_set(row, 0);
-	atom_box_spacing_set(row, 8);
-	atom_widget *text = atom_box_add(row, ATOM_VERTICAL);
-	atom_expand(text, 1, 0);
-	atom_box_padding_set(text, 0);
-	atom_box_spacing_set(text, 1);
-	char *addr = dock_duplicate(dev->address);
-	atom_widget *name = dock_button_add(text, device_label(dev), device_activate, addr);
-	if (name) {
-		atom_style(name, dev->connected ? "accent" : "flat");
-		atom_on(name, ATOM_DESTROY, free_addr, addr);
-		const char *tip = dev->connected ? "Disconnect" :
-			(!strcmp(section, "discovered") ? "Pair" : "Connect");
-		atom_tooltip_set(name, tip);
-	} else {
-		free(addr);
-	}
-	DOCK_OWNED(char) *status = device_status_text(dev, section);
-	if (status && *status) {
-		atom_widget *sl = atom_label_add(text, status);
-		atom_style(sl, "muted");
-	}
-	if (forget_available(section)) {
-		char *forget_addr = dock_duplicate(dev->address);
-		atom_widget *fg = dock_button_add(row, "\xf3\xb0\x85\x99", device_forget, forget_addr);
-		if (fg) {
-			atom_tooltip_set(fg, "Forget device");
-			atom_on(fg, ATOM_DESTROY, free_addr, forget_addr);
-		} else {
-			free(forget_addr);
-		}
-	}
-}
-
-static void render_panel(void)
-{
-	if (!open_panel)
-		return;
-	atom_del(open_panel->content);
-	open_panel->content = atom_box_add(open_panel->root, ATOM_VERTICAL);
-	if (!open_panel->content)
-		return;
-	atom_expand(open_panel->content, 1, 1);
-	atom_box_padding_set(open_panel->content, 0);
-	atom_box_spacing_set(open_panel->content, 8);
-	atom_widget *scroller = atom_scroller_add(open_panel->content);
-	if (!scroller)
-		return;
-	atom_expand(scroller, 1, 1);
-	atom_scroller_keyboard_set(scroller, true);
-	atom_widget *col = atom_box_add(scroller, ATOM_VERTICAL);
-	if (!col)
-		return;
-	atom_box_padding_set(col, 4);
-	atom_box_spacing_set(col, 8);
-	atom_min_size(col, 380, 0);
-
-	/* Hero */
-	atom_widget *hero = atom_box_add(col, ATOM_HORIZONTAL);
-	atom_box_padding_set(hero, 0);
-	atom_box_spacing_set(hero, 12);
-	const char *icon = bluetooth_icon(adapter_present, powered, connected_count() > 0);
-	atom_widget *icon_l = atom_label_add(hero, icon && *icon ? icon : BLUETOOTH_GLYPH_OFF);
-	atom_style(icon_l, powered ? "title" : "muted");
-	atom_widget *hero_text = atom_box_add(hero, ATOM_VERTICAL);
-	atom_expand(hero_text, 1, 0);
-	atom_box_padding_set(hero_text, 0);
-	atom_box_spacing_set(hero_text, 2);
-	atom_widget *title = atom_label_add(hero_text, "Bluetooth");
-	atom_style(title, "title");
-	DOCK_OWNED(char) *meta = dock_duplicate(hero_status_text(adapter_present, powered,
-		open_panel->phrase_index));
-	for (char *p = meta; *p; p++)
-		*p = (char)ascii_upper(*p);
-	open_panel->phrase_label = atom_label_add(hero_text, meta);
-	atom_style(open_panel->phrase_label, "muted");
-	if (adapter_present) {
-		atom_widget *tog = dock_button_add(hero,
-			powered ? "Bluetooth on" : "Bluetooth off",
-			toggle_power_clicked, NULL);
-		if (tog)
-			atom_tooltip_set(tog, powered ? "Turn Bluetooth off" : "Turn Bluetooth on");
-	}
-
-	atom_separator_add(col);
-
-	bool any = false;
-	if (devices) {
-		/* Connected */
-		bool showed_connected = false;
-		for (size_t i = 0; i < devices->len; i++) {
-			struct bt_device *d = (devices)->data[i];
-			if (!d->connected || !has_human_name(d->name))
-				continue;
-			if (!showed_connected) {
-				atom_widget *h = atom_label_add(col, "CONNECTED");
-				atom_style(h, "heading");
-				showed_connected = true;
-				any = true;
-			}
-			add_device_row(col, d, "connected");
-		}
-		if (showed_connected)
-			atom_separator_add(col);
-
-		/* Known then discovered (discovered only while scanning) */
-		bool showed_known = false;
-		bool showed_disc = false;
-		for (size_t i = 0; i < devices->len; i++) {
-			struct bt_device *d = (devices)->data[i];
-			if (d->connected || !has_human_name(d->name))
-				continue;
-			const char *sec = section_for_device(d);
-			if (!strcmp(sec, "discovered") && !discovering)
-				continue;
-			if (!strcmp(sec, "known") && !showed_known) {
-				atom_widget *h = atom_label_add(col,
-					scroll_section_title("known", true));
-				atom_style(h, "heading");
-				showed_known = true;
-				any = true;
-			} else if (!strcmp(sec, "discovered") && !showed_disc) {
-				if (showed_known)
-					atom_separator_add(col);
-				atom_widget *h = atom_label_add(col,
-					scroll_section_title("discovered", true));
-				atom_style(h, "heading");
-				showed_disc = true;
-				any = true;
-			}
-			add_device_row(col, d, sec);
-		}
-	}
-
-	if (!any) {
-		const char *empty = !adapter_present ? "No Bluetooth adapter" :
-			!powered ? "Turn Bluetooth on to scan" :
-			"Scanning for devices…";
-		atom_widget *msg = atom_label_add(col, empty);
-		atom_style(msg, "muted");
-	}
-
-	atom_separator_add(col);
-	atom_widget *ver = atom_label_add(col, "tamlinux.bluetooth v" BLUETOOTH_VERSION);
-	atom_style(ver, "muted");
-}
-
-static void panel_destroyed(atom_widget *widget, void *data)
-{
-	(void)widget;
-	struct panel_view *view = data;
-	if (view->poll_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->poll_timer);
-	if (view->phrase_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->phrase_timer);
-	if (view->discovery_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->discovery_timer);
-	if (view->pending_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->pending_timer);
-	if (view->audio_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->audio_timer);
-	bool owe = view->owes_discovery_stop;
-	if (open_panel == view)
-		open_panel = NULL;
-	free(view);
-	if (owe && !offline) {
-		/* Bound stop attempts: scan off + pairable off a few times. */
-		stop_discovery();
-	}
-}
-
-bool bluetooth_panel(atom_widget *parent, void (*close_cb)(void))
-{
-	if (!parent) {
-		if (open_panel)
-			render_panel();
-		return open_panel != NULL;
-	}
-	atom_widget *root = atom_box_add(parent, ATOM_VERTICAL);
-	if (!root)
-		return false;
-	atom_expand(root, 1, 1);
-	atom_box_padding_set(root, 0);
-	struct panel_view *view = calloc(1, sizeof(struct panel_view));
-	view->root = root;
-	view->close_cb = close_cb;
-	if (atom_on(root, ATOM_DESTROY, panel_destroyed, view) != 0) {
-		free(view);
-		atom_del(root);
-		return false;
-	}
-	open_panel = view;
-	if (offline)
-		load_fixture();
-	else {
-		poll_status();
-		if (adapter_present && powered)
-			start_discovery();
-	}
-	render_panel();
-	view->poll_timer = atom_loop_timer(atom_main_loop(), PANEL_POLL_MS, panel_tick, NULL);
-	view->phrase_timer = atom_loop_timer(atom_main_loop(), PHRASE_MS, phrase_tick, NULL);
-	view->discovery_timer = atom_loop_timer(atom_main_loop(), DISCOVERY_RETRY_MS,
-		discovery_tick, NULL);
-	return true;
-}
-
-/* ---------- public API ---------- */
-
-void bluetooth_refresh(void)
-{
-	if (offline)
-		load_fixture();
-	else
-		poll_status();
-	if (open_panel)
-		render_panel();
-}
-
-bool bluetooth_visible(void)
-{
-	return adapter_present;
-}
-
-const char *bluetooth_label(void)
-{
-	if (!adapter_present)
-		return "";
-	if (!glyph_buf[0])
-		dock_copy(glyph_buf, BLUETOOTH_GLYPH_OFF, sizeof(glyph_buf));
-	return glyph_buf;
-}
-
-const char *bluetooth_tooltip(void)
-{
-	return tooltip ? tooltip :
-		"No Bluetooth adapter\n\ntamlinux.bluetooth v" BLUETOOTH_VERSION;
-}
-
-void bluetooth_update(tam_jtree *settings, bool active)
-{
-	(void)settings;
-	bool was = enabled;
-	enabled = active;
-	offline = dock_strcmp(getenv("TAMLINUX_BLUETOOTH_OFFLINE"), "1") == 0;
-	if (!enabled || offline)
-		stop_bluez();
-	if (!enabled) {
-		if (status_timer) {
-			atom_loop_timer_cancel(atom_main_loop(), status_timer);
-			status_timer = 0;
-		}
-		for (int i = 0; i <= JOB_LAST; i++)
-			clear_job(i);
-		return;
-	}
-	if (enabled && !offline)
-		dock_bus_start(&bluez, DBUS_BUS_SYSTEM, "org.bluez", on_bluez_owner, NULL);
-	if (!was) {
-		if (offline) {
-			load_fixture();
-		} else {
-			poll_status();
-			if (!status_timer && atom_main_loop())
-				status_timer = atom_loop_timer(atom_main_loop(), STATUS_POLL_MS,
-					status_tick, NULL);
-		}
-	}
-}
-
-void bluetooth_start(void (*changed)(void))
-{
-	changed_cb = changed;
-	offline = dock_strcmp(getenv("TAMLINUX_BLUETOOTH_OFFLINE"), "1") == 0;
-	spawn_count_env = dock_duplicate(getenv("TAMLINUX_BLUETOOTH_SPAWN_COUNT"));
-	adapter_present = false;
-	powered = false;
-	discovering = false;
-	adapter_address[0] = '\0';
-	dock_copy(glyph_buf, "", sizeof(glyph_buf));
-	if (!devices)
-		devices = dock_list_new(free_device);
-	if (offline)
-		load_fixture();
-	else
-		publish();
-}
-
-void bluetooth_stop(void)
-{
-	stop_bluez();
-	if (status_timer) {
-		atom_loop_timer_cancel(atom_main_loop(), status_timer);
-		status_timer = 0;
-	}
-	for (int i = 0; i <= JOB_LAST; i++)
-		clear_job(i);
-	DOCK_CLEAR(&devices, dock_list_free);
-	DOCK_CLEAR(&tooltip, free);
-	DOCK_CLEAR(&spawn_count_env, free);
-	changed_cb = NULL;
-	enabled = false;
-	open_panel = NULL;
-	adapter_present = false;
-	powered = false;
-	discovering = false;
 }

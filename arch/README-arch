@@ -30,3 +30,7 @@ KEEPING IT TRUE
 IN THIS REPOSITORY
 
   Records for the tam-dock arch directory.
+
+  runtime.md           output, popup and catalog lifetimes
+  c-modules.md         source map, ownership diagrams and algorithm costs
+  keyboard-input.md    keyboard input path

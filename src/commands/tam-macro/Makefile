@@ -12,12 +12,27 @@ CFLAGS ?= -O2 -g
 
 all: build/tam-macro
 
-build/tam-macro-test: CPPFLAGS += -DINSERT_TIMEOUT_MS=500
-build/tam-macro build/tam-macro-test: main.c $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -std=c17 -Wall -Wextra -Wpedantic -Werror \
-	  -I$(LIBTAM_INCLUDE) -o $@ main.c $(LDFLAGS) \
+COMMON = build/main.o build/support.o build/storage.o
+build/tam-macro: $(COMMON) build/inject.o
+build/tam-macro-test: $(COMMON) build/inject-test.o
+build/tam-macro build/tam-macro-test: $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
+	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDFLAGS) \
 	  $(LIBTAM_ACTIONS_LIB) $(LIBTAM_KEYMAP_LIB) $(LIBTAM_LIB)
+
+# All objects share the same toolchain. Only injection uses the test timeout.
+MACRO_COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -std=c17 -Wall -Wextra -Wpedantic -Werror -I$(LIBTAM_INCLUDE)
+.PHONY: FORCE
+build/.flags: FORCE
+	@mkdir -p build
+	@printf '%s\n' '$(subst ','"'"',$(MACRO_COMPILE))' | cmp -s - $@ || printf '%s\n' '$(subst ','"'"',$(MACRO_COMPILE))' > $@
+
+build/inject-test.o: private TIMEOUT_FLAG = -DINSERT_TIMEOUT_MS=500
+build/inject-test.o: inject.c
+$(COMMON) build/inject.o: build/%.o: %.c
+$(COMMON) build/inject.o build/inject-test.o: Makefile build/.flags
+	$(MACRO_COMPILE) $(TIMEOUT_FLAG) -MMD -MP -c -o $@ $(filter %.c,$^)
+
+-include $(COMMON:.o=.d) build/inject.d build/inject-test.d
 
 check: all build/tam-macro-test
 	$(LUA) ../../../tests/vendor/tam_test/run.lua tests/test_tam_macro.lua

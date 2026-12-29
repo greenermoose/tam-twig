@@ -1,79 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#define _GNU_SOURCE
-#include "audio-widget.h"
-#include "dock-util.h"
-#include <glib.h>
+#include "audio-private.h"
 
-#include <ctype.h>
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <tam.h>
-
-#define AUDIO_VERSION "0.3.5"
-#define STATUS_POLL_MS 4000
-#define PANEL_POLL_MS 1500
-#define VOLSINK_POLL_MS 15000
-#define AVAIL_POLL_MS 5000
-#define OUTPUT_LIMIT 1048576
-#define DEVICE_LIMIT 128
-
-enum job_kind {
-	JOB_NONE = 0,
-	JOB_STATUS,
-	JOB_VOLSINK,
-	JOB_AVAIL,
-	JOB_ACTION,
-	JOB_LAST = JOB_ACTION
-};
-
-enum vol_side {
-	VOL_OUTPUT = 1,
-	VOL_INPUT = 2
-};
-
-struct audio_device {
-	uint32_t index;
-	char name[256];
-	char description[256];
-	char nick[256];
-	char icon[128];
-	char product[128];
-	double volume;
-	bool muted;
-};
-
-struct panel_view {
-	atom_widget *root;
-	atom_widget *content;
-	void (*close_cb)(void);
-	int poll_timer;
-	int avail_timer;
-};
-
-static void (*changed_cb)(void);
-static bool enabled;
-static bool offline;
-static char *tooltip;
-static char glyph_buf[16];
-static char default_sink[256];
-static char default_source[256];
-static char volume_sink_name[256];
-static GPtrArray *sinks;
-static GPtrArray *sources;
-static GHashTable *sink_available; /* name -> gboolean present; missing means available */
-static struct panel_view *open_panel;
-static tam_exec_proc_t *jobs[JOB_LAST + 1];
-static int status_timer;
-static int volsink_timer;
-static char *spawn_count_env;
-static int vol_bar_width[3];
+struct audio_state audio;
 
 /* ---------- pure helpers (unit-tested) ---------- */
 
-static double clamp01(double v)
+double audio_clamp01(double v)
 {
 	if (v < 0.0)
 		return 0.0;
@@ -82,7 +14,7 @@ static double clamp01(double v)
 	return v;
 }
 
-static const char *output_volume_name(double volume, bool muted)
+const char *audio_output_volume_name(double volume, bool muted)
 {
 	if (muted)
 		return "Muted";
@@ -104,7 +36,7 @@ static const char *output_volume_name(double volume, bool muted)
 	return "Whisper";
 }
 
-static void parse_sink_availability(const char *raw, GHashTable *out)
+void audio_parse_sink_availability(const char *raw, GHashTable *out)
 {
 	g_hash_table_remove_all(out);
 	g_auto(GStrv) lines = g_strsplit(raw ? raw : "", "\n", -1);
@@ -120,7 +52,7 @@ static void parse_sink_availability(const char *raw, GHashTable *out)
 	}
 }
 
-static char *friendly_device_label(const char *text)
+char *audio_friendly_device_label(const char *text)
 {
 	g_autofree char *label = g_strdup(text ? text : "");
 	g_strstrip(label);
@@ -176,17 +108,17 @@ static char *device_blob(const struct audio_device *dev)
 		dev->name, dev->description, dev->nick, dev->icon, dev->product);
 }
 
-static char *node_label(const struct audio_device *dev)
+char *audio_node_label(const struct audio_device *dev)
 {
 	if (!dev)
 		return g_strdup("Unknown");
-	g_autofree char *nick = friendly_device_label(dev->nick);
+	g_autofree char *nick = audio_friendly_device_label(dev->nick);
 	if (nick && *nick)
 		return g_steal_pointer(&nick);
-	g_autofree char *desc = friendly_device_label(dev->description);
+	g_autofree char *desc = audio_friendly_device_label(dev->description);
 	if (desc && *desc)
 		return g_steal_pointer(&desc);
-	g_autofree char *name = friendly_device_label(dev->name);
+	g_autofree char *name = audio_friendly_device_label(dev->name);
 	if (name && *name)
 		return g_steal_pointer(&name);
 	return g_strdup("Unknown");
@@ -197,7 +129,7 @@ static bool blob_has(const char *blob, const char *needle)
 	return blob && needle && *needle && strstr(blob, needle) != NULL;
 }
 
-static bool is_headphones(const struct audio_device *dev)
+bool audio_is_headphones(const struct audio_device *dev)
 {
 	if (!dev)
 		return false;
@@ -208,11 +140,11 @@ static bool is_headphones(const struct audio_device *dev)
 		blob_has(lower, "airpod");
 }
 
-static const char *sink_glyph(const struct audio_device *dev)
+const char *audio_sink_glyph(const struct audio_device *dev)
 {
 	if (!dev)
 		return AUDIO_GLYPH_SPEAKER;
-	if (is_headphones(dev))
+	if (audio_is_headphones(dev))
 		return AUDIO_GLYPH_HEADPHONES;
 	g_autofree char *blob = device_blob(dev);
 	g_autofree char *lower = g_ascii_strdown(blob, -1);
@@ -223,7 +155,7 @@ static const char *sink_glyph(const struct audio_device *dev)
 	return AUDIO_GLYPH_SPEAKER;
 }
 
-static const char *source_glyph(const struct audio_device *dev)
+const char *audio_source_glyph(const struct audio_device *dev)
 {
 	if (!dev)
 		return AUDIO_GLYPH_MIC;
@@ -238,11 +170,11 @@ static const char *source_glyph(const struct audio_device *dev)
 	return AUDIO_GLYPH_MIC;
 }
 
-static const char *output_icon(const struct audio_device *sink, double volume, bool muted)
+const char *audio_output_icon(const struct audio_device *sink, double volume, bool muted)
 {
 	if (!sink)
 		return AUDIO_GLYPH_MUTE;
-	if (is_headphones(sink))
+	if (audio_is_headphones(sink))
 		return AUDIO_GLYPH_HEADPHONES;
 	if (muted)
 		return AUDIO_GLYPH_MUTE;
@@ -255,24 +187,24 @@ static const char *output_icon(const struct audio_device *sink, double volume, b
 	return AUDIO_GLYPH_MUTE;
 }
 
-static bool is_monitor_source(const char *name)
+bool audio_is_monitor_source(const char *name)
 {
 	return name && g_str_has_suffix(name, ".monitor");
 }
 
-static bool sink_is_available(const char *name)
+bool audio_sink_is_available(const char *name)
 {
-	if (!sink_available || !name)
+	if (!audio.sink_available || !name)
 		return true;
-	gpointer val = g_hash_table_lookup(sink_available, name);
-	if (!val && !g_hash_table_contains(sink_available, name))
+	gpointer val = g_hash_table_lookup(audio.sink_available, name);
+	if (!val && !g_hash_table_contains(audio.sink_available, name))
 		return true;
 	return GPOINTER_TO_INT(val) != 0;
 }
 
 /* ---------- device list helpers ---------- */
 
-static void free_device(gpointer p)
+void audio_free_device(gpointer p)
 {
 	g_free(p);
 }
@@ -283,7 +215,7 @@ static void clear_devices(GPtrArray **list)
 		g_ptr_array_set_size(*list, 0);
 }
 
-static struct audio_device *find_by_name(GPtrArray *list, const char *name)
+struct audio_device *audio_find_by_name(GPtrArray *list, const char *name)
 {
 	if (!list || !name || !*name)
 		return NULL;
@@ -295,23 +227,23 @@ static struct audio_device *find_by_name(GPtrArray *list, const char *name)
 	return NULL;
 }
 
-static struct audio_device *volume_sink(void)
+struct audio_device *audio_volume_sink(void)
 {
-	struct audio_device *dev = find_by_name(sinks, volume_sink_name);
+	struct audio_device *dev = audio_find_by_name(audio.sinks, audio.volume_sink_name);
 	if (dev)
 		return dev;
-	return find_by_name(sinks, default_sink);
+	return audio_find_by_name(audio.sinks, audio.default_sink);
 }
 
 bool audio_muted(void)
 {
-	const struct audio_device *out = volume_sink();
+	const struct audio_device *out = audio_volume_sink();
 	return out && out->muted;
 }
 
-static struct audio_device *default_source_dev(void)
+struct audio_device *audio_default_source_dev(void)
 {
-	return find_by_name(sources, default_source);
+	return audio_find_by_name(audio.sources, audio.default_source);
 }
 
 static double channel_volume(tam_jtree *volume)
@@ -328,7 +260,7 @@ static double channel_volume(tam_jtree *volume)
 		if (v > best)
 			best = v;
 	}
-	return clamp01(best);
+	return audio_clamp01(best);
 }
 
 static void fill_device_from_json(struct audio_device *dev, tam_jtree *row)
@@ -371,7 +303,7 @@ static void load_devices_array(GPtrArray *list, tam_jtree *arr, bool sources_mod
 		if (!name || !*name)
 			continue;
 		if (sources_mode) {
-			if (is_monitor_source(name))
+			if (audio_is_monitor_source(name))
 				continue;
 			if (!strcmp(name, "quickshell"))
 				continue;
@@ -392,7 +324,7 @@ static char *line_for_device(const char *prefix, const struct audio_device *dev)
 {
 	if (!dev)
 		return g_strdup_printf("%s: none", prefix);
-	g_autofree char *label = node_label(dev);
+	g_autofree char *label = audio_node_label(dev);
 	if (dev->muted)
 		return g_strdup_printf("%s: %s Muted", prefix, label);
 	return g_strdup_printf("%s: %s %d%%", prefix, label,
@@ -401,29 +333,29 @@ static char *line_for_device(const char *prefix, const struct audio_device *dev)
 
 static char *build_tooltip(void)
 {
-	struct audio_device *out = volume_sink();
-	struct audio_device *in = default_source_dev();
+	struct audio_device *out = audio_volume_sink();
+	struct audio_device *in = audio_default_source_dev();
 	g_autofree char *out_line = line_for_device("Output", out);
 	g_autofree char *in_line = line_for_device("Input", in);
 	return g_strdup_printf("%s\n%s\n\ntamlinux.audio v%s",
 		out_line, in_line, AUDIO_VERSION);
 }
 
-static void publish(void)
+void audio_publish(void)
 {
-	struct audio_device *out = volume_sink();
-	g_strlcpy(glyph_buf,
-		output_icon(out, out ? out->volume : 0.0, out ? out->muted : true),
-		sizeof(glyph_buf));
-	g_free(tooltip);
-	tooltip = build_tooltip();
-	if (changed_cb)
-		changed_cb();
+	struct audio_device *out = audio_volume_sink();
+	g_strlcpy(audio.glyph_buf,
+		audio_output_icon(out, out ? out->volume : 0.0, out ? out->muted : true),
+		sizeof(audio.glyph_buf));
+	g_free(audio.tooltip);
+	audio.tooltip = build_tooltip();
+	if (audio.changed_cb)
+		audio.changed_cb();
 }
 
 /* ---------- closed-env spawn ---------- */
 
-static char **closed_env_argv(void)
+char **audio_closed_env_argv(void)
 {
 	static const char *const keys[] = {
 		"HOME", "LC_ALL", "LANG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
@@ -436,28 +368,26 @@ static char **closed_env_argv(void)
 
 static void bump_spawn(void)
 {
-	if (!spawn_count_env)
+	if (!audio.spawn_count_env)
 		return;
-	const char *cur = g_getenv(spawn_count_env);
+	const char *cur = g_getenv(audio.spawn_count_env);
 	int n = cur ? atoi(cur) : 0;
 	g_autofree char *next = g_strdup_printf("%d", n + 1);
-	g_setenv(spawn_count_env, next, true);
+	g_setenv(audio.spawn_count_env, next, true);
 }
 
-static void clear_job(enum job_kind kind)
+void audio_clear_job(enum job_kind kind)
 {
-	g_clear_pointer(&jobs[kind], tam_exec_finish);
+	g_clear_pointer(&audio.jobs[kind], tam_exec_finish);
 }
 
-static void render_panel(void);
-
-static bool start_helper(enum job_kind kind, const char *const argv_tail[],
+bool audio_start_helper(enum job_kind kind, const char *const argv_tail[],
 	tam_exec_done_fn done, void *data, int timeout_ms)
 {
-	if (jobs[kind] || offline)
+	if (audio.jobs[kind] || audio.offline)
 		return false;
 	bump_spawn();
-	g_auto(GStrv) env = closed_env_argv();
+	g_auto(GStrv) env = audio_closed_env_argv();
 	GPtrArray *argv = g_ptr_array_new();
 	for (size_t i = 0; env[i]; i++)
 		g_ptr_array_add(argv, env[i]);
@@ -468,15 +398,15 @@ static bool start_helper(enum job_kind kind, const char *const argv_tail[],
 		.timeout_ms = timeout_ms,
 		.max_output = OUTPUT_LIMIT
 	};
-	jobs[kind] = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
+	audio.jobs[kind] = tam_exec_start(atom_main_loop(), (const char *const *)argv->pdata,
 		&opts, done, data);
 	g_ptr_array_free(argv, true);
-	return jobs[kind] != NULL;
+	return audio.jobs[kind] != NULL;
 }
 
-static void start_detached(const char *const argv[])
+void audio_start_detached(const char *const argv[])
 {
-	if (offline)
+	if (audio.offline)
 		return;
 	bump_spawn();
 	tam_spawn_detached(argv);
@@ -484,16 +414,16 @@ static void start_detached(const char *const argv[])
 
 /* ---------- parsers ---------- */
 
-static void parse_status_payload(const char *raw)
+void audio_parse_status_payload(const char *raw)
 {
-	default_sink[0] = '\0';
-	default_source[0] = '\0';
-	clear_devices(&sinks);
-	clear_devices(&sources);
-	if (!sinks)
-		sinks = g_ptr_array_new_with_free_func(free_device);
-	if (!sources)
-		sources = g_ptr_array_new_with_free_func(free_device);
+	audio.default_sink[0] = '\0';
+	audio.default_source[0] = '\0';
+	clear_devices(&audio.sinks);
+	clear_devices(&audio.sources);
+	if (!audio.sinks)
+		audio.sinks = g_ptr_array_new_with_free_func(audio_free_device);
+	if (!audio.sources)
+		audio.sources = g_ptr_array_new_with_free_func(audio_free_device);
 	if (!raw || !*raw)
 		return;
 
@@ -511,9 +441,9 @@ static void parse_status_payload(const char *raw)
 		if (!parts[0])
 			continue;
 		if (!strcmp(parts[0], "DEFAULT_SINK") && parts[1])
-			g_strlcpy(default_sink, parts[1], sizeof(default_sink));
+			g_strlcpy(audio.default_sink, parts[1], sizeof(audio.default_sink));
 		else if (!strcmp(parts[0], "DEFAULT_SOURCE") && parts[1])
-			g_strlcpy(default_source, parts[1], sizeof(default_source));
+			g_strlcpy(audio.default_source, parts[1], sizeof(audio.default_source));
 	}
 
 	if (sinks_mark) {
@@ -524,7 +454,7 @@ static void parse_status_payload(const char *raw)
 		g_autofree char *copy = g_strndup(json, len);
 		tam_jtree *arr = tam_jtree_parse_strict(copy, strlen(copy), TAM_JTREE_ARRAY);
 		if (arr) {
-			load_devices_array(sinks, arr, false);
+			load_devices_array(audio.sinks, arr, false);
 			tam_jtree_put(arr);
 		}
 	}
@@ -536,13 +466,13 @@ static void parse_status_payload(const char *raw)
 		g_autofree char *copy = g_strndup(json, len);
 		tam_jtree *arr = tam_jtree_parse_strict(copy, strlen(copy), TAM_JTREE_ARRAY);
 		if (arr) {
-			load_devices_array(sources, arr, true);
+			load_devices_array(audio.sources, arr, true);
 			tam_jtree_put(arr);
 		}
 	}
 }
 
-static bool load_fixture(void)
+bool audio_load_fixture(void)
 {
 	const char *path = g_getenv("TAMLINUX_AUDIO_FIXTURE");
 	if (!path || !*path)
@@ -550,22 +480,22 @@ static bool load_fixture(void)
 	tam_jtree *doc = tam_jtree_read_file(path, OUTPUT_LIMIT, TAM_JTREE_OBJECT, NULL);
 	if (!doc)
 		return false;
-	g_strlcpy(default_sink, tam_jtree_str(doc, "default_sink", ""), sizeof(default_sink));
-	g_strlcpy(default_source, tam_jtree_str(doc, "default_source", ""),
-		sizeof(default_source));
-	g_strlcpy(volume_sink_name, tam_jtree_str(doc, "volume_sink", default_sink),
-		sizeof(volume_sink_name));
-	clear_devices(&sinks);
-	clear_devices(&sources);
-	if (!sinks)
-		sinks = g_ptr_array_new_with_free_func(free_device);
-	if (!sources)
-		sources = g_ptr_array_new_with_free_func(free_device);
-	if (!sink_available)
-		sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_hash_table_remove_all(sink_available);
-	load_devices_array(sinks, tam_jtree_object_get(doc, "sinks"), false);
-	load_devices_array(sources, tam_jtree_object_get(doc, "sources"), true);
+	g_strlcpy(audio.default_sink, tam_jtree_str(doc, "default_sink", ""), sizeof(audio.default_sink));
+	g_strlcpy(audio.default_source, tam_jtree_str(doc, "default_source", ""),
+		sizeof(audio.default_source));
+	g_strlcpy(audio.volume_sink_name, tam_jtree_str(doc, "volume_sink", audio.default_sink),
+		sizeof(audio.volume_sink_name));
+	clear_devices(&audio.sinks);
+	clear_devices(&audio.sources);
+	if (!audio.sinks)
+		audio.sinks = g_ptr_array_new_with_free_func(audio_free_device);
+	if (!audio.sources)
+		audio.sources = g_ptr_array_new_with_free_func(audio_free_device);
+	if (!audio.sink_available)
+		audio.sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_hash_table_remove_all(audio.sink_available);
+	load_devices_array(audio.sinks, tam_jtree_object_get(doc, "sinks"), false);
+	load_devices_array(audio.sources, tam_jtree_object_get(doc, "sources"), true);
 	tam_jtree *avail = tam_jtree_object_get(doc, "availability");
 	if (tam_jtree_is_type(avail, TAM_JTREE_OBJECT)) {
 		tam_jtree_object_foreach(avail, key, val) {
@@ -576,12 +506,12 @@ static bool load_fixture(void)
 				ok = tam_jtree_get_int(val) != 0;
 			else if (tam_jtree_is_type(val, TAM_JTREE_STRING))
 				ok = strcmp(tam_jtree_get_string(val), "0") != 0;
-			g_hash_table_insert(sink_available, g_strdup(key),
+			g_hash_table_insert(audio.sink_available, g_strdup(key),
 				GINT_TO_POINTER(ok ? 1 : 0));
 		}
 	}
 	tam_jtree_put(doc);
-	publish();
+	audio_publish();
 	return true;
 }
 
@@ -598,633 +528,118 @@ static const char *status_script =
 static void status_done(tam_exec_result_t *res, void *data)
 {
 	(void)data;
-	clear_job(JOB_STATUS);
+	audio_clear_job(JOB_STATUS);
 	if (!res || !res->stdout_buf)
 		return;
 	g_autofree char *raw = g_strndup(res->stdout_buf, res->stdout_len);
-	parse_status_payload(raw);
-	publish();
-	if (open_panel)
-		render_panel();
+	audio_parse_status_payload(raw);
+	audio_publish();
+	if (audio.open_panel)
+		audio_render_panel();
 }
 
-static void poll_status(void)
+void audio_poll_status(void)
 {
-	if (offline || !enabled)
+	if (audio.offline || !audio.enabled)
 		return;
 	const char *argv[] = { "/bin/sh", "-c", status_script, NULL };
-	start_helper(JOB_STATUS, argv, status_done, NULL, 12000);
+	audio_start_helper(JOB_STATUS, argv, status_done, NULL, 12000);
 }
 
 static void volsink_done(tam_exec_result_t *res, void *data)
 {
 	(void)data;
-	clear_job(JOB_VOLSINK);
+	audio_clear_job(JOB_VOLSINK);
 	if (!res || !res->stdout_buf)
 		return;
 	g_autofree char *raw = g_strndup(res->stdout_buf, res->stdout_len);
 	g_strstrip(raw);
 	if (*raw)
-		g_strlcpy(volume_sink_name, raw, sizeof(volume_sink_name));
-	publish();
-	if (open_panel)
-		render_panel();
+		g_strlcpy(audio.volume_sink_name, raw, sizeof(audio.volume_sink_name));
+	audio_publish();
+	if (audio.open_panel)
+		audio_render_panel();
 }
 
-static void poll_volsink(void)
+void audio_poll_volsink(void)
 {
-	if (offline || !enabled)
+	if (audio.offline || !audio.enabled)
 		return;
 	g_autofree char *helper = dock_tam_helper("tam-audio-output-sink");
 	const char *argv[] = {
 		helper ? helper : "tam-audio-output-sink", NULL
 	};
-	start_helper(JOB_VOLSINK, argv, volsink_done, NULL, 5000);
+	audio_start_helper(JOB_VOLSINK, argv, volsink_done, NULL, 5000);
 }
 
 static void avail_done(tam_exec_result_t *res, void *data)
 {
 	(void)data;
-	clear_job(JOB_AVAIL);
+	audio_clear_job(JOB_AVAIL);
 	if (!res || !res->stdout_buf)
 		return;
-	if (!sink_available)
-		sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	if (!audio.sink_available)
+		audio.sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autofree char *raw = g_strndup(res->stdout_buf, res->stdout_len);
-	parse_sink_availability(raw, sink_available);
-	if (open_panel)
-		render_panel();
+	audio_parse_sink_availability(raw, audio.sink_available);
+	if (audio.open_panel)
+		audio_render_panel();
 }
 
-static void poll_availability(void)
+void audio_poll_availability(void)
 {
-	if (offline || !enabled || !open_panel)
+	if (audio.offline || !audio.enabled || !audio.open_panel)
 		return;
 	g_autofree char *helper = dock_tam_helper("tam-audio-sink-availability");
 	const char *argv[] = {
 		helper ? helper : "tam-audio-sink-availability", NULL
 	};
-	start_helper(JOB_AVAIL, argv, avail_done, NULL, 5000);
+	audio_start_helper(JOB_AVAIL, argv, avail_done, NULL, 5000);
 }
 
-static void action_done(tam_exec_result_t *res, void *data)
+void audio_action_done(tam_exec_result_t *res, void *data)
 {
 	(void)res;
 	(void)data;
-	clear_job(JOB_ACTION);
+	audio_clear_job(JOB_ACTION);
 	audio_refresh();
 }
 
-static bool status_tick(void *unused)
+bool audio_status_tick(void *unused)
 {
 	(void)unused;
-	if (!enabled || offline)
+	if (!audio.enabled || audio.offline)
 		return false;
-	poll_status();
+	audio_poll_status();
 	return true;
 }
 
-static bool volsink_tick(void *unused)
+bool audio_volsink_tick(void *unused)
 {
 	(void)unused;
-	if (!enabled || offline)
+	if (!audio.enabled || audio.offline)
 		return false;
-	poll_volsink();
+	audio_poll_volsink();
 	return true;
 }
 
-static bool panel_tick(void *unused)
+bool audio_panel_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!audio.open_panel)
 		return false;
-	if (offline)
+	if (audio.offline)
 		return true;
-	poll_status();
+	audio_poll_status();
 	return true;
 }
 
-static bool avail_tick(void *unused)
+bool audio_avail_tick(void *unused)
 {
 	(void)unused;
-	if (!open_panel)
+	if (!audio.open_panel)
 		return false;
-	if (!offline)
-		poll_availability();
+	if (!audio.offline)
+		audio_poll_availability();
 	return true;
-}
-
-/* ---------- actions ---------- */
-
-static void free_name(atom_widget *widget, void *data)
-{
-	(void)widget;
-	g_free(data);
-}
-
-static bool any_audible(void)
-{
-	struct audio_device *out = volume_sink();
-	struct audio_device *in = default_source_dev();
-	bool out_ok = out && !out->muted;
-	bool in_ok = in && !in->muted;
-	return out_ok || in_ok;
-}
-
-static void set_device_mute(struct audio_device *dev, bool muted, bool is_source)
-{
-	if (!dev)
-		return;
-	if (offline) {
-		dev->muted = muted;
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	g_autofree char *cmd = g_strdup_printf(
-		"pactl set-%s-mute %s %s",
-		is_source ? "source" : "sink",
-		dev->name,
-		muted ? "1" : "0");
-	const char *argv[] = { "/bin/sh", "-c", cmd, NULL };
-	start_helper(JOB_ACTION, argv, action_done, NULL, 5000);
-}
-
-static void set_device_volume(struct audio_device *dev, double volume, bool is_source)
-{
-	if (!dev)
-		return;
-	volume = clamp01(volume);
-	if (offline) {
-		dev->volume = volume;
-		if (volume > 0.0)
-			dev->muted = false;
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	int pct = (int)lround(volume * 100.0);
-	g_autofree char *cmd = g_strdup_printf(
-		"pactl set-%s-mute %s 0; pactl set-%s-volume %s %d%%",
-		is_source ? "source" : "sink",
-		dev->name,
-		is_source ? "source" : "sink",
-		dev->name,
-		pct);
-	const char *argv[] = { "/bin/sh", "-c", cmd, NULL };
-	start_helper(JOB_ACTION, argv, action_done, NULL, 5000);
-}
-
-void audio_toggle_mute(void)
-{
-	bool mute = any_audible();
-	struct audio_device *out = volume_sink();
-	struct audio_device *in = default_source_dev();
-	if (offline) {
-		if (out)
-			out->muted = mute;
-		if (in)
-			in->muted = mute;
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	if (!out && !in)
-		return;
-	GString *cmd = g_string_new(NULL);
-	if (out)
-		g_string_append_printf(cmd, "pactl set-sink-mute %s %s;", out->name,
-			mute ? "1" : "0");
-	if (in)
-		g_string_append_printf(cmd, "pactl set-source-mute %s %s;", in->name,
-			mute ? "1" : "0");
-	const char *argv[] = { "/bin/sh", "-c", cmd->str, NULL };
-	start_helper(JOB_ACTION, argv, action_done, NULL, 5000);
-	g_string_free(cmd, true);
-}
-
-static void toggle_mute_clicked(atom_widget *button, void *unused)
-{
-	(void)button;
-	(void)unused;
-	audio_toggle_mute();
-}
-
-static void set_default_sink(atom_widget *button, void *data)
-{
-	(void)button;
-	char *name = data;
-	struct audio_device *dev = find_by_name(sinks, name);
-	if (!dev)
-		return;
-	if (offline) {
-		g_strlcpy(default_sink, name, sizeof(default_sink));
-		if (!volume_sink_name[0])
-			g_strlcpy(volume_sink_name, name, sizeof(volume_sink_name));
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	g_autofree char *helper = dock_tam_helper("tam-audio-output-set-default");
-	g_autofree char *id = g_strdup_printf("%u", (unsigned)dev->index);
-	const char *argv[] = {
-		helper ? helper : "tam-audio-output-set-default",
-		id, name, NULL
-	};
-	start_detached(argv);
-	g_strlcpy(default_sink, name, sizeof(default_sink));
-	publish();
-	if (open_panel)
-		render_panel();
-	poll_volsink();
-}
-
-static void set_default_source(atom_widget *button, void *data)
-{
-	(void)button;
-	char *name = data;
-	struct audio_device *dev = find_by_name(sources, name);
-	if (!dev)
-		return;
-	if (offline) {
-		g_strlcpy(default_source, name, sizeof(default_source));
-		publish();
-		if (open_panel)
-			render_panel();
-		return;
-	}
-	g_autofree char *helper = dock_tam_helper("tam-audio-input-set-default");
-	g_autofree char *id = g_strdup_printf("%u", (unsigned)dev->index);
-	const char *argv[] = {
-		helper ? helper : "tam-audio-input-set-default",
-		id, name, NULL
-	};
-	start_detached(argv);
-	g_strlcpy(default_source, name, sizeof(default_source));
-	publish();
-	if (open_panel)
-		render_panel();
-}
-
-/* ---------- volume canvas ---------- */
-
-static void draw_vol(atom_widget *canvas, struct atom_surface *s, struct atom_rect a,
-	void *data)
-{
-	enum vol_side side = (enum vol_side)GPOINTER_TO_INT(data);
-	struct audio_device *dev = side == VOL_INPUT ? default_source_dev() : volume_sink();
-	double vol = dev ? clamp01(dev->volume) : 0.0;
-	bool muted = !dev || dev->muted;
-	atom_color track = atom_widget_color(canvas, "bg");
-	atom_color fill = atom_widget_color(canvas, "accent");
-	atom_color muted_fill = atom_widget_color(canvas, "muted");
-	int radius = atom_widget_px(canvas, 4);
-	if (side == VOL_OUTPUT || side == VOL_INPUT)
-		vol_bar_width[side] = a.w;
-	atom_draw_rrect(s, a, radius, track);
-	int fill_w = (int)lround((a.w) * (muted ? 0.0 : vol));
-	if (fill_w > 0) {
-		struct atom_rect bar = { a.x, a.y, fill_w, a.h };
-		atom_draw_rrect(s, bar, radius, muted ? muted_fill : fill);
-	}
-}
-
-static bool vol_input(atom_widget *canvas, const struct atom_canvas_input *in, void *data)
-{
-	enum vol_side side = (enum vol_side)GPOINTER_TO_INT(data);
-	if (in->type != ATOM_CANVAS_PRESS)
-		return false;
-	struct audio_device *dev = side == VOL_INPUT ? default_source_dev() : volume_sink();
-	if (!dev)
-		return true;
-	if (in->button == ATOM_POINTER_RIGHT) {
-		set_device_mute(dev, !dev->muted, side == VOL_INPUT);
-		return true;
-	}
-	if (in->button != ATOM_POINTER_LEFT)
-		return false;
-	int w = (side == VOL_OUTPUT || side == VOL_INPUT) ? vol_bar_width[side] : 0;
-	if (w <= 0)
-		return true;
-	double frac = clamp01((double)in->x / (double)w);
-	set_device_volume(dev, frac, side == VOL_INPUT);
-	atom_canvas_redraw(canvas);
-	return true;
-}
-
-static void add_volume_bar(atom_widget *parent, enum vol_side side)
-{
-	atom_widget *canvas = atom_canvas_add(parent, draw_vol, GINT_TO_POINTER(side));
-	if (!canvas)
-		return;
-	atom_expand(canvas, 1, 0);
-	atom_min_size(canvas, 0, 18);
-	atom_canvas_input_set(canvas, vol_input, GINT_TO_POINTER(side));
-	atom_canvas_cursor_set(canvas, ATOM_CANVAS_CURSOR_POINTER);
-	atom_tooltip_set(canvas, "Click to set volume · right-click to mute");
-}
-
-static void add_device_row(atom_widget *col, struct audio_device *dev, bool is_source,
-	bool active)
-{
-	atom_widget *row = atom_box_add(col, ATOM_HORIZONTAL);
-	if (!row)
-		return;
-	atom_box_padding_set(row, 0);
-	atom_box_spacing_set(row, 8);
-	const char *glyph = is_source ? source_glyph(dev) : sink_glyph(dev);
-	atom_widget *icon = atom_label_add(row, glyph);
-	atom_style(icon, active ? "accent" : "muted");
-	g_autofree char *label = node_label(dev);
-	char *name = g_strdup(dev->name);
-	atom_widget *btn = dock_button_add(row, label,
-		is_source ? set_default_source : set_default_sink, name);
-	if (btn) {
-		atom_style(btn, active ? "accent" : "flat");
-		atom_expand(btn, 1, 0);
-		atom_on(btn, ATOM_DESTROY, free_name, name);
-		atom_tooltip_set(btn, active ? "Current default" : "Set as default");
-	} else {
-		g_free(name);
-	}
-}
-
-/* ---------- panel ---------- */
-
-static void render_panel(void)
-{
-	if (!open_panel)
-		return;
-	atom_del(open_panel->content);
-	open_panel->content = atom_box_add(open_panel->root, ATOM_VERTICAL);
-	if (!open_panel->content)
-		return;
-	atom_expand(open_panel->content, 1, 1);
-	atom_box_padding_set(open_panel->content, 0);
-	atom_box_spacing_set(open_panel->content, 8);
-	atom_widget *scroller = atom_scroller_add(open_panel->content);
-	if (!scroller)
-		return;
-	atom_expand(scroller, 1, 1);
-	atom_scroller_keyboard_set(scroller, true);
-	atom_widget *col = atom_box_add(scroller, ATOM_VERTICAL);
-	if (!col)
-		return;
-	atom_box_padding_set(col, 4);
-	atom_box_spacing_set(col, 8);
-	atom_min_size(col, 380, 0);
-
-	struct audio_device *out = volume_sink();
-	struct audio_device *in = default_source_dev();
-	const char *icon = output_icon(out, out ? out->volume : 0.0, out ? out->muted : true);
-
-	atom_widget *hero = atom_box_add(col, ATOM_HORIZONTAL);
-	atom_box_padding_set(hero, 0);
-	atom_box_spacing_set(hero, 12);
-	atom_widget *icon_l = atom_label_add(hero, icon);
-	atom_style(icon_l, "title");
-	atom_widget *hero_text = atom_box_add(hero, ATOM_VERTICAL);
-	atom_expand(hero_text, 1, 0);
-	atom_box_padding_set(hero_text, 0);
-	atom_box_spacing_set(hero_text, 2);
-	atom_widget *title = atom_label_add(hero_text, "Audio");
-	atom_style(title, "title");
-	g_autofree char *mood = g_ascii_strup(output_volume_name(
-		out ? out->volume : 0.0, out ? out->muted : true), -1);
-	atom_widget *meta = atom_label_add(hero_text, mood);
-	atom_style(meta, "muted");
-	atom_widget *tog = dock_button_add(hero, any_audible() ? "Mute" : "Unmute",
-		toggle_mute_clicked, NULL);
-	if (tog)
-		atom_tooltip_set(tog, any_audible() ? "Mute output and input" :
-			"Unmute output and input");
-
-	atom_separator_add(col);
-
-	/* OUTPUT */
-	atom_widget *out_head = atom_box_add(col, ATOM_HORIZONTAL);
-	atom_box_padding_set(out_head, 0);
-	atom_box_spacing_set(out_head, 8);
-	atom_widget *out_title = atom_label_add(out_head, "OUTPUT");
-	atom_style(out_title, "heading");
-	atom_expand(out_title, 1, 0);
-	g_autofree char *out_pct = out ?
-		g_strdup_printf("%d%%", (int)lround(out->volume * 100.0)) : g_strdup("—");
-	atom_widget *out_pct_l = atom_label_add(out_head, out_pct);
-	atom_style(out_pct_l, "muted");
-	if (out)
-		add_volume_bar(col, VOL_OUTPUT);
-	else {
-		atom_widget *empty = atom_label_add(col, "No audio output");
-		atom_style(empty, "muted");
-	}
-	bool showed_sink = false;
-	if (sinks) {
-		for (guint i = 0; i < sinks->len; i++) {
-			struct audio_device *d = g_ptr_array_index(sinks, i);
-			bool is_default = default_sink[0] && !strcmp(d->name, default_sink);
-			if (!is_default && !sink_is_available(d->name))
-				continue;
-			add_device_row(col, d, false, is_default);
-			showed_sink = true;
-		}
-	}
-	if (out && !showed_sink)
-		add_device_row(col, out, false, true);
-
-	/* INPUT */
-	bool has_input = (sources && sources->len > 0) || in != NULL;
-	if (has_input) {
-		atom_separator_add(col);
-		atom_widget *in_head = atom_box_add(col, ATOM_HORIZONTAL);
-		atom_box_padding_set(in_head, 0);
-		atom_box_spacing_set(in_head, 8);
-		atom_widget *in_title = atom_label_add(in_head, "INPUT");
-		atom_style(in_title, "heading");
-		atom_expand(in_title, 1, 0);
-		g_autofree char *in_pct = in ?
-			g_strdup_printf("%d%%", (int)lround(in->volume * 100.0)) :
-			g_strdup("—");
-		atom_widget *in_pct_l = atom_label_add(in_head, in_pct);
-		atom_style(in_pct_l, "muted");
-		if (in)
-			add_volume_bar(col, VOL_INPUT);
-		else {
-			atom_widget *empty = atom_label_add(col, "No audio input");
-			atom_style(empty, "muted");
-		}
-		if (sources) {
-			for (guint i = 0; i < sources->len; i++) {
-				struct audio_device *d = g_ptr_array_index(sources, i);
-				bool is_default = default_source[0] &&
-					!strcmp(d->name, default_source);
-				add_device_row(col, d, true, is_default);
-			}
-		}
-	}
-
-	atom_separator_add(col);
-	atom_widget *ver = atom_label_add(col, "tamlinux.audio v" AUDIO_VERSION);
-	atom_style(ver, "muted");
-}
-
-static void panel_destroyed(atom_widget *widget, void *data)
-{
-	(void)widget;
-	struct panel_view *view = data;
-	if (view->poll_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->poll_timer);
-	if (view->avail_timer)
-		atom_loop_timer_cancel(atom_main_loop(), view->avail_timer);
-	if (open_panel == view)
-		open_panel = NULL;
-	g_free(view);
-}
-
-bool audio_panel(atom_widget *parent, void (*close_cb)(void))
-{
-	if (!parent) {
-		if (open_panel)
-			render_panel();
-		return open_panel != NULL;
-	}
-	atom_widget *root = atom_box_add(parent, ATOM_VERTICAL);
-	if (!root)
-		return false;
-	atom_expand(root, 1, 1);
-	atom_box_padding_set(root, 0);
-	struct panel_view *view = g_new0(struct panel_view, 1);
-	view->root = root;
-	view->close_cb = close_cb;
-	if (atom_on(root, ATOM_DESTROY, panel_destroyed, view) != 0) {
-		g_free(view);
-		atom_del(root);
-		return false;
-	}
-	open_panel = view;
-	if (offline)
-		load_fixture();
-	else {
-		poll_status();
-		poll_volsink();
-		poll_availability();
-	}
-	render_panel();
-	view->poll_timer = atom_loop_timer(atom_main_loop(), PANEL_POLL_MS, panel_tick, NULL);
-	view->avail_timer = atom_loop_timer(atom_main_loop(), AVAIL_POLL_MS, avail_tick, NULL);
-	return true;
-}
-
-/* ---------- public API ---------- */
-
-void audio_refresh(void)
-{
-	if (offline)
-		load_fixture();
-	else {
-		poll_status();
-		poll_volsink();
-		if (open_panel)
-			poll_availability();
-	}
-	if (open_panel)
-		render_panel();
-}
-
-bool audio_visible(void)
-{
-	return true;
-}
-
-const char *audio_label(void)
-{
-	if (!glyph_buf[0])
-		g_strlcpy(glyph_buf, AUDIO_GLYPH_MUTE, sizeof(glyph_buf));
-	return glyph_buf;
-}
-
-const char *audio_tooltip(void)
-{
-	return tooltip ? tooltip : "No audio\n\ntamlinux.audio v" AUDIO_VERSION;
-}
-
-void audio_update(tam_jtree *settings, bool active)
-{
-	(void)settings;
-	bool was = enabled;
-	enabled = active;
-	offline = g_strcmp0(g_getenv("TAMLINUX_AUDIO_OFFLINE"), "1") == 0;
-	if (!enabled) {
-		if (status_timer) {
-			atom_loop_timer_cancel(atom_main_loop(), status_timer);
-			status_timer = 0;
-		}
-		if (volsink_timer) {
-			atom_loop_timer_cancel(atom_main_loop(), volsink_timer);
-			volsink_timer = 0;
-		}
-		for (int i = 0; i <= JOB_LAST; i++)
-			clear_job(i);
-		return;
-	}
-	if (!was) {
-		if (offline) {
-			load_fixture();
-		} else {
-			poll_status();
-			poll_volsink();
-			if (!status_timer && atom_main_loop())
-				status_timer = atom_loop_timer(atom_main_loop(), STATUS_POLL_MS,
-					status_tick, NULL);
-			if (!volsink_timer && atom_main_loop())
-				volsink_timer = atom_loop_timer(atom_main_loop(), VOLSINK_POLL_MS,
-					volsink_tick, NULL);
-		}
-	}
-}
-
-void audio_start(void (*changed)(void))
-{
-	changed_cb = changed;
-	offline = g_strcmp0(g_getenv("TAMLINUX_AUDIO_OFFLINE"), "1") == 0;
-	spawn_count_env = g_strdup(g_getenv("TAMLINUX_AUDIO_SPAWN_COUNT"));
-	default_sink[0] = default_source[0] = volume_sink_name[0] = '\0';
-	g_strlcpy(glyph_buf, AUDIO_GLYPH_MUTE, sizeof(glyph_buf));
-	if (!sinks)
-		sinks = g_ptr_array_new_with_free_func(free_device);
-	if (!sources)
-		sources = g_ptr_array_new_with_free_func(free_device);
-	if (!sink_available)
-		sink_available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	if (offline)
-		load_fixture();
-	else
-		publish();
-}
-
-void audio_stop(void)
-{
-	if (status_timer) {
-		atom_loop_timer_cancel(atom_main_loop(), status_timer);
-		status_timer = 0;
-	}
-	if (volsink_timer) {
-		atom_loop_timer_cancel(atom_main_loop(), volsink_timer);
-		volsink_timer = 0;
-	}
-	for (int i = 0; i <= JOB_LAST; i++)
-		clear_job(i);
-	g_clear_pointer(&sinks, g_ptr_array_unref);
-	g_clear_pointer(&sources, g_ptr_array_unref);
-	g_clear_pointer(&sink_available, g_hash_table_unref);
-	g_clear_pointer(&tooltip, g_free);
-	g_clear_pointer(&spawn_count_env, g_free);
-	changed_cb = NULL;
-	enabled = false;
-	open_panel = NULL;
-	default_sink[0] = default_source[0] = volume_sink_name[0] = '\0';
 }

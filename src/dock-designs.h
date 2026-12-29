@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Dock designs shown by a workshop (tam-workshop-showcase). main.c includes
+/* Dock designs shown by a workshop (tam-workshop-showcase). dock-bar.c includes
  * this only for tam-dock-designs, a second build of the same sources; none
  * of it is in tam-dock. TAM_DOCK_DESIGN names the design.
  *
@@ -12,17 +12,6 @@
 
 enum { DESIGN_ROWS = 4, DESIGN_TEXT = 192 };
 
-struct design {
-	const char *name;
-	size_t rows;
-	/* Fill a row. level 0 is the widest. */
-	bool (*fill)(struct dock *dock, atom_widget *row, size_t level);
-	/* System's panel, inside dock->menu_parent. pick does what choosing an
-	 * item in it does. */
-	void (*show)(struct dock *dock);
-	void (*pick)(enum system_item item, void *dock);
-	int width, height; /* of the panel; height 0 fits its page */
-};
 
 struct design_row {
 	atom_widget *row, *system, *notify, *power, *recording;
@@ -64,8 +53,8 @@ static atom_widget *system_page(struct dock *dock)
 	return body;
 }
 
-static void design_show(struct dock *dock) { design_now()->show(dock); }
-static int design_width(void) { return design_now()->width; }
+void design_show(struct dock *dock) { design_now()->show(dock); }
+int design_width(void) { return design_now()->width; }
 
 /* ------------------------------------------------------------- the rows */
 
@@ -178,7 +167,7 @@ static atom_widget *design_row(struct dock *dock, int width)
 #include "designs/essentials.h"
 #include "designs/windows.h"
 
-static const struct design *design_now(void)
+const struct design *design_now(void)
 {
 	static const struct design *const all[] = { &essentials_design, &windows_design };
 	const char *name = g_getenv("TAM_DOCK_DESIGN");

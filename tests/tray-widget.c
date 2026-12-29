@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "../src/tray-widget.c"
+#include "tray-private.h"
 
 #include <assert.h>
 #include <glib/gstdio.h>
 
-/* main.c owns the settings file in the dock; the unit test stubs it. */
+/* dock-bar.c owns the settings file in the dock; the unit test stubs it. */
 bool tray_request_save(void)
 {
 	return true;
@@ -13,12 +13,12 @@ bool tray_request_save(void)
 static void test_split_service_path(void)
 {
 	char *service = NULL, *path = NULL;
-	split_service_path("org.kde.foo", &service, &path);
+	tray_split_service_path("org.kde.foo", &service, &path);
 	assert(!strcmp(service, "org.kde.foo"));
 	assert(!strcmp(path, "/StatusNotifierItem"));
 	g_free(service);
 	g_free(path);
-	split_service_path("org.kde.foo/Bar/Item", &service, &path);
+	tray_split_service_path("org.kde.foo/Bar/Item", &service, &path);
 	assert(!strcmp(service, "org.kde.foo"));
 	assert(!strcmp(path, "/Bar/Item"));
 	g_free(service);
@@ -27,11 +27,11 @@ static void test_split_service_path(void)
 
 static void test_item_named(void)
 {
-	assert(item_named("org.kde.localsend", "LocalSend", "localsend"));
-	assert(item_named("id", "DropBox Share", "dropbox"));
-	assert(item_named("com.foo.bar", "Bar", "bar"));
-	assert(!item_named("com.foo.bar", "Bar", "dropbox"));
-	assert(!item_named(NULL, NULL, "x"));
+	assert(tray_item_named("org.kde.localsend", "LocalSend", "localsend"));
+	assert(tray_item_named("id", "DropBox Share", "dropbox"));
+	assert(tray_item_named("com.foo.bar", "Bar", "bar"));
+	assert(!tray_item_named("com.foo.bar", "Bar", "dropbox"));
+	assert(!tray_item_named(NULL, NULL, "x"));
 }
 
 static void test_owned_by_shell(void)
@@ -39,10 +39,10 @@ static void test_owned_by_shell(void)
 	struct tray_item local = {.id = "localsend", .title = "LocalSend"};
 	struct tray_item drop = {.id = "dropbox-1", .title = "Dropbox"};
 	struct tray_item other = {.id = "nm-applet", .title = "Network"};
-	assert(owned_by_shell(&local, false));
-	assert(!owned_by_shell(&drop, false));
-	assert(owned_by_shell(&drop, true));
-	assert(!owned_by_shell(&other, true));
+	assert(tray_owned_by_shell(&local, false));
+	assert(!tray_owned_by_shell(&drop, false));
+	assert(tray_owned_by_shell(&drop, true));
+	assert(!tray_owned_by_shell(&other, true));
 }
 
 static void test_layout_has_widget(void)
@@ -50,9 +50,9 @@ static void test_layout_has_widget(void)
 	tam_jtree *doc = tam_jtree_parse(
 		"{\"layout\":{\"left\":[\"fred.workspaces\"],"
 		"\"center\":[],\"right\":[{\"id\":\"tamlinux.dropbox\"}]}}");
-	assert(layout_has_widget(doc, "tamlinux.dropbox"));
-	assert(!layout_has_widget(doc, "tamlinux.tray"));
-	assert(!layout_has_widget(NULL, "tamlinux.tray"));
+	assert(tray_layout_has_widget(doc, "tamlinux.dropbox"));
+	assert(!tray_layout_has_widget(doc, "tamlinux.tray"));
+	assert(!tray_layout_has_widget(NULL, "tamlinux.tray"));
 	tam_jtree_put(doc);
 }
 
@@ -76,15 +76,15 @@ static void test_decode_pixmap(void)
 	assert(dbus_message_iter_close_container(&args, &array));
 	assert(dbus_message_iter_init(message, &args));
 	struct tray_icon out = {0};
-	assert(decode_pixmap(&args, &out));
+	assert(tray_decode_pixmap(&args, &out));
 	uint32_t first = out.px[0], last = out.px[ICON_PX - 1];
 	assert(((first >> 24) & 0xff) > 0xbf);
 	assert(((first >> 16) & 0xff) > 0x7f);
 	assert(((last >> 8) & 0xff) > 0x3f);
-	free_icon(&out);
+	tray_free_icon(&out);
 	assert(!out.px);
 	dbus_message_iter_next(&args);
-	assert(!decode_pixmap(&args, &out));
+	assert(!tray_decode_pixmap(&args, &out));
 	dbus_message_unref(message);
 }
 
@@ -125,14 +125,14 @@ static void test_parse_menu(void)
 	append_menu(&args, 0, NULL, NULL);
 	assert(dbus_message_iter_init(message, &args));
 	unsigned budget = 3;
-	struct tray_menu *root = parse_layout(&args, 0, &budget);
+	struct tray_menu *root = tray_parse_layout(&args, 0, &budget);
 	assert(root && root->children->len == 2 && budget == 0);
 	struct tray_menu *leaf = (root->children)->data[0];
 	assert(!strcmp(leaf->label, "Open") && leaf->enabled && leaf->visible);
 	assert(!leaf->separator && leaf->children->len == 0);
 	struct tray_menu *sep = (root->children)->data[1];
 	assert(sep->separator);
-	free_menu(root);
+	tray_free_menu(root);
 	dbus_message_unref(message);
 }
 
@@ -143,8 +143,8 @@ static void test_settings_buckets(void)
 	tam_jtree *settings = tam_jtree_parse(
 		"{\"pinned\":[\"net\"],\"hidden\":[\"quiet\"]}");
 	tray_update(settings, NULL, true);
-	DOCK_OWNED(tam_vec_t) * want_pinned = bucket(true, false);
-	DOCK_OWNED(tam_vec_t) * drawer = bucket(false, false);
+	DOCK_OWNED(tam_vec_t) * want_pinned = tray_bucket(true, false);
+	DOCK_OWNED(tam_vec_t) * drawer = tray_bucket(false, false);
 	/* Fixture comes from TAMLINUX_TRAY_FIXTURE; without it, empty. */
 	assert(want_pinned->len == 0 && drawer->len == 0);
 	assert(!tray_visible());
@@ -183,21 +183,21 @@ static void test_offline_lifecycle(void)
 	assert(strstr(tray_tooltip(), "Network"));
 	assert(strstr(tray_tooltip(), "Chat !"));
 	assert(!strstr(tray_tooltip(), "Quiet"));
-	DOCK_OWNED(tam_vec_t) * want_pinned = bucket(true, false);
+	DOCK_OWNED(tam_vec_t) * want_pinned = tray_bucket(true, false);
 	assert(want_pinned->len == 1);
 	assert(!tray_toggle_pin("nope"));
 	assert(!tray_toggle_hide("nope"));
 	/* Pin the drawer item, hide the pinned one. */
 	assert(tray_toggle_pin("chat"));
-	DOCK_OWNED(tam_vec_t) * repin = bucket(true, false);
+	DOCK_OWNED(tam_vec_t) * repin = tray_bucket(true, false);
 	assert(repin->len == 2);
 	assert(tray_toggle_hide("net"));
-	DOCK_OWNED(tam_vec_t) * unpin = bucket(true, false);
+	DOCK_OWNED(tam_vec_t) * unpin = tray_bucket(true, false);
 	assert(unpin->len == 1);
 	/* The drawer hides hidden items; the all bucket keeps them. */
-	DOCK_OWNED(tam_vec_t) * nodrawer = bucket(false, false);
+	DOCK_OWNED(tam_vec_t) * nodrawer = tray_bucket(false, false);
 	assert(nodrawer->len == 0);
-	DOCK_OWNED(tam_vec_t) * all = bucket(false, true);
+	DOCK_OWNED(tam_vec_t) * all = tray_bucket(false, true);
 	assert(all->len == 2);
 	tam_jtree *values = tray_settings_values();
 	assert(tam_jtree_array_length(tam_jtree_object_get(values, "pinned")) == 1);

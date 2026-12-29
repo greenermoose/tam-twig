@@ -20,7 +20,7 @@ void power_refresh(void);
 void power_toggle_percentage(void);
 bool power_panel(atom_widget *parent, void (*close_cb)(void));
 
-/* In main.c. */
+/* In dock-bar.c. */
 bool power_request_save(void);
 tam_jtree *power_settings_values(void);
 

@@ -99,7 +99,18 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/about-text.c src/app-launch.c src/launch-notice.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/about-text.c src/app-launch.c src/launch-notice.c src/dock-data.c \
+  src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c \
+  src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c \
+  src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c \
+  src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c \
+  src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c \
+  src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c \
+  src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c \
+  src/notify-panel.c src/osd.c src/dock-menu.c src/dock-panels.c src/dock-control.c \
+  src/dock-bar.c src/go-catalog.c src/clipboard-entry.c src/keyboard-layout.c \
+  src/audio-panel.c src/network-panel.c src/network-model.c src/bluetooth-panel.c \
+  src/tray-model.c src/tray-panel.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -126,7 +137,7 @@ build/dock/.flags: FORCE
 	@printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' | cmp -s - $@ || printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' > $@
 
 # The same dock with a workshop's designs: these files again, with DOCK_DESIGNS.
-DESIGN_PARTS = main bar-widgets
+DESIGN_PARTS = dock-panels dock-control dock-bar bar-widgets
 DESIGN_OBJECTS = $(DESIGN_PARTS:%=build/dock/%-designs.o)
 
 $(DESIGN_OBJECTS): build/dock/.flags
@@ -154,6 +165,10 @@ build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/abou
 	mkdir -p build
 	$(CC) $(CPPFLAGS) -DDEADLINE_MS=1000 $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
+build/test-go-catalog: tests/go-catalog.c src/go-private.h build/dock/go-catalog.o \
+  build/dock/menu-model.o build/dock/menu-runtime.o build/dock/about-text.o $(ATOM_LIBS) $(LIBTAM_LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
+
 WIDGET_COMMON = build/dock/dock-util.o build/dock/dock-data.o
 
 build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h $(WIDGET_COMMON) src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB)
@@ -168,29 +183,34 @@ build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(WIDGET_COMMON) $(LDLIBS)
 
-build/test-keyboard-board: tests/keyboard-board.c src/keyboard-board.c src/keyboard-board.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/keyboard-board.c $(WIDGET_COMMON) $(LDLIBS)
+build/test-keyboard-board: tests/keyboard-board.c build/dock/keyboard-board.o build/dock/keyboard-layout.o \
+  src/kb-private.h $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
-build/test-network: tests/network-widget.c build/dock/dock-bus.o src/dock-bus.h build/dock/network-bus.o src/network-bus.h $(LIBTAM_DBUS_LIB) src/network-widget.c src/network-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/network-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o build/dock/network-bus.o $(LDLIBS)
+build/test-network: tests/network-widget.c build/dock/network-widget.o build/dock/network-model.o build/dock/network-panel.o \
+  src/network-private.h build/dock/dock-bus.o $(LIBTAM_DBUS_LIB) build/dock/network-bus.o $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
-build/test-bluetooth: tests/bluetooth-widget.c build/dock/dock-bus.o src/dock-bus.h $(LIBTAM_DBUS_LIB) src/bluetooth-widget.c src/bluetooth-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/bluetooth-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o $(LDLIBS)
+build/test-bluetooth: tests/bluetooth-widget.c build/dock/bluetooth-widget.o build/dock/bluetooth-panel.o \
+  src/bluetooth-private.h build/dock/dock-bus.o $(LIBTAM_DBUS_LIB) $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
-build/test-audio: tests/audio-widget.c src/audio-widget.c src/audio-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/audio-widget.c $(WIDGET_COMMON) $(LDLIBS)
+build/test-audio: tests/audio-widget.c build/dock/audio-widget.o build/dock/audio-panel.o \
+  src/audio-private.h $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
 build/test-display: tests/display-widget.c src/display-widget.c src/display-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/display-widget.c $(WIDGET_COMMON) $(LDLIBS)
 
-build/test-tray: tests/tray-widget.c build/dock/dock-bus.o src/dock-bus.h $(LIBTAM_DBUS_LIB) src/tray-widget.c src/tray-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/tray-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o $(LDLIBS)
+build/test-tray: tests/tray-widget.c build/dock/tray-widget.o build/dock/tray-model.o build/dock/tray-panel.o \
+  src/tray-private.h build/dock/dock-bus.o $(LIBTAM_DBUS_LIB) $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
 build/test-power: tests/power-widget.c build/dock/dock-bus.o src/dock-bus.h $(LIBTAM_DBUS_LIB) src/power-widget.c src/power-widget.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
@@ -204,9 +224,10 @@ build/test-disk-speedtest: tests/disk-speedtest-panel.c src/disk-speedtest-panel
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/disk-speedtest-panel.c $(WIDGET_COMMON) $(LDLIBS)
 
-build/test-clipboard-history: tests/clipboard-history.c src/clipboard-history.c src/clipboard-history.h $(CLIP_HEADER) $(CLIP_PROTOCOL) $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/clipboard-history.c src/clipboard-history.c $(CLIP_PROTOCOL) $(WIDGET_COMMON) $(LDLIBS)
+build/test-clipboard-history: tests/clipboard-history.c build/dock/clipboard-history.o build/dock/clipboard-entry.o \
+  $(CLIP_HEADER) build/dock/ext-data-control-v1.o $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
 build/test-notify: tests/notify.c src/notify-server.c src/notify-server.h src/notify-toast.c src/notify-toast.h build/dock/dock-bus.o src/dock-bus.h $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(LIBTAM_DBUS_LIB) $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
@@ -221,8 +242,8 @@ build/test-json: tests/dock-json.c $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ -lm
 
 NATIVE_OBJECTS = $(addprefix build/native/,dock-bus.o dock-data.o dock-util.o \
-  bluetooth-widget.o network-bus.o network-widget.o \
-  power-widget.o tray-widget.o)
+  bluetooth-widget.o bluetooth-panel.o network-bus.o network-widget.o network-model.o network-panel.o \
+  power-widget.o tray-widget.o tray-model.o tray-panel.o)
 
 build/native/%.o: src/%.c Makefile
 	mkdir -p build/native
@@ -244,7 +265,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(ATOM
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-go-catalog build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test

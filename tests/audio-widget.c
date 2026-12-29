@@ -1,56 +1,56 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "../src/audio-widget.c"
+#include "audio-private.h"
 
 #include <assert.h>
 #include <glib/gstdio.h>
 
 static void test_volume_names_and_icons(void)
 {
-	assert(!strcmp(output_volume_name(0.42, true), "Muted"));
-	assert(!strcmp(output_volume_name(0.0, false), "Silenced"));
-	assert(!strcmp(output_volume_name(1.0, false), "Concert hall"));
-	assert(!strcmp(output_volume_name(0.85, false), "Party mode"));
-	assert(!strcmp(output_volume_name(0.70, false), "Cranked up"));
-	assert(!strcmp(output_volume_name(0.50, false), "Steady groove"));
-	assert(!strcmp(output_volume_name(0.30, false), "Easy listening"));
-	assert(!strcmp(output_volume_name(0.15, false), "Murmur"));
-	assert(!strcmp(output_volume_name(0.05, false), "Whisper"));
+	assert(!strcmp(audio_output_volume_name(0.42, true), "Muted"));
+	assert(!strcmp(audio_output_volume_name(0.0, false), "Silenced"));
+	assert(!strcmp(audio_output_volume_name(1.0, false), "Concert hall"));
+	assert(!strcmp(audio_output_volume_name(0.85, false), "Party mode"));
+	assert(!strcmp(audio_output_volume_name(0.70, false), "Cranked up"));
+	assert(!strcmp(audio_output_volume_name(0.50, false), "Steady groove"));
+	assert(!strcmp(audio_output_volume_name(0.30, false), "Easy listening"));
+	assert(!strcmp(audio_output_volume_name(0.15, false), "Murmur"));
+	assert(!strcmp(audio_output_volume_name(0.05, false), "Whisper"));
 
 	struct audio_device speakers = { .name = "alsa_output.speaker" };
 	g_strlcpy(speakers.description, "Speakers", sizeof(speakers.description));
-	assert(!strcmp(output_icon(NULL, 0.5, false), AUDIO_GLYPH_MUTE));
-	assert(!strcmp(output_icon(&speakers, 0.8, true), AUDIO_GLYPH_MUTE));
-	assert(!strcmp(output_icon(&speakers, 0.8, false), AUDIO_GLYPH_HIGH));
-	assert(!strcmp(output_icon(&speakers, 0.5, false), AUDIO_GLYPH_MED));
-	assert(!strcmp(output_icon(&speakers, 0.1, false), AUDIO_GLYPH_LOW));
-	assert(!strcmp(output_icon(&speakers, 0.0, false), AUDIO_GLYPH_MUTE));
+	assert(!strcmp(audio_output_icon(NULL, 0.5, false), AUDIO_GLYPH_MUTE));
+	assert(!strcmp(audio_output_icon(&speakers, 0.8, true), AUDIO_GLYPH_MUTE));
+	assert(!strcmp(audio_output_icon(&speakers, 0.8, false), AUDIO_GLYPH_HIGH));
+	assert(!strcmp(audio_output_icon(&speakers, 0.5, false), AUDIO_GLYPH_MED));
+	assert(!strcmp(audio_output_icon(&speakers, 0.1, false), AUDIO_GLYPH_LOW));
+	assert(!strcmp(audio_output_icon(&speakers, 0.0, false), AUDIO_GLYPH_MUTE));
 
 	struct audio_device phones = {0};
 	g_strlcpy(phones.name, "bluez_output.headset", sizeof(phones.name));
 	g_strlcpy(phones.description, "AirPods Pro", sizeof(phones.description));
 	g_strlcpy(phones.product, "AirPods Pro", sizeof(phones.product));
-	assert(is_headphones(&phones));
-	assert(!strcmp(output_icon(&phones, 0.5, false), AUDIO_GLYPH_HEADPHONES));
-	assert(!strcmp(sink_glyph(&phones), AUDIO_GLYPH_HEADPHONES));
-	assert(!strcmp(source_glyph(&phones), AUDIO_GLYPH_HEADPHONES));
+	assert(audio_is_headphones(&phones));
+	assert(!strcmp(audio_output_icon(&phones, 0.5, false), AUDIO_GLYPH_HEADPHONES));
+	assert(!strcmp(audio_sink_glyph(&phones), AUDIO_GLYPH_HEADPHONES));
+	assert(!strcmp(audio_source_glyph(&phones), AUDIO_GLYPH_HEADPHONES));
 }
 
 static void test_labels_and_availability(void)
 {
-	g_autofree char *a = friendly_device_label("sof-soundwire Built-in Audio Analog Stereo Output");
+	g_autofree char *a = audio_friendly_device_label("sof-soundwire Built-in Audio Analog Stereo Output");
 	assert(!strcmp(a, "Analog Stereo"));
-	g_autofree char *b = friendly_device_label("Built-in Audio Microphones Input");
+	g_autofree char *b = audio_friendly_device_label("Built-in Audio Microphones Input");
 	assert(!strcmp(b, "Microphone"));
 
 	struct audio_device dev = {0};
 	g_strlcpy(dev.nick, "Speakers", sizeof(dev.nick));
 	g_strlcpy(dev.description, "Built-in Audio Analog Stereo", sizeof(dev.description));
 	g_strlcpy(dev.name, "alsa_output.speaker", sizeof(dev.name));
-	g_autofree char *label = node_label(&dev);
+	g_autofree char *label = audio_node_label(&dev);
 	assert(!strcmp(label, "Speakers"));
 
 	GHashTable *avail = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	parse_sink_availability(
+	audio_parse_sink_availability(
 		"speaker\t1\n"
 		"hdmi\t0\n"
 		"bt\t1\n",
@@ -60,16 +60,16 @@ static void test_labels_and_availability(void)
 	assert(GPOINTER_TO_INT(g_hash_table_lookup(avail, "hdmi")) == 0);
 	g_hash_table_unref(avail);
 
-	assert(is_monitor_source("alsa_output.speaker.monitor"));
-	assert(!is_monitor_source("alsa_input.mic"));
-	assert(clamp01(-0.2) == 0.0);
-	assert(clamp01(1.5) == 1.0);
-	assert(clamp01(0.4) == 0.4);
+	assert(audio_is_monitor_source("alsa_output.speaker.monitor"));
+	assert(!audio_is_monitor_source("alsa_input.mic"));
+	assert(audio_clamp01(-0.2) == 0.0);
+	assert(audio_clamp01(1.5) == 1.0);
+	assert(audio_clamp01(0.4) == 0.4);
 }
 
 static void test_status_parser(void)
 {
-	parse_status_payload(
+	audio_parse_status_payload(
 		"DEFAULT_SINK\tspeaker\n"
 		"DEFAULT_SOURCE\tmic\n"
 		"---SINKS---\n"
@@ -93,23 +93,23 @@ static void test_status_parser(void)
 		"\"mute\":false,\"volume\":{\"front-left\":{\"value_percent\":\"10%\"}},"
 		"\"properties\":{}}"
 		"]\n");
-	assert(!strcmp(default_sink, "speaker"));
-	assert(!strcmp(default_source, "mic"));
-	assert(sinks && sinks->len == 2);
-	assert(sources && sources->len == 1);
-	struct audio_device *sp = find_by_name(sinks, "speaker");
+	assert(!strcmp(audio.default_sink, "speaker"));
+	assert(!strcmp(audio.default_source, "mic"));
+	assert(audio.sinks && audio.sinks->len == 2);
+	assert(audio.sources && audio.sources->len == 1);
+	struct audio_device *sp = audio_find_by_name(audio.sinks, "speaker");
 	assert(sp && !sp->muted && sp->volume > 0.39 && sp->volume < 0.41);
-	struct audio_device *hdmi = find_by_name(sinks, "hdmi");
+	struct audio_device *hdmi = audio_find_by_name(audio.sinks, "hdmi");
 	assert(hdmi && hdmi->muted);
-	assert(!strcmp(sink_glyph(hdmi), AUDIO_GLYPH_DISPLAY));
-	assert(find_by_name(sources, "mic"));
-	assert(!find_by_name(sources, "speaker.monitor"));
-	assert(!find_by_name(sources, "quickshell"));
+	assert(!strcmp(audio_sink_glyph(hdmi), AUDIO_GLYPH_DISPLAY));
+	assert(audio_find_by_name(audio.sources, "mic"));
+	assert(!audio_find_by_name(audio.sources, "speaker.monitor"));
+	assert(!audio_find_by_name(audio.sources, "quickshell"));
 }
 
 static void test_closed_env_shape(void)
 {
-	g_auto(GStrv) env = closed_env_argv();
+	g_auto(GStrv) env = audio_closed_env_argv();
 	assert(env && env[0] && !strcmp(env[0], "/usr/bin/env"));
 	assert(env[1] && !strcmp(env[1], "-i"));
 	assert(env[2] && g_str_has_prefix(env[2], "PATH="));
@@ -169,8 +169,8 @@ static void test_muted_fixture(void)
 	assert(!strcmp(audio_label(), AUDIO_GLYPH_MUTE));
 	assert(strstr(audio_tooltip(), "Muted"));
 	audio_toggle_mute();
-	assert(!volume_sink()->muted);
-	assert(!default_source_dev()->muted);
+	assert(!audio_volume_sink()->muted);
+	assert(!audio_default_source_dev()->muted);
 	assert(!strcmp(audio_label(), AUDIO_GLYPH_MED));
 	audio_stop();
 	g_unsetenv("TAMLINUX_AUDIO_OFFLINE");
@@ -209,10 +209,10 @@ static void test_offline_lifecycle(void)
 	assert(!strcmp(audio_label(), AUDIO_GLYPH_MED));
 	assert(strstr(audio_tooltip(), "Speakers"));
 	assert(strstr(audio_tooltip(), "42%"));
-	assert(sink_is_available("speaker"));
-	assert(!sink_is_available("hdmi"));
-	set_device_volume(volume_sink(), 0.9, false);
-	assert(volume_sink()->volume > 0.89);
+	assert(audio_sink_is_available("speaker"));
+	assert(!audio_sink_is_available("hdmi"));
+	audio_set_device_volume(audio_volume_sink(), 0.9, false);
+	assert(audio_volume_sink()->volume > 0.89);
 	assert(!strcmp(audio_label(), AUDIO_GLYPH_HIGH));
 	audio_refresh();
 	assert(g_strcmp0(g_getenv("TAMLINUX_AUDIO_SPAWN_COUNT"), "0") == 0);

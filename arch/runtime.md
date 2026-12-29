@@ -1,5 +1,7 @@
 # Runtime
 
+See [C modules](c-modules.md) for source locations and ownership diagrams.
+
 tam-atom runs the main loop. Each selected output gets a layer
 surface with keyboard interactivity off and a default 34-logical-pixel
 reservation. Layout refresh reconciles output selection and visibility

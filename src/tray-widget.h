@@ -12,8 +12,8 @@
  * item icons on a canvas. Seat proofs check input, not glyphs. */
 #define TRAY_GLYPH "\xf3\xb0\xad\xb7"
 
-/* Popup actions the bar canvas needs from main.c. The anchor x is in
- * logical window pixels; main.c owns the bar geometry. */
+/* Popup actions the bar canvas needs from dock-panels.c. The anchor x is in
+ * logical window pixels; dock-panels.c owns the bar geometry. */
 struct tray_actions {
 	void *dock;
 	bool (*popup)(void *dock, atom_widget *anchor, int x);
@@ -28,13 +28,16 @@ bool tray_visible(void);
 const char *tray_label(void);
 const char *tray_tooltip(void);
 void tray_refresh(void);
-/* Pin and hide toggles. Persist through main.c save; returns false when
+
+/* The dock persists settings for the tray. */
+bool tray_request_save(void);
+/* Pin and hide toggles. Persist through dock-bar.c save; returns false when
  * the id is unknown. */
 bool tray_toggle_pin(const char *id);
 bool tray_toggle_hide(const char *id);
 tam_jtree *tray_settings_values(void);
 /* Bar canvas showing pinned icons plus a drawer chevron. Input is handled
- * inside through actions; main.c only creates and syncs it. */
+ * inside through actions; dock-bar.c only creates and syncs it. */
 atom_widget *tray_bar_add(atom_widget *row, const struct tray_actions *actions);
 void tray_bar_sync(atom_widget *canvas);
 /* Draw this tray item as the owner of the open panel, or not. */

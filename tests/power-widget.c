@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <glib/gstdio.h>
 
-/* main.c owns the settings file in the dock; the unit test stubs it. */
+/* dock-bar.c owns the settings file in the dock; the unit test stubs it. */
 bool power_request_save(void)
 {
 	return true;

@@ -124,6 +124,14 @@ static void test_formatting_and_urls(void)
 	g_autofree char *u1 = clipboard_entry_first_url(clipboard_store_get(s, 0));
 	assert(u1 && strcmp(u1, "https://tamlinux.org/docs") == 0);
 
+	assert(clipboard_store_add_text(s, "http://a then https://example.org"));
+	g_autofree char *first = clipboard_entry_first_url(clipboard_store_get(s, 0));
+	assert(first && !strcmp(first, "http://a"));
+
+	assert(clipboard_store_add_text(s, "https:// then http://valid.example"));
+	g_autofree char *valid = clipboard_entry_first_url(clipboard_store_get(s, 0));
+	assert(valid && !strcmp(valid, "http://valid.example"));
+
 	assert(clipboard_store_add_text(s, "  example.com/path  "));
 	g_autofree char *u2 = clipboard_entry_first_url(clipboard_store_get(s, 0));
 	assert(u2 && strcmp(u2, "https://example.com/path") == 0);

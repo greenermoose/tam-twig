@@ -1,473 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Panes Go menu for tam-dock: sections on the left rail, everything in the
- * selected section under headings on the right, and ranked search across
- * programs and actions. */
+#include "go-private.h"
 
-#include "go-menu.h"
-
-#include "app-launch.h"
-#include "menu-model.h"
-#include "menu-runtime.h"
-
-#include <gdk-pixbuf/gdk-pixbuf.h>
-#include <gio/gdesktopappinfo.h>
-#include <gio/gio.h>
-#include <glib.h>
-#include <stdlib.h>
-#include <string.h>
-
-enum go_kind {
-	GO_HEADING,
-	GO_LINE,
-	GO_FACT, /* a line of About: to read, not to pick */
-	GO_NOTE,
-	GO_BACK,
-	GO_ROUTE,
-	GO_PROGRAM,
-	GO_ACTION,
-	GO_COMMAND,
-	GO_CANCEL,
-	GO_CONFIRM,
-};
-
-enum {
-	GO_ROW_H = 34,
-	GO_HEADING_H = 28,
-	GO_LINE_H = 9,
-	GO_FACT_H = 28,
-	GO_NOTE_H = 28,
-	GO_RAIL_W = 176,
-	GO_REPEAT_DELAY = 300,
-	GO_REPEAT_MS = 40,
-};
-
-#define GO_UNSET SIZE_MAX
-
-struct go_row {
-	enum go_kind kind;
-	char *id; /* menu id, desktop id, or a provider's command */
-	char *label, *where, *glyph, *icon;
-	bool checked;
-	int score;
-};
-
-struct go_app {
-	char *id, *label, *icon, *words, *command;
-	const char *category;
-};
-
-static struct go_menu_host host;
-
-static struct {
-	struct go_menu_target target;
-	bool open;
-	atom_widget *col, *list, *side, *side_scroller;
-	GPtrArray *rows, *side_rows, *apps;
-	size_t selected, hover, side_hover;
-	int read; /* how far the keys scrolled rows that cannot be picked */
-	bool on_side, busy;
-	char *section, *confirm, *query;
-	uint32_t repeat_key;
-	int repeat_timer;
-	/* The pointer on the rail: where it is, and where it last was on the
-	 * row of the section that is shown. */
-	bool pointed;
-	int x, y, from_x, from_y;
-	size_t from;
-} go = {
+struct go_menu_host go_host;
+struct go_state go = {
 	.selected = GO_UNSET,
 	.hover = GO_UNSET,
 	.side_hover = GO_UNSET,
 	.from = GO_UNSET,
 };
-
-static tam_jtree *catalog_rows(void)
-{
-	return host.catalog ? host.catalog() : NULL;
-}
-
-static tam_jtree *member(tam_jtree *obj, const char *name)
-{
-	tam_jtree *value = NULL;
-	if (!obj || !name || !*name)
-		return NULL;
-	return tam_jtree_object_get_ex(obj, name, &value) ? value : NULL;
-}
-
-static const char *jstr(tam_jtree *obj, const char *name)
-{
-	tam_jtree *value = member(obj, name);
-	return tam_jtree_is_type(value, TAM_JTREE_STRING) ? tam_jtree_get_string(value) : "";
-}
-
-/* ------------------------------------------------------------- the rows */
-
-static void go_row_free(void *data)
-{
-	struct go_row *row = data;
-	g_free(row->id);
-	g_free(row->label);
-	g_free(row->where);
-	g_free(row->glyph);
-	g_free(row->icon);
-	g_free(row);
-}
-
-static struct go_row *go_add(GPtrArray *rows, enum go_kind kind, const char *id,
-	const char *label, const char *where)
-{
-	struct go_row *row = g_new0(struct go_row, 1);
-	row->kind = kind;
-	row->id = g_strdup(id);
-	row->label = g_strdup(label);
-	row->where = g_strdup(where);
-	g_ptr_array_add(rows, row);
-	return row;
-}
-
-static struct go_row *go_at(GPtrArray *rows, size_t i)
-{
-	return rows && i < rows->len ? g_ptr_array_index(rows, i) : NULL;
-}
-
-static bool go_can_pick(const struct go_row *row)
-{
-	return row && row->kind > GO_NOTE;
-}
-
-static int go_row_height(const struct go_row *row)
-{
-	return row->kind == GO_HEADING ? GO_HEADING_H :
-		row->kind == GO_LINE ? GO_LINE_H :
-		row->kind == GO_FACT ? GO_FACT_H :
-		row->kind == GO_NOTE ? GO_NOTE_H : GO_ROW_H;
-}
-
-static bool go_shown(const char *id)
-{
-	tam_jtree *menu_data = catalog_rows();
-	return menu_data && menu_visible(menu_data, menu_runtime_guards(), id);
-}
-
-static const char *go_leaf(const char *id)
-{
-	const char *dot = strrchr(id, '.');
-	return dot ? dot + 1 : id;
-}
-
-/* Quick Launch lists some power actions a second time; here they live in System. */
-static bool go_power_copy(const char *id)
-{
-	static const char *const names[] = { "lock", "suspend", "logout", "reboot", "shutdown", NULL };
-	return g_str_has_prefix(id, "quicklaunch.") && g_strv_contains(names, go_leaf(id));
-}
-
-/* Ask first: these end the session. */
-static bool go_needs_answer(const char *id)
-{
-	return g_str_equal(id, "system.logout") || g_str_equal(id, "system.reboot") ||
-		g_str_equal(id, "system.shutdown");
-}
-
-static const char *go_hint(const char *id)
-{
-	static const char *const hints[][2] = {
-		{"start", "programs and common settings"}, {"quicklaunch", "your short list"},
-		{"apps", "every program"}, {"learn", "keys and guides"},
-		{"trigger", "capture, share, switches"}, {"style", "theme, font, background"},
-		{"setup", "network, defaults, security"}, {"install", "add software or themes"},
-		{"remove", "take them away again"}, {"update", "restarts, clock, passwords"},
-		{"about", "this computer"}, {"system", "lock, sleep, shut down"},
-	};
-	for (size_t i = 0; i < G_N_ELEMENTS(hints); i++)
-		if (strcmp(hints[i][0], id) == 0)
-			return hints[i][1];
-	return "";
-}
-
-/* "Setup › Defaults" for setup.default.browser. */
-static char *go_path(const char *id)
-{
-	tam_jtree *menu_data = catalog_rows();
-	GString *path = g_string_new(NULL);
-	for (int depth = 0; depth < 8; depth++) {
-		id = jstr(member(menu_data, id), "parent");
-		if (!*id || strcmp(id, "root") == 0)
-			break;
-		if (path->len)
-			g_string_prepend(path, " › ");
-		g_string_prepend(path, jstr(member(menu_data, id), "label"));
-	}
-	return g_string_free(path, FALSE);
-}
-
-static struct go_row *go_add_menu(GPtrArray *rows, const char *id, const char *where)
-{
-	tam_jtree *item = member(catalog_rows(), id);
-	bool action = *jstr(item, "action") != 0;
-	struct go_row *row = go_add(rows, action ? GO_ACTION : GO_ROUTE, id,
-		jstr(item, "label"), where);
-	row->checked = menu_runtime_checked(id);
-	/* A glyph of a font the dock does not load would be an empty box. */
-	if (!*jstr(item, "iconFont"))
-		row->glyph = g_strdup(jstr(item, "icon"));
-	return row;
-}
-
-/* ------------------------------------------------------------- programs */
-
-static int go_compare_apps(gconstpointer a, gconstpointer b)
-{
-	int result = g_ascii_strcasecmp(g_app_info_get_display_name((GAppInfo *)a),
-		g_app_info_get_display_name((GAppInfo *)b));
-	return result ? result : g_strcmp0(g_app_info_get_id((GAppInfo *)a),
-		g_app_info_get_id((GAppInfo *)b));
-}
-
-static void go_app_free(void *data)
-{
-	struct go_app *app = data;
-	g_free(app->id);
-	g_free(app->label);
-	g_free(app->icon);
-	g_free(app->words);
-	g_free(app->command);
-	g_free(app);
-}
-
-static const char *const go_categories[] = {
-	"Internet", "Office", "Pictures", "Sound and video", "Tools",
-	"Programming", "Web apps", "Settings", "System", "Other",
-};
-
-static const char *go_category(const char *categories, const char *command)
-{
-	static const char *const map[][2] = {
-		{"Settings", "Settings"}, {"Office", "Office"}, {"Network", "Internet"},
-		{"AudioVideo", "Sound and video"}, {"Audio", "Sound and video"},
-		{"Graphics", "Pictures"}, {"Utility", "Tools"}, {"Development", "Programming"},
-		{"System", "System"},
-	};
-	g_auto(GStrv) names = g_strsplit(categories ? categories : "", ";", -1);
-	for (size_t i = 0; i < G_N_ELEMENTS(map); i++)
-		if (g_strv_contains((const char *const *)names, map[i][0]))
-			return map[i][1];
-	return command && strstr(command, "tam-launch-webapp") ? "Web apps" : "Other";
-}
-
-static void go_load_apps(void)
-{
-	g_clear_pointer(&go.apps, g_ptr_array_unref);
-	go.apps = g_ptr_array_new_with_free_func(go_app_free);
-	GList *apps = g_list_sort(g_app_info_get_all(), go_compare_apps);
-	for (GList *it = apps; it; it = it->next) {
-		const char *id = g_app_info_get_id(it->data);
-		const char *name = g_app_info_get_display_name(it->data);
-		if (!id || !name || !g_app_info_should_show(it->data) ||
-		    !G_IS_DESKTOP_APP_INFO(it->data) || !g_str_has_suffix(id, ".desktop") ||
-		    strchr(id, '/') || id[0] == '-')
-			continue;
-		GDesktopAppInfo *entry = it->data;
-		const char *command = g_app_info_get_commandline(it->data);
-		struct go_app *last = go.apps->len ? g_ptr_array_index(go.apps, go.apps->len - 1) : NULL;
-		if (last && !strcmp(last->label, name) && !g_strcmp0(last->command, command))
-			continue; /* one program with two desktop files */
-		struct go_app *app = g_new0(struct go_app, 1);
-		app->id = g_strdup(id);
-		app->label = g_strdup(name);
-		app->command = g_strdup(command);
-		app->category = go_category(g_desktop_app_info_get_categories(entry), command);
-		GIcon *icon = g_app_info_get_icon(it->data);
-		app->icon = icon ? g_icon_to_string(icon) : NULL;
-		GString *words = g_string_new(app->category);
-		const char *generic = g_desktop_app_info_get_generic_name(entry);
-		if (generic)
-			g_string_append_printf(words, " %s", generic);
-		const char *const *keywords = g_desktop_app_info_get_keywords(entry);
-		for (size_t i = 0; keywords && keywords[i]; i++)
-			g_string_append_printf(words, " %s", keywords[i]);
-		app->words = g_string_free(words, FALSE);
-		g_ptr_array_add(go.apps, app);
-	}
-	app_launch_list(apps);
-	g_list_free_full(apps, g_object_unref);
-}
-
-static struct go_row *go_add_app(GPtrArray *rows, const struct go_app *app, const char *where)
-{
-	bool twin = false; /* two programs with one name: say which is which */
-	for (size_t i = 0; i < go.apps->len; i++) {
-		struct go_app *other = g_ptr_array_index(go.apps, i);
-		twin = twin || (other != app && strcmp(other->label, app->label) == 0);
-	}
-	g_auto(GStrv) argv = NULL;
-	if (twin && app->command)
-		g_shell_parse_argv(app->command, NULL, &argv, NULL);
-	g_autofree char *command = argv && argv[0] ? g_path_get_basename(argv[0]) : NULL;
-	struct go_row *row = go_add(rows, GO_PROGRAM, app->id, app->label, command ? command : where);
-	row->icon = g_strdup(app->icon);
-	return row;
-}
-
-static void go_add_apps(GPtrArray *rows)
-{
-	for (size_t c = 0; c < G_N_ELEMENTS(go_categories); c++) {
-		bool heading = false;
-		for (size_t i = 0; go.apps && i < go.apps->len; i++) {
-			struct go_app *app = g_ptr_array_index(go.apps, i);
-			if (strcmp(app->category, go_categories[c]))
-				continue;
-			if (!heading)
-				go_add(rows, GO_HEADING, "", go_categories[c], "");
-			heading = true;
-			go_add_app(rows, app, "");
-		}
-	}
-}
-
-/* ------------------------------------------------------ lists of actions */
-
-static void go_add_provider(GPtrArray *rows, const char *route)
-{
-	const char *provider = jstr(member(catalog_rows(), route), "provider");
-	if (!*provider) {
-		if (strcmp(route, "apps") == 0)
-			go_add_apps(rows);
-		return;
-	}
-	if (strcmp(provider, "apps") == 0) {
-		go_add_apps(rows);
-		return;
-	}
-	menu_runtime_provider(provider, false);
-	tam_jtree *entries = menu_runtime_provider_rows(provider);
-	for (size_t i = 0; entries && i < tam_jtree_array_length(entries); i++) {
-		tam_jtree *item = tam_jtree_array_get_idx(entries, i);
-		go_add(rows, GO_COMMAND, jstr(item, "action"), jstr(item, "label"), "")
-			->checked = tam_jtree_get_boolean(member(item, "checked"));
-	}
-}
-
-/* Everything under a route without submenus: what is directly in it, then
- * each group under its own heading. Lists from a provider stay one step in. */
-static void go_add_flat(GPtrArray *rows, const char *route, const char *heading, int depth)
-{
-	tam_jtree *menu_data = catalog_rows();
-	if (!menu_data)
-		return;
-	bool headed = !*heading;
-	tam_jtree_object_foreach(menu_data, id, item) {
-		if (strcmp(jstr(item, "parent"), route) || !go_shown(id) || go_power_copy(id) ||
-		    (!*jstr(item, "action") && !*jstr(item, "provider")))
-			continue;
-		if (!headed)
-			go_add(rows, GO_HEADING, "", heading, "");
-		headed = true;
-		go_add_menu(rows, id, "");
-	}
-	if (depth >= 6)
-		return;
-	tam_jtree_object_foreach(menu_data, id, item) {
-		if (strcmp(jstr(item, "parent"), route) || !go_shown(id) ||
-		    *jstr(item, "action") || *jstr(item, "provider"))
-			continue;
-		g_autofree char *name = *heading ?
-			g_strdup_printf("%s › %s", heading, jstr(item, "label")) :
-			g_strdup(jstr(item, "label"));
-		go_add_flat(rows, id, name, depth + 1);
-	}
-}
-
-static void go_add_children(GPtrArray *rows, const char *route)
-{
-	tam_jtree *menu_data = catalog_rows();
-	if (!menu_data)
-		return;
-	tam_jtree_object_foreach(menu_data, id, item) {
-		if (strcmp(jstr(item, "parent"), route) || !go_shown(id) || go_power_copy(id))
-			continue;
-		go_add_menu(rows, id, "");
-	}
-	go_add_provider(rows, route);
-}
-
-/* --------------------------------------------------------------- search */
-
-/* Lower is better: the whole name, its start, the start of a word in it,
- * inside it, then other words that describe it. -1 is no match. */
-static int go_score(const char *label, const char *words, const char *query)
-{
-	g_autofree char *name = g_utf8_casefold(label, -1);
-	if (strcmp(name, query) == 0)
-		return 0;
-	const char *at = strstr(name, query);
-	if (at == name)
-		return 1;
-	for (const char *p = at; p; p = strstr(p + 1, query))
-		if (strchr(" -_(.", p[-1]))
-			return 2;
-	if (at)
-		return 3;
-	g_autofree char *more = g_utf8_casefold(words, -1);
-	g_autofree char *all = g_strdup_printf("%s %s", name, more);
-	g_auto(GStrv) terms = g_strsplit_set(query, " \t", -1);
-	bool in_name = true;
-	for (size_t i = 0; terms[i]; i++) {
-		if (!strstr(all, terms[i]))
-			return -1;
-		in_name = in_name && strstr(name, terms[i]);
-	}
-	return in_name ? 3 : 4;
-}
-
-static char *go_words(tam_jtree *item, const char *id, const char *path)
-{
-	GString *words = g_string_new(path);
-	g_string_append_printf(words, " %s %s", go_leaf(id), jstr(item, "description"));
-	tam_jtree *aliases = member(item, "aliases");
-	if (tam_jtree_is_type(aliases, TAM_JTREE_STRING))
-		g_string_append_printf(words, " %s", tam_jtree_get_string(aliases));
-	else if (tam_jtree_is_type(aliases, TAM_JTREE_ARRAY))
-		for (size_t i = 0; i < tam_jtree_array_length(aliases); i++)
-			g_string_append_printf(words, " %s",
-				tam_jtree_get_string(tam_jtree_array_get_idx(aliases, i)));
-	return g_string_free(words, FALSE);
-}
-
-static int go_compare(gconstpointer a, gconstpointer b)
-{
-	const struct go_row *x = *(struct go_row *const *)a, *y = *(struct go_row *const *)b;
-	return x->score != y->score ? x->score - y->score : 0;
-}
-
-/* Everything that matches, wherever it is, best first. */
-static void go_add_found(GPtrArray *rows, const char *query)
-{
-	tam_jtree *menu_data = catalog_rows();
-	for (size_t i = 0; go.apps && i < go.apps->len; i++) {
-		struct go_app *app = g_ptr_array_index(go.apps, i);
-		int score = go_score(app->label, app->words, query);
-		if (score >= 0)
-			go_add_app(rows, app, "Program")->score = score * 4;
-	}
-	if (menu_data) {
-		tam_jtree_object_foreach(menu_data, id, item) {
-			if (!strcmp(id, "root") || !strcmp(id, "start") || !go_shown(id) ||
-			    go_power_copy(id) || !strcmp(jstr(item, "provider"), "apps"))
-				continue;
-			bool route = !*jstr(item, "action");
-			g_autofree char *path = go_path(id);
-			g_autofree char *words = go_words(item, id, path);
-			int score = go_score(jstr(item, "label"), words, query);
-			if (score >= 0)
-				go_add_menu(rows, id, *path ? path : go_hint(id))->score =
-					score * 4 + (g_str_has_prefix(id, "quicklaunch.") ? 1 : route ? 3 : 2);
-		}
-	}
-	g_ptr_array_sort(rows, go_compare); /* stable: equals keep their order */
-	if (!rows->len)
-		go_add(rows, GO_NOTE, "", "Nothing here has that name.", "");
-}
 
 /* -------------------------------------------------------------- drawing */
 
@@ -731,10 +271,10 @@ static void go_add_about(GPtrArray *rows)
 		go_add(rows, GO_NOTE, "", "Reading about this computer", "");
 	for (size_t i = 0; facts && i < tam_jtree_array_length(facts); i++) {
 		tam_jtree *fact = tam_jtree_array_get_idx(facts, i);
-		bool heading = tam_jtree_get_boolean(member(fact, "heading"));
-		const char *glyph = jstr(fact, "glyph");
+		bool heading = tam_jtree_get_boolean(go_member(fact, "heading"));
+		const char *glyph = go_jstr(fact, "glyph");
 		struct go_row *row = go_add(rows, heading ? GO_HEADING : GO_FACT, "",
-			jstr(fact, "label"), "");
+			go_jstr(fact, "label"), "");
 		if (*glyph)
 			row->glyph = g_strdup(glyph);
 	}
@@ -746,7 +286,7 @@ static void go_fill_section(const char *route)
 		go_add_about(go.rows);
 	else if (strcmp(route, "quicklaunch") == 0)
 		go_add_children(go.rows, route);
-	else if (*jstr(member(catalog_rows(), route), "provider") || strcmp(route, "apps") == 0)
+	else if (*go_jstr(go_member(go_catalog_rows(), route), "provider") || strcmp(route, "apps") == 0)
 		go_add_provider(go.rows, route);
 	else
 		go_add_flat(go.rows, route, "", 0);
@@ -754,12 +294,12 @@ static void go_fill_section(const char *route)
 
 static void go_fill_side(void)
 {
-	tam_jtree *menu_data = catalog_rows();
+	tam_jtree *menu_data = go_catalog_rows();
 	g_ptr_array_set_size(go.side_rows, 0);
 	if (!menu_data)
 		return;
 	tam_jtree_object_foreach(menu_data, id, item) {
-		if (strcmp(jstr(item, "parent"), "root") || !go_shown(id) ||
+		if (strcmp(go_jstr(item, "parent"), "root") || !go_shown(id) ||
 		    !strcmp(id, "start") || !strcmp(id, "about") || !strcmp(id, "system"))
 			continue;
 		go_add_menu(go.side_rows, id, "")->kind = GO_ACTION; /* no arrow on rail items */
@@ -785,12 +325,12 @@ static void go_rebuild_internal(void)
 	go.rows = g_ptr_array_new_with_free_func(go_row_free);
 	go_fill_side();
 	if (go.confirm) {
-		tam_jtree *item = member(catalog_rows(), go.confirm);
-		g_autofree char *title = g_strdup_printf("%s now?", jstr(item, "label"));
+		tam_jtree *item = go_member(go_catalog_rows(), go.confirm);
+		g_autofree char *title = g_strdup_printf("%s now?", go_jstr(item, "label"));
 		go_add(go.rows, GO_HEADING, "", title, "");
 		go_add(go.rows, GO_NOTE, "", "This closes every window. Save your work first.", "");
 		go_add(go.rows, GO_CANCEL, "cancel", "Cancel", "");
-		go_add(go.rows, GO_CONFIRM, "confirm", jstr(item, "label"), "");
+		go_add(go.rows, GO_CONFIRM, "confirm", go_jstr(item, "label"), "");
 	} else if (searching) {
 		go_add_found(go.rows, query);
 	} else {
@@ -846,9 +386,9 @@ static void go_clear_query(void)
 
 static const char *go_section_of(const char *route)
 {
-	tam_jtree *menu_data = catalog_rows();
+	tam_jtree *menu_data = go_catalog_rows();
 	while (strchr(route, '.'))
-		route = jstr(member(menu_data, route), "parent");
+		route = go_jstr(go_member(menu_data, route), "parent");
 	return route;
 }
 
@@ -859,8 +399,8 @@ static void go_navigate(const char *route)
 	/* The caller's string may be the section or route replaced below. */
 	g_autofree char *asked = g_strdup(route ? route : "");
 	route = asked;
-	tam_jtree *menu_data = catalog_rows();
-	const char *target = jstr(member(menu_data, route), "target");
+	tam_jtree *menu_data = go_catalog_rows();
+	const char *target = go_jstr(go_member(menu_data, route), "target");
 	if (*target)
 		route = target;
 	const char *section = go_section_of(route);
@@ -875,7 +415,7 @@ static void go_navigate(const char *route)
 	g_clear_pointer(&go.confirm, g_free);
 	go_clear_query();
 	menu_runtime_provider(strcmp(next, "about") == 0 ? "about" :
-		jstr(member(menu_data, next), "provider"), true);
+		go_jstr(go_member(menu_data, next), "provider"), true);
 	go_restart();
 	if (go.target.search && *go.target.search)
 		atom_focus(*go.target.search);
@@ -885,7 +425,7 @@ static void go_navigate(const char *route)
 
 static bool go_is_capture(const char *id)
 {
-	return tam_jtree_get_boolean(member(member(catalog_rows(), id), "capture"));
+	return tam_jtree_get_boolean(go_member(go_member(go_catalog_rows(), id), "capture"));
 }
 
 static void go_pick(const struct go_row *row)
@@ -897,10 +437,10 @@ static void go_pick(const struct go_row *row)
 	case GO_PROGRAM:
 		if (!app_launch(id, g_getenv("TAM_PANE_SOCKET") != NULL))
 			g_printerr("tam-dock: launch: cannot start %s\n", id);
-		host.close_menu();
+		go_host.close_menu();
 		break;
 	case GO_COMMAND:
-		host.run_action(id, false);
+		go_host.run_action(id, false);
 		break;
 	case GO_ACTION:
 		if (strcmp(id, "about") == 0) { /* found by a search: a section here */
@@ -913,12 +453,12 @@ static void go_pick(const struct go_row *row)
 			if (go.target.search && *go.target.search)
 				atom_focus(*go.target.search);
 		} else {
-			host.run_action(jstr(member(catalog_rows(), id), "action"),
+			go_host.run_action(go_jstr(go_member(go_catalog_rows(), id), "action"),
 				go_is_capture(id));
 		}
 		break;
 	case GO_CONFIRM:
-		host.run_action(jstr(member(catalog_rows(), go.confirm), "action"),
+		go_host.run_action(go_jstr(go_member(go_catalog_rows(), go.confirm), "action"),
 			go_is_capture(go.confirm));
 		break;
 	case GO_CANCEL:
@@ -1045,7 +585,7 @@ static bool go_repeat(void *data)
 static bool go_key_filter(atom_widget *window, uint32_t code, unsigned mods,
 	const char *keysym, bool pressed, void *data)
 {
-	host.popup_key_filter(window, code, mods, keysym, pressed, data);
+	go_host.popup_key_filter(window, code, mods, keysym, pressed, data);
 	if (!go.open)
 		return false;
 	if (!pressed || code != go.repeat_key)
@@ -1223,7 +763,7 @@ static atom_widget *go_canvas(atom_widget *parent, atom_canvas_draw_cb draw, siz
 
 void go_menu_init(const struct go_menu_host *h)
 {
-	host = *h;
+	go_host = *h;
 }
 
 bool go_menu_active(void *owner)
@@ -1288,7 +828,7 @@ void go_menu_open(const struct go_menu_target *target, const char *route)
 	*target->search = atom_entry_add(col);
 	atom_style(*target->search, "search");
 	atom_entry_placeholder_set(*target->search, "Type to find programs, actions and settings");
-	atom_on(*target->search, ATOM_CHANGED, host.search_changed, target->owner);
+	atom_on(*target->search, ATOM_CHANGED, go_host.search_changed, target->owner);
 
 	atom_widget *beside = atom_box_add(col, ATOM_HORIZONTAL);
 	atom_box_padding_set(beside, 0);
