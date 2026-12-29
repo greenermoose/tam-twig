@@ -18,5 +18,8 @@ Changes:
 Checked:
   - tests/workshop-headless.lua, and make test.
 
+Installed on bosgame in ~/.local with tam-lets 0.4.1 and a component list
+for 0.9.3. It starts when Fred switches his layout to it.
+
 Not done:
   - Fred has not tried it.
