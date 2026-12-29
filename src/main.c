@@ -423,10 +423,16 @@ static void set_menu_route(struct dock *dock, const char *route)
 		.route = &dock->menu_route,
 	};
 	go_menu_open(&target, route);
-	/* A popup opened for Go keeps its height, so that nothing in it moves when
-	 * the section changes. Overflow's is narrower and grows to hold Go. */
-	if (dock->menu_parent == dock->menu && dock->menu_width != GO_MENU_WIDTH)
+	/* A popup opened for Go grows down to show a long section, and never
+	 * shrinks: its rail stays where it is. On a bar at the bottom it would grow
+	 * up and move the rail, so there it opens at full height. Overflow's popup
+	 * is narrower and is fitted to hold Go. */
+	if (dock->menu_parent != dock->menu)
+		return;
+	if (dock->menu_width != GO_MENU_WIDTH)
 		fit_popup(dock, GO_MENU_WIDTH);
+	else if (!bottom)
+		atom_layer_popup_grow_height(dock->menu);
 }
 
 static void refresh_catalog(void)
@@ -501,8 +507,11 @@ static bool open_popup_sized(struct dock *dock, atom_widget *anchor,
 	close_menu();
 	dock->menu_x = rect->x;
 	dock->menu_width = width;
+	/* The toolkit limits the height to the display's. */
+	int go_height = bottom ? MAX(GO_MENU_HEIGHT, MAX(dock->output.width, dock->output.height)) :
+		GO_MENU_HEIGHT;
 	dock->menu = atom_layer_popup_add(anchor, rect, width,
-		width == GO_MENU_WIDTH ? GO_MENU_HEIGHT : MENU_HEIGHT);
+		width == GO_MENU_WIDTH ? go_height : MENU_HEIGHT);
 	if (!register_menu(dock))
 		return false;
 	if (ephemeral) {
@@ -596,12 +605,14 @@ static atom_widget *desktop_box(atom_widget *parent, enum atom_orient orientatio
 	return box;
 }
 
+/* Go's height outside a popup: what its longest section so far needs. */
 static int catalog_height(struct dock *dock, int width, int available, int scale)
 {
-	(void)dock;
-	(void)width;
-	(void)scale;
-	return MIN(GO_MENU_HEIGHT, available);
+	int height = atom_widget_content_height(dock->menu_body,
+		atom_widget_px(dock->menu, width));
+	int logical_height = (int)(((int64_t)height * 1200 + scale - 1) / scale);
+	dock->menu_height = MAX(dock->menu_height, MAX(GO_MENU_HEIGHT, logical_height));
+	return MIN(dock->menu_height, available);
 }
 
 static void prepare_catalog_overlay(atom_widget *win, int inner_width, void *data)
@@ -615,7 +626,8 @@ static void prepare_catalog_overlay(atom_widget *win, int inner_width, void *dat
 	int width = (int)((int64_t)inner_width * 1200 / scale);
 	int available = MAX(0, (int)((int64_t)(geometry.h - 2 * padding) * 1200 / scale));
 	int menu_width = MIN(GO_MENU_WIDTH, width);
-	int height = catalog_height(dock, menu_width, available, scale);
+	/* From the bottom edge it would grow up, and move the rail. */
+	int height = bottom ? available : catalog_height(dock, menu_width, available, scale);
 	atom_min_size(dock->menu_parent, menu_width, height);
 }
 
@@ -630,9 +642,10 @@ static void prepare_desktop_go(atom_widget *win, int inner_width, void *data)
 	int top = MIN(desktop_go.top, MAX(0, height - 1));
 	int end = MAX(top + 1, height - desktop_go.bottom);
 	int menu_width = MIN(GO_MENU_WIDTH, width);
-	int menu_height = catalog_height(&desktop_menu, menu_width, end - top, scaled);
 	int x = CLAMP(desktop_go.x, 0, width - menu_width);
-	int y = CLAMP(desktop_go.y, top, end - menu_height);
+	/* Its corner stays where it opened; it grows down from there. */
+	int y = CLAMP(desktop_go.y, top, end - MIN(GO_MENU_HEIGHT, end - top));
+	int menu_height = catalog_height(&desktop_menu, menu_width, end - y, scaled);
 	atom_min_size(desktop_go.left, x, 0);
 	atom_min_size(desktop_go.right, width - x - menu_width, 0);
 	atom_min_size(desktop_go.above, 0, y);

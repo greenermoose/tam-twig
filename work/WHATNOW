@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-28, with W135
+Updated: 2026-12-28, with W136
 
 STATE
+
+  W136 on dev (0.4.88): the Go menu grows down to the full display when a
+  section is long. Its rail does not move. Fred has not tried it.
 
   W135 on dev (0.4.87): the Go menu has a System section, last in its rail,
   in place of the bottom row, and keeps one height from the bar. Fred has

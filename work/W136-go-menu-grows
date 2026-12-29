@@ -1,0 +1,26 @@
+Date: 2026-12-28
+Version: 0.4.88
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Allow the Go menu to fill the full screen. No reason to force unnecessary
+  scrolling.
+
+Changes:
+  - The Go menu grows down to show a long section, as far as the display
+    allows. It starts at 580 pixels and does not shrink until it closes. The
+    rail is at the top, so nothing under the pointer moves.
+  - With the bar at the bottom it opens at full height, because growing up
+    would move the rail.
+  - Opened on the empty desktop, its corner stays where it opened. It grows
+    only into the space below that.
+  This replaces the one height of W135.
+
+Checked:
+  - make test, with tam-pane 0.9.26. The rail proof checks both bar edges.
+  - Headless screenshots at 1920x1200 and 1280x800.
+
+Known: just after the dock starts, a section lists rows whose checks have
+not finished. The menu can then open taller than the section needs, once.
+
+Not done: Fred has not tried it with the mouse.

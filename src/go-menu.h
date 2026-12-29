@@ -9,7 +9,7 @@
 
 enum {
 	GO_MENU_WIDTH = 680,
-	GO_MENU_HEIGHT = 580,
+	GO_MENU_HEIGHT = 580, /* at least, where the display has it */
 };
 
 struct go_menu_host {
