@@ -16,7 +16,7 @@ local PROOFS = {
         "the region picker gets the pointer and keyboard from Go on both edges", "picker-menu.jsonc" },
     { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
     { "agents", "TAM_DOCK_AGENTS_FIXTURE", fixture("agents-hover-fixture"),
-        "pointer follows the agent tab on both edges" },
+        "agent rail hover on both edges" },
     { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover and notes on both edges" },
     { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures on both edges" },
     { "weather", "TAM_DOCK_WEATHER_FIXTURE", fixture("weather-fixture"),

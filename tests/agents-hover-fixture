@@ -1,5 +1,5 @@
 #!/usr/bin/env lua
--- The fifth tab needs more room than the first four.
+-- Five providers for hovering between rows in the left rail.
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local F = dofile(here .. "/fixture-data.lua")
 F.private()
