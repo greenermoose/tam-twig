@@ -63,6 +63,9 @@ bool system_panel_open(void);
 /* Select an item inline in the open left rail. Returns false if unavailable. */
 bool system_panel_select(enum system_item item);
 /* Handle navigation keys for the left rail. Returns true if consumed. */
+/* The strip pinned under the rail, while the keyboard is on the rail. */
+atom_widget *system_panel_footer(void);
+void system_panel_leave_rail(void);
 bool system_panel_key(uint32_t code, unsigned mods, bool pressed);
 /* A widget's state has changed. */
 void system_panel_changed(void);

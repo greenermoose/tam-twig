@@ -768,6 +768,19 @@ void bar_widgets_room(atom_widget *group, bool room)
 	}
 }
 
+atom_widget *bar_widgets_first_button(atom_widget *box)
+{
+	for (guint i = 0; box && views && i < views->len; i++) {
+		struct view *view = g_ptr_array_index(views, i);
+		if (atom_parent(view->group) != box)
+			continue;
+		for (size_t b = 0; b < G_N_ELEMENTS(view->buttons); b++)
+			if (view->buttons[b] && !atom_disabled_get(view->buttons[b]))
+				return view->buttons[b];
+	}
+	return NULL;
+}
+
 atom_widget *bar_widgets_workspaces(atom_widget *row)
 {
 	for (guint i = 0; views && i < views->len; i++) {

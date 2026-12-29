@@ -322,6 +322,15 @@ static bool system_key_filter(atom_widget *window, uint32_t code,
 	unsigned mods, const char *keysym, bool pressed, void *data)
 {
 	popup_key_filter(window, code, mods, keysym, pressed, data);
+	/* A step back from the rail goes to the indicators pinned under it. */
+	if (pressed && code == ATOM_KEY_TAB && mods == ATOM_MOD_SHIFT) {
+		atom_widget *button = bar_widgets_first_button(system_panel_footer());
+		if (button) {
+			atom_focus(button);
+			system_panel_leave_rail();
+			return true;
+		}
+	}
 	return system_panel_key(code, mods, pressed);
 }
 

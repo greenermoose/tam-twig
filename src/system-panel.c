@@ -43,6 +43,7 @@ struct rail_row {
 /* The open page. All widgets go when root does. */
 static struct {
 	atom_widget *root, *rail_scroller, *rail, *right_host, *right_content;
+	atom_widget *footer;
 	GPtrArray *rows;
 	GPtrArray *names;
 	size_t selected, hover, from;
@@ -576,6 +577,19 @@ bool system_panel_key(uint32_t code, unsigned mods, bool pressed)
 
 /* ----------------------------------------------------------- public API */
 
+atom_widget *system_panel_footer(void)
+{
+	return ui.root && ui.on_rail ? ui.footer : NULL;
+}
+
+void system_panel_leave_rail(void)
+{
+	if (!ui.root)
+		return;
+	ui.on_rail = false;
+	atom_canvas_redraw(ui.rail);
+}
+
 static void page_gone(atom_widget *root, void *data)
 {
 	(void)data;
@@ -658,7 +672,7 @@ bool system_panel(atom_widget *page, int width, int height,
 			atom_box_spacing_set(footer, 2);
 			atom_align(footer, ATOM_CENTER, ATOM_END);
 		}
-		*footer_out = footer;
+		*footer_out = ui.footer = footer;
 	}
 
 	atom_separator_add(root);

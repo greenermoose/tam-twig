@@ -1,0 +1,25 @@
+W147 KEYBOARD REACH OF THE INDICATORS
+
+Date: 2026-12-29
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: (this commit)
+
+GUIDANCE
+
+  Fred: "Fix the widgets proof in tam-twig."
+
+DONE
+
+  - Since the left rail redesign, Shift+Tab from the rail skipped the
+    indicators pinned under it and Enter stayed with the rail. Shift+Tab
+    now focuses the first indicator. The proof is unchanged and passes.
+
+FAILED
+
+  - A first version looked for the indicator group itself; the strip is
+    the box around it.
+
+HANDOFF
+
+  - Fred's trial.

@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-29, with W146
+Updated: 2026-12-29, with W147
 
 STATE
+
+  W147 on dev (0.4.100): in the gear menu, Shift+Tab from the left rail
+  goes to the indicators under it, and Enter turns one on or off. make
+  test passes, with the widgets proof. Fred has not tried it.
 
   W146 on dev (0.4.99): the session reads key repeat from
   ~/.config/tamlinux/keyboard.ini, as tam-balm 0.4.9 does. Only the session

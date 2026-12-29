@@ -25,6 +25,10 @@ bool bar_widgets_recording_idle(atom_widget *widget);
 /* Mark the recording button while its menu is open, or restore its look. */
 void bar_widgets_recording_select(atom_widget *button, bool selected);
 
+/* The first button that can be used in the widgets added to box; NULL when
+ * there is none. */
+atom_widget *bar_widgets_first_button(atom_widget *box);
+
 /* For a workshop's designs (dock-designs.h), only in tam-dock-designs. */
 #ifdef DOCK_DESIGNS
 /* The workspaces, each with up to titles characters of its window titles. */
