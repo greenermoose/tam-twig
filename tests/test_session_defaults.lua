@@ -194,6 +194,53 @@ if hooks.startup then hooks.startup() end
   H.contains(nat_ru.out, "SPAWN\ttam-input us,ru , compose:menu,grp:alt_shift_toggle\n")
 end)
 
+T("key repeat follows the file tam-balm reads", function()
+  local temp = H.tmpdir("pane-repeat")
+  local cfg = temp .. "/config"
+  H.mkdirp(cfg .. "/tamlinux")
+  local harness = temp .. "/harness.lua"
+  H.write(harness, [=[
+local real_open, say = io.open, print
+io = nil; os = nil; package = nil; debug = nil; dofile = nil; loadfile = nil
+local function nothing() end
+tp = setmetatable({
+  home = "",
+  config_dir = arg[2],
+  read_file = function(path)
+    local f, err = real_open(path, "rb")
+    if not f then return nil, err end
+    local data = f:read("*a"); f:close(); return data
+  end,
+  config = function(t)
+    if t.repeat_rate then say("REPEAT " .. t.repeat_delay .. " " .. t.repeat_rate) end
+  end,
+  dsp = setmetatable({}, { __index = function() return nothing end }),
+}, { __index = function() return nothing end })
+assert(load(assert(tp.read_file(arg[1])), "@" .. arg[1], "t"))()
+]=])
+  local function run(text)
+    if text then H.write(cfg .. "/tamlinux/keyboard.ini", text) end
+    local r = H.run({ LUA, harness, SESSION .. "/tam-pane.lua", cfg }, { timeout = 10 })
+    H.eq(r.code, 0, r.err)
+    return r.out
+  end
+  local warning = "keyboard.ini is not all understood"
+  for _, c in ipairs({
+    { nil, "250 40" }, -- no file
+    { "# mine\n[repeat]\ndelay = 600\nrate = 25\n", "600 25" },
+    { "[repeat]\ndelay=1\nrate: 200", "1 200" },
+    { "[repeat]\r\nrate = 30\r\n", "250 30" },
+    { "[other]\nrate = 9\n", "250 40" },
+    { "[repeat]\ndelay = 0\nrate = 30\n", "250 30", true },
+    { "[repeat]\nrate = 201\ndelay = 5000\n", "5000 40", true },
+    { "[repeat]\ndelay = 300 # no\nspeed = 2\nnonsense\n", "250 40", true },
+  }) do
+    local out = run(c[1])
+    H.contains(out, "REPEAT " .. c[2] .. "\n")
+    H.eq(out:find(warning, 1, true) ~= nil, c[3] == true, tostring(c[1]))
+  end
+end)
+
 T("tam-pane.lua skips macros.lua when actions file exists", function()
   local temp = H.tmpdir("pane-actions-skip")
   local cfg = temp .. "/config"

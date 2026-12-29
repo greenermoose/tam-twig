@@ -22,10 +22,56 @@ local function read_vconsole()
   return values
 end
 
+-- Key repeat, shared with tam-balm, which reads the same file on a text
+-- console with the same defaults and limits:
+-- ~/.config/tamlinux/keyboard.ini, [repeat] delay (ms) and rate (per second).
+local function read_repeat()
+  local values = { delay = 250, rate = 40 }
+  local limits = { delay = 5000, rate = 200 }
+  if not tp.config_dir or tp.config_dir == "" then
+    return values
+  end
+  local path = tp.config_dir .. "/tamlinux/keyboard.ini"
+  local content = tp.read_file(path)
+  if not content then
+    return values
+  end
+  local section, bad = "", false
+  for raw in content:gmatch("[^\n]+") do
+    local line = raw:match("^%s*(.-)%s*$")
+    if line == "" or line:find("^[#;]") then
+      -- blank or comment
+    elseif line:find("^%[") then
+      section = line:match("^%[([^%]]*)%]")
+      bad = bad or not section
+    else
+      local name, value = line:match("^([^=]-)%s*=%s*(.*)$")
+      if not name then
+        name, value = line:match("^([^:]-)%s*:%s*(.*)$")
+      end
+      if not name then
+        bad = true
+      elseif section == "repeat" then
+        local n = value:match("^%d%d?%d?%d?%d?$") and tonumber(value)
+        if limits[name] and n and n >= 1 and n <= limits[name] then
+          values[name] = math.floor(n)
+        else
+          bad = true
+        end
+      end
+    end
+  end
+  if bad then
+    print(path .. " is not all understood")
+  end
+  return values
+end
+
 local non_latin_layouts =
   " af am ara bd bg by et ge gr il in iq ir kg kh kz la lk mk mm mn mv np rs ru sy th tj ua "
 
 local vconsole = read_vconsole()
+local key_repeat = read_repeat()
 local native_browser = tp.read_file("/usr/share/chromium-tamlinux/profile") == "native\n"
 local input_method = (tp.read_file("/etc/tamlinux/input-method") or "native"):match("^%s*(%S+)")
 local kb_layout = vconsole.XKBLAYOUT or "us"
@@ -45,8 +91,8 @@ tp.config{
   locker = "tam-hide",
   cursor_theme = "Adwaita",
   cursor_size = 24,
-  repeat_rate = 40,
-  repeat_delay = 250,
+  repeat_rate = key_repeat.rate,
+  repeat_delay = key_repeat.delay,
   kb_layout = kb_layout,
   kb_variant = kb_variant,
   kb_options = kb_options,

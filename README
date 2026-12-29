@@ -51,6 +51,11 @@ BUILD AND USE
   call workstation commands find tam-stem as a sibling checkout or
   through TAM_STEM_DIR.
 
+  Key repeat in the session comes from [repeat] delay (milliseconds) and
+  rate (per second) in ~/.config/tamlinux/keyboard.ini, which tam-balm
+  reads too. Without it they are 250 and 40. See tam-balm's
+  config/keyboard.ini.
+
   In a development session, run build/tam-dock --position bottom.
   The dock reloads TAMLINUX_BAR_LAYOUT or the existing
   $XDG_CONFIG_HOME/tamlinux/shell/layout.json. A command-line position

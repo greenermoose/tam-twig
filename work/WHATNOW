@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-29, with W145
+Updated: 2026-12-29, with W146
 
 STATE
+
+  W146 on dev (0.4.99): the session reads key repeat from
+  ~/.config/tamlinux/keyboard.ini, as tam-balm 0.4.9 does. Only the session
+  profile was installed in ~/.local, with the old one kept beside it as
+  tam-pane.lua.before-0.4.99. Fred has not tried it.
 
   W145 on dev (0.4.98): the dock shows T for Tuple, the old Set mode.
   Needs tam-pane 0.9.35.

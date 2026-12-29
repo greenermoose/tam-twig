@@ -1,0 +1,37 @@
+W146 ONE KEY REPEAT SETTING
+
+Date: 2026-12-29
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: (this commit)
+
+GUIDANCE
+
+  Fred:
+
+    "Plan: Make repeating key delay the same in tam-balm as it is in
+    tam-last in a graphical shell. Keys repeat more slowly after a longer
+    delay on tam-balm. Find the root cause and propose the best way to make
+    key repeat the same and adjustable via a config setting the user can
+    edit in a plain text file somewhere."
+    "Start the plan"
+    "Coordinate with the other claude session around work claims."
+
+DONE
+
+  - The session profile reads [repeat] in ~/.config/tamlinux/keyboard.ini,
+    with 250 ms and 40 a second when there is none. tam-balm 0.4.9 reads the
+    same file.
+  - tests/test_session_defaults.lua passes.
+
+TRANSCRIPT
+
+  Retained privately by the author.
+
+FAILED
+
+  - Nothing new.
+
+HANDOFF
+
+  - Fred's trial.

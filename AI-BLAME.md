@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| One key repeat setting (0.4.99) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W146](work/W146-key-repeat) |
 | Selected bar item for the open panel (0.4.84) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W132](work/W132-selected-dock-item) |
 | Go menu shows a section on hover (0.4.85) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W133](work/W133-go-menu-rail-hover) |
 | System section in the Go menu, one height (0.4.87) | Claude Code 2.1.358 | claude-opus-5-6 | [W135](work/W135-go-menu-system-section) |
