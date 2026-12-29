@@ -1,0 +1,39 @@
+Date: 2026-12-28
+Version: 0.4.87
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Improve the usability of the Go menu. When you try to get to the About,
+  Lock, etc. row it jumps down because you scroll over menus that expand to
+  show lots of options. Make it easier to get to those system commands.
+  What if we just put System in the left rail and then display the actual
+  system commands in the right side?
+
+Changes:
+  - System is the last section in the rail. It holds Lock, Suspend,
+    Hibernate, Logout, Reboot, Shutdown and About. The bottom row is gone.
+  - A popup opened for Go keeps the height it opened with: 580, or less on
+    a short display. It was fitted to each section and never shrank.
+  - A pointer moving towards the right side keeps the section it left: 2
+    across for every 5 up or down. This goes by position, not by a timer.
+  - The rail scrolls on a short display, and the keyboard or a menu opened
+    at a section brings that section into view.
+  - The test menu has a long section and a System section.
+
+Checked:
+  - Build, tests/go-menu.lua and the pointer proofs with tam-pane 0.9.25.
+    The new rail proof fails with the old popup fitting, and with the
+    direction rule taken out.
+  - The "base" and "height" proofs that W132 lists as failing pass on
+    0.4.85 as well.
+  - Headless screenshots at 1280x800 and 1280x400.
+
+Failed on the way:
+  - Go opened from Overflow could not get a popup of its own size: the
+    compositor accepts a bar popup only from input on the bar. That Go
+    still grows to fit its sections.
+
+Correction to W133: tests can hover. The proofs in tam-pane's
+tests/test_input_headless.c move a pointer over the dock.
+
+Not done: Fred has not tried it with the mouse.

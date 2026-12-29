@@ -140,7 +140,7 @@ struct dock {
 	size_t keyboard_board_index;
 	size_t notes_index, clock_index;
 	atom_widget *menu_parent, *menu_body, *menu_scroller;
-	int menu_height, menu_x; /* where the last popup was asked for */
+	int menu_height, menu_x, menu_width; /* where and how wide the last popup was asked for */
 	char *menu_route;
 	atom_widget *menu_search;
 };
@@ -423,7 +423,9 @@ static void set_menu_route(struct dock *dock, const char *route)
 		.route = &dock->menu_route,
 	};
 	go_menu_open(&target, route);
-	if (dock->menu_parent == dock->menu)
+	/* A popup opened for Go keeps its height, so that nothing in it moves when
+	 * the section changes. Overflow's is narrower and grows to hold Go. */
+	if (dock->menu_parent == dock->menu && dock->menu_width != GO_MENU_WIDTH)
 		fit_popup(dock, GO_MENU_WIDTH);
 }
 
@@ -498,6 +500,7 @@ static bool open_popup_sized(struct dock *dock, atom_widget *anchor,
 {
 	close_menu();
 	dock->menu_x = rect->x;
+	dock->menu_width = width;
 	dock->menu = atom_layer_popup_add(anchor, rect, width,
 		width == GO_MENU_WIDTH ? GO_MENU_HEIGHT : MENU_HEIGHT);
 	if (!register_menu(dock))

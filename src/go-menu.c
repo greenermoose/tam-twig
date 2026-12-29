@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Panes Go menu for tam-dock: sections on the left rail, everything in the
- * selected section under headings on the right, ranked search across programs
- * and actions, and About plus session/power actions along the bottom. */
+ * selected section under headings on the right, and ranked search across
+ * programs and actions. */
 
 #include "go-menu.h"
 
@@ -59,17 +59,23 @@ static struct go_menu_host host;
 static struct {
 	struct go_menu_target target;
 	bool open;
-	atom_widget *col, *list, *side;
+	atom_widget *col, *list, *side, *side_scroller;
 	GPtrArray *rows, *side_rows, *apps;
 	size_t selected, hover, side_hover;
 	bool on_side, busy;
 	char *section, *confirm, *query;
 	uint32_t repeat_key;
 	int repeat_timer;
+	/* The pointer on the rail: where it is, and where it last was on the
+	 * row of the section that is shown. */
+	bool pointed;
+	int x, y, from_x, from_y;
+	size_t from;
 } go = {
 	.selected = GO_UNSET,
 	.hover = GO_UNSET,
 	.side_hover = GO_UNSET,
+	.from = GO_UNSET,
 };
 
 static tam_jtree *catalog_rows(void)
@@ -145,7 +151,7 @@ static const char *go_leaf(const char *id)
 	return dot ? dot + 1 : id;
 }
 
-/* Quick Launch lists some power actions a second time; here they live on the bottom bar. */
+/* Quick Launch lists some power actions a second time; here they live in System. */
 static bool go_power_copy(const char *id)
 {
 	static const char *const names[] = { "lock", "suspend", "logout", "reboot", "shutdown", NULL };
@@ -720,6 +726,8 @@ static void go_fill_section(const char *route)
 		go_add_provider(go.rows, route);
 	else
 		go_add_flat(go.rows, route, "", 0);
+	if (strcmp(route, "system") == 0 && go_shown("about"))
+		go_add_menu(go.rows, "about", "");
 }
 
 static void go_fill_side(void)
@@ -732,9 +740,10 @@ static void go_fill_side(void)
 		if (strcmp(jstr(item, "parent"), "root") || !go_shown(id) ||
 		    !strcmp(id, "start") || !strcmp(id, "about") || !strcmp(id, "system"))
 			continue;
-		struct go_row *row = go_add_menu(go.side_rows, id, "");
-		row->kind = GO_ACTION; /* no arrow on rail items */
+		go_add_menu(go.side_rows, id, "")->kind = GO_ACTION; /* no arrow on rail items */
 	}
+	if (go_shown("system")) /* last, also after sections a user adds */
+		go_add_menu(go.side_rows, "system", "")->kind = GO_ACTION;
 }
 
 /* Fill both panes again and keep the selection where it was. */
@@ -885,13 +894,6 @@ static void go_pick(const struct go_row *row)
 	}
 }
 
-static void go_power(atom_widget *button, void *data)
-{
-	(void)button;
-	struct go_row row = { .kind = GO_ACTION, .id = data };
-	go_pick(&row);
-}
-
 /* Up one step. False when there is nowhere to go but out. */
 static bool go_up(void)
 {
@@ -935,16 +937,32 @@ static void go_move_list(int by)
 	go_show_selected();
 }
 
+/* The rail row of the section that is shown; past the end when none is. */
+static size_t go_rail_at(void)
+{
+	size_t at = 0;
+	while (go.section && go.side_rows && at < go.side_rows->len &&
+	       strcmp(go_at(go.side_rows, at)->id, go.section))
+		at++;
+	return at;
+}
+
+/* Not after pointing: the rail must not scroll under the pointer. */
+static void go_show_section(void)
+{
+	atom_scroller_region_show(go.side_scroller, 0, (int)go_rail_at() * GO_ROW_H, 1,
+		GO_ROW_H);
+}
+
 static void go_move_rail(int by)
 {
 	if (!go.side_rows || !go.side_rows->len || !go.section)
 		return;
-	size_t at = 0;
-	while (at < go.side_rows->len && strcmp(go_at(go.side_rows, at)->id, go.section))
-		at++;
-	at += (size_t)by;
-	if (at < go.side_rows->len)
-		go_navigate(go_at(go.side_rows, at)->id);
+	size_t at = go_rail_at() + (size_t)by;
+	if (at >= go.side_rows->len)
+		return;
+	go_navigate(go_at(go.side_rows, at)->id);
+	go_show_section();
 }
 
 /* Up, down and the page keys, also while they are held. */
@@ -1065,26 +1083,44 @@ static size_t go_hit(atom_widget *w, const struct atom_canvas_input *in)
 	return GO_UNSET;
 }
 
+/* The pointer is on its way from the shown section to the right side: at
+ * least 2 across for every 5 up or down since it left that section's row,
+ * and not turning back. Rows it crosses on the way are not chosen. */
+static bool go_heading_right(const struct atom_canvas_input *in, bool back)
+{
+	struct go_row *from = go_at(go.side_rows, go.from);
+	if (back || !from || !go.section || strcmp(from->id, go.section))
+		return false;
+	return (in->x - go.from_x) * 5 >= abs(in->y - go.from_y) * 2;
+}
+
 /* Pointing at a rail item shows its section, with no click. Only a pointer
  * that moved counts: a menu opened under a resting pointer keeps its route.
  * A typed search and a logout or reboot question stay as they are. */
 static void go_point_rail(const struct atom_canvas_input *in, size_t at)
 {
-	static int x = -1, y = -1;
 	if (in->type != ATOM_CANVAS_MOTION) {
-		x = y = -1;
+		go.pointed = false;
+		go.from = GO_UNSET;
 		return;
 	}
-	bool moved = x >= 0 && (in->x != x || in->y != y);
-	x = in->x;
-	y = in->y;
-	if (!moved || at == GO_UNSET || go.confirm || (go.query && *go.query))
+	bool moved = go.pointed && (in->x != go.x || in->y != go.y);
+	bool back = go.pointed && in->x < go.x;
+	go.pointed = true;
+	go.x = in->x;
+	go.y = in->y;
+	if (at == GO_UNSET || go.confirm || (go.query && *go.query))
 		return;
 	const char *id = go_at(go.side_rows, at)->id;
-	if (go.section && strcmp(go.section, id) == 0)
-		return;
-	go.on_side = false;
-	go_navigate(id);
+	if (!go.section || strcmp(go.section, id)) {
+		if (!moved || go_heading_right(in, back))
+			return;
+		go.on_side = false;
+		go_navigate(id);
+	}
+	go.from = at;
+	go.from_x = in->x;
+	go.from_y = in->y;
 }
 
 static bool go_input(atom_widget *w, const struct atom_canvas_input *in, void *data)
@@ -1159,12 +1195,12 @@ void go_menu_closed(void *owner)
 	go_repeat_stop();
 	go.open = false;
 	go.target = (struct go_menu_target){0};
-	go.col = go.list = go.side = NULL;
+	go.col = go.list = go.side = go.side_scroller = NULL;
 	g_clear_pointer(&go.section, g_free);
 	g_clear_pointer(&go.confirm, g_free);
 	g_clear_pointer(&go.query, g_free);
-	go.on_side = false;
-	go.selected = go.hover = go.side_hover = GO_UNSET;
+	go.on_side = go.pointed = false;
+	go.selected = go.hover = go.side_hover = go.from = GO_UNSET;
 }
 
 void go_menu_rebuild(void *owner, const char *text)
@@ -1216,8 +1252,13 @@ void go_menu_open(const struct go_menu_target *target, const char *route)
 	atom_box_spacing_set(beside, 8);
 	atom_expand(beside, 1, 1);
 
-	go.side = go_canvas(beside, go_draw_side, &go.side_hover);
-	atom_align(go.side, ATOM_START, ATOM_START);
+	/* A short display scrolls the rail too, so that System stays in reach. */
+	go.side_scroller = atom_scroller_add(beside);
+	atom_expand(go.side_scroller, 0, 1);
+	atom_min_size(go.side_scroller, GO_RAIL_W, 0);
+	go.side = go_canvas(go.side_scroller, go_draw_side, &go.side_hover);
+	atom_expand(go.side, 1, 0);
+	atom_align(go.side, ATOM_FILL, ATOM_START);
 	atom_separator_add(beside);
 
 	*target->scroller = atom_scroller_add(beside);
@@ -1226,34 +1267,9 @@ void go_menu_open(const struct go_menu_target *target, const char *route)
 	atom_expand(go.list, 1, 0);
 	atom_align(go.list, ATOM_FILL, ATOM_START);
 
-	static char *const power[][2] = {
-		{"about", "About"},
-		{"system.lock", "Lock"},
-		{"system.suspend", "Suspend"},
-		{"system.hibernate", "Hibernate"},
-		{"system.logout", "Logout"},
-		{"system.reboot", "Reboot"},
-		{"system.shutdown", "Shutdown"},
-	};
-	atom_separator_add(col);
-	atom_widget *row = atom_box_add(col, ATOM_HORIZONTAL);
-	atom_box_padding_set(row, 0);
-	atom_box_spacing_set(row, 4);
-	for (size_t i = 0; i < G_N_ELEMENTS(power); i++) {
-		if (!go_shown(power[i][0]))
-			continue;
-		atom_widget *button = atom_button_add(row, power[i][1]);
-		atom_style(button, "flat");
-		atom_on(button, ATOM_CLICKED, go_power, power[i][0]);
-		if (i == 0) {
-			atom_widget *gap = atom_box_add(row, ATOM_HORIZONTAL);
-			atom_box_padding_set(gap, 0);
-			atom_expand(gap, 1, 0);
-		}
-	}
-
 	atom_style(atom_label_add(col,
-		"Left and Right change sides.  Enter opens.  Esc closes."), "small");
+		"Up, Down, Left and Right move.  Enter opens.  Esc closes."), "small");
 	atom_win_key_filter_set(target->window, go_key_filter, target->owner);
 	go_navigate(route);
+	go_show_section();
 }

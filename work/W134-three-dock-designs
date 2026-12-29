@@ -36,8 +36,9 @@ Checked:
     shows the five and opens all twelve entries of System.
   - Pictures of every design, at 2048 and 1280 wide with System open and
     after a notification, and of the bar at 800.
-  - make test and make test-session. The "base" input proof fails, as it did
-    before. "height" passes.
+  - make test and make test-session. The "base" and "height" input proofs
+    fail, on the commit before this one too: tam-pane's test program already
+    expects the Go menu height that comes with W135.
 
 Failed on the way:
   - tam-pane offers no virtual pointer, and keys sent with
