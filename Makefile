@@ -125,10 +125,17 @@ build/dock/.flags: FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' | cmp -s - $@ || printf '%s\n' '$(subst ','\'',$(DOCK_COMPILE))' > $@
 
-# The same dock with a workshop's designs in main.c.
-build/tam-dock-designs: src/dock-designs.h build/tam-dock
-	$(DOCK_COMPILE) -DDOCK_DESIGNS -o build/dock/main-designs.o src/main.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ build/dock/main-designs.o $(filter-out build/dock/main.o,$(DOCK_OBJECTS)) $(JSON_OBJECT) $(LDLIBS)
+# The same dock with a workshop's designs: these files again, with DOCK_DESIGNS.
+DESIGN_PARTS = main bar-widgets
+DESIGN_OBJECTS = $(DESIGN_PARTS:%=build/dock/%-designs.o)
+
+$(DESIGN_OBJECTS): build/dock/.flags
+
+build/dock/%-designs.o: src/%.c | $(CLIP_HEADER)
+	$(DOCK_COMPILE) -DDOCK_DESIGNS -o $@ $<
+
+build/tam-dock-designs: $(DESIGN_OBJECTS) build/tam-dock
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(DESIGN_OBJECTS) $(filter-out $(DESIGN_PARTS:%=build/dock/%.o),$(DOCK_OBJECTS)) $(JSON_OBJECT) $(LDLIBS)
 
 .PHONY: FORCE
 FORCE:

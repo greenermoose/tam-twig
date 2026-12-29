@@ -89,6 +89,10 @@ struct view {
 	int rendered_focus;
 	unsigned rendered_tag[TAG_COUNT];
 	unsigned preview_revision;
+#ifdef DOCK_DESIGNS
+	unsigned titles; /* characters of window titles beside each tag */
+	bool only_recording;
+#endif
 	const bool *reveal, *frozen;
 	atom_cb recording_menu;
 	void *data;
@@ -295,6 +299,28 @@ static void preview_titles(GString *tip, unsigned mask, const char *output)
 	else if (!count)
 		g_string_append(tip, "\nNo windows");
 }
+
+#ifdef DOCK_DESIGNS
+/* The titles of a tag's windows after its number, cut to view->titles. */
+static void add_titles(const struct view *view, unsigned tag, char *label, size_t size)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	for (guint i = 0; i < desktop->windows->len; i++) {
+		const struct desktop_window *window = &g_array_index(desktop->windows, struct desktop_window, i);
+		if (window->output || !(window->tags & (1u << (tag - 1))))
+			continue;
+		g_string_append_printf(text, "%s%s", text->len ? ", " : "", window->title);
+	}
+	if (!text->len)
+		return;
+	const bool cut = g_utf8_strlen(text->str, -1) > view->titles;
+	if (cut)
+		g_string_truncate(text, (gsize)(g_utf8_offset_to_pointer(text->str,
+			view->titles - 1) - text->str));
+	const size_t used = strlen(label);
+	g_snprintf(label + used, size - used, "  %s%s", text->str, cut ? "\xe2\x80\xa6" : "");
+}
+#endif
 
 static bool output_has_local_windows(const char *output)
 {
@@ -671,11 +697,15 @@ static void update_view(struct view *view)
 			int appearance = !state && !output ? 0 :
 				active ? (focus_tier == 2 ? 5 : focus_tier == 1 ? 4 : 3) :
 				occupied ? 2 : 1;
-			if (appearance == view->rendered[i] && tag == view->rendered_tag[i])
+			bool same = appearance == view->rendered[i] && tag == view->rendered_tag[i];
+#ifdef DOCK_DESIGNS
+			same = same && !(view->titles && refresh);
+#endif
+			if (same)
 				continue;
 			view->rendered[i] = appearance;
 			view->rendered_tag[i] = tag;
-			char label[32];
+			char label[256];
 			if (view->reveal)
 				g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", tag);
 			else
@@ -684,6 +714,10 @@ static void update_view(struct view *view)
 					appearance == 4 ? " (pointer)" :
 					appearance == 3 ? " (displayed)" :
 					appearance == 2 ? " (occupied)" : "");
+#ifdef DOCK_DESIGNS
+			if (view->titles && output)
+				add_titles(view, tag, label, sizeof(label));
+#endif
 			atom_button_text_set(button, label);
 			atom_style(button, appearance == 5 ? "workspace-active" :
 				appearance == 4 ? "workspace-pointer" :
@@ -710,6 +744,10 @@ static void update_view(struct view *view)
 		struct indicator *indicator = &indicators[order[i]];
 		atom_widget *button = view->buttons[i];
 		bool show = !view->reveal || always_show || *view->reveal || indicator->state == ACTIVE;
+#ifdef DOCK_DESIGNS
+		if (view->only_recording)
+			show = order[i] == RECORDING && indicator->state == ACTIVE;
+#endif
 		atom_visible_set(button, show);
 		atom_disabled_set(button, indicator->state == UNAVAILABLE || indicator->action);
 		if ((int)indicator->state != view->rendered[i]) {
@@ -873,3 +911,38 @@ atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *ou
 	update_view(view);
 	return view->group;
 }
+
+#ifdef DOCK_DESIGNS
+static struct view *newest_view(atom_widget *group)
+{
+	return group ? g_ptr_array_index(views, views->len - 1) : NULL;
+}
+
+atom_widget *bar_widgets_add_titled(atom_widget *parent, const char *output,
+	unsigned titles, const bool *reveal, const bool *frozen)
+{
+	atom_widget *group = bar_widgets_add(parent, "fred.workspaces", output, reveal,
+		frozen, NULL, NULL);
+	struct view *view = newest_view(group);
+	if (view) {
+		view->titles = titles;
+		view->preview_revision = 0; /* draw again, with the titles */
+		update_view(view);
+	}
+	return group;
+}
+
+atom_widget *bar_widgets_add_recording(atom_widget *parent, const bool *frozen,
+	atom_cb recording_menu, void *data)
+{
+	static const bool never = false;
+	atom_widget *group = bar_widgets_add(parent, "tamlinux.indicators", "", &never,
+		frozen, recording_menu, data);
+	struct view *view = newest_view(group);
+	if (view) {
+		view->only_recording = true;
+		update_view(view);
+	}
+	return group;
+}
+#endif

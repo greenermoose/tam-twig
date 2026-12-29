@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-28, with W133
+Updated: 2026-12-28, with W134
 
 STATE
+
+  W134 on dev (0.4.86): the dock workshop has three new designs,
+  Essentials, Glance and Windows, beside Today. Quiet is gone. Fred has not
+  tried them. Next: he chooses one in tam-workshop. Building it into the
+  real dock is separate work.
 
   W133 on dev (0.4.85): pointing at a Go menu rail item shows its section.
   Fred has not tried it.

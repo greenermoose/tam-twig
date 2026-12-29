@@ -1,8 +1,8 @@
 # P17 — Graphical workshops
 
-**Status** — In progress for Tamlinux 0.9.2. The showcase and the
-designs Today and Quiet are done in source, 0.4.68
-([W118](../work/W118-workshop)).
+**Status** — In progress. The showcase is done
+([W118](../work/W118-workshop)). Three dock designs wait for Fred's choice,
+0.4.86 ([W134](../work/W134-three-dock-designs)).
 
 ## Goal
 
@@ -19,8 +19,9 @@ picture. This one has tam-twig's part.
   dock again, so its windows stay open.
 - `workshops/dock`: the first workshop, about the dock.
 - `workshops/README-graphical`: what a design may hold.
-- `src/dock-designs.h`: designs that need new dock code. Only
-  `build/tam-dock-designs`, a second build of the dock, contains them.
+- `src/designs`: designs that need new dock code, one file each.
+  `src/dock-designs.h` has what they share. Only `build/tam-dock-designs`,
+  a second build of the dock, contains them.
 
 Commands that would change the computer are replaced by one that says what
 it would have run.
@@ -28,8 +29,14 @@ it would have run.
 ## The dock designs
 
 - **Today**: the dock as it is, with the person's own layout.
-- **Quiet**: Go, workspaces, clock and one status button. The button opens
-  everything else.
+- **Essentials**, **Glance** and **Windows** each always show Go, the
+  workspaces, the date and time, the version and one System item
+  (Fred, 2026-12-28).
+  - Essentials: nothing else. System opens like the Go menu.
+  - Glance: weather, tides, agents, the network and the sound in words.
+    System opens one page with a line for each control.
+  - Windows: each workspace lists its windows. System opens a grid of large
+    buttons.
 - **Islands** (WS04): three separate rounded groups with the backdrop
   between them.
 - **Named** (WS05): fewer items, each with a short word beside its icon.
@@ -40,5 +47,5 @@ The slices, what is done and what comes next are in one place, the [project
 plan](https://github.com/greenermoose/tamlinux/blob/dev/plans/P42-workshop.md).
 WS02 built the first part of this plan, and WS03 (0.4.72) finished the showcase:
 Meta keys and Meta+drag act inside it, with tam-pane 0.9.20.
-Islands (WS04) and Named (WS05) are ideas. They wait until Fred asks for
-them, after the workshop itself works well (2026-12-27).
+Fred asked for three designs on 2026-12-28 (WS11). Islands (WS04) and Named
+(WS05) are ideas that wait until he asks for them.

@@ -1,0 +1,12 @@
+{
+  "name": "Glance",
+  "about": "Weather, tides, agents, the network and the sound level are words on the dock, so you read them without opening anything. System opens one page with a line for each control.",
+  "try": [
+    "Read the weather, the next high tide and the sound level without the mouse.",
+    "Point at the network name to open System, or press Meta+S. Press Mute and look at the dock.",
+    "Press More on a line, then Back to System.",
+    "Look at the dock for a while. Is it too much?"
+  ],
+  "dock": "tam-dock-designs",
+  "env": { "TAM_DOCK_DESIGN": "glance" }
+}

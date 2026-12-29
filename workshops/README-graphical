@@ -28,8 +28,8 @@ WHICH TO USE
 
   - Moving, removing or adding dock items: layout.json.
   - Gaps, borders, window rules: pane.lua.
-  - Anything the dock cannot do yet needs code. In tam-twig, add it to
-    src/dock-designs.h under a new design name, run make, and use
+  - Anything the dock cannot do yet needs code. In tam-twig, add a
+    file to src/designs, list it in src/dock-designs.h, run make, and use
         "dock": "tam-dock-designs", "env": {"TAM_DOCK_DESIGN": "name"}
     That program is a second build of the dock. The dock itself never
     contains a design.

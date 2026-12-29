@@ -1,0 +1,12 @@
+{
+  "name": "Windows",
+  "about": "Each workspace on the dock lists the windows in it. The version, the time and System are together at the right. System opens a grid of large buttons with names.",
+  "try": [
+    "Press Meta+2, open a terminal with Meta+Enter, then find your way back by the names on the dock.",
+    "Open more windows and see how the names are shortened.",
+    "Point at System, or press Meta+S, and choose Sound.",
+    "The time is at the right here. Do you look for it in the middle?"
+  ],
+  "dock": "tam-dock-designs",
+  "env": { "TAM_DOCK_DESIGN": "windows" }
+}

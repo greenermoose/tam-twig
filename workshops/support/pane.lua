@@ -47,6 +47,6 @@ tp.on("layer.move", function(ev)
 end)
 
 tp.on("startup", function()
-  tp.spawn{ "sh", "-c", 'printf "%s\\n%s\\n" "$WAYLAND_DISPLAY" "$TAM_PANE_SOCKET" > "$1"',
+  tp.spawn{ "sh", "-c", 'printf "%s\\n" "$WAYLAND_DISPLAY" "$TAM_PANE_SOCKET" "$DBUS_SESSION_BUS_ADDRESS" > "$1"',
     "sh", root .. "/ready" }
 end)

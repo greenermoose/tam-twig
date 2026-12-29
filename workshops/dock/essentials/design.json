@@ -1,0 +1,12 @@
+{
+  "name": "Essentials",
+  "about": "Go, the workspaces, the date and time, the version and System, and nothing else. System opens like the Go menu: point at a name on the left and it shows on the right.",
+  "try": [
+    "Point at System, then down the list on the left. Meta+S opens it too, and the arrow keys move.",
+    "Find the network name and the weather. Compare that with Today.",
+    "Type tam-notification-send Hello in the terminal. A bell appears until you read it.",
+    "Say which item you miss on the dock."
+  ],
+  "dock": "tam-dock-designs",
+  "env": { "TAM_DOCK_DESIGN": "essentials" }
+}

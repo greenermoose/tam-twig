@@ -1,0 +1,54 @@
+Date: 2026-12-28
+Version: 0.4.86
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Plan: Workshop three different design approaches to the dock. Consider
+  what widgets should be displayed. I need the following showing at all
+  times, but you can choose what other widgets to show in addition (if any):
+  1) The Go menu 2) Workspaces 3) Time and date 4) Tamlinux version
+  5) System Settings and Controls (one widget could open to show multiple
+  controls, such as Bluetooth, Networking, Sound, Keyboard, Display).
+
+  Start the plan
+
+Changes:
+  - The dock workshop has Today and three new designs. Each always shows Go,
+    the workspaces, the date and time, the version and one System item.
+      Essentials  only those five. System opens like the Go menu, with a
+                  list on the left and the chosen control on the right.
+      Glance      also weather, tides, agents, the network and the sound
+                  level, in words. System opens a page with a line for each
+                  control.
+      Windows     each workspace lists its windows. System opens a grid of
+                  large buttons.
+  - Recording, a low battery and unread notifications appear beside System
+    only when they need attention.
+  - On a narrow display the extras go first, never the five.
+  - Quiet is removed. Essentials takes its place.
+  - The designs are in src/designs, one file each, on shared code in
+    src/dock-designs.h. Only build/tam-dock-designs contains them.
+  - In the showcase, the dock shows notifications sent inside it. Before, a
+    dock started by a switch of designs was not on the private D-Bus session.
+
+Checked:
+  - tests/workshop-headless.lua: every design at 2048, 1280 and 800 wide
+    shows the five and opens all twelve entries of System.
+  - Pictures of every design, at 2048 and 1280 wide with System open and
+    after a notification, and of the bar at 800.
+  - make test and make test-session. The "base" input proof fails, as it did
+    before. "height" passes.
+
+Failed on the way:
+  - tam-pane offers no virtual pointer, and keys sent with
+    src/desktop/virtual_input.lua reached no window, not even a terminal.
+
+Not done:
+  - Nobody has pointed, clicked or pressed a key in these designs.
+  - The low battery and recording items have not been seen: the sample
+    battery is charging at 72%, and the showcase cannot record.
+  - In Essentials, pointing at another control while typing a Wi-Fi password
+    drops what was typed.
+  - Weather, tides and agents read their words from the applets' saved files,
+    because applets send the dock only an icon. A real dock should get the
+    words from the applet.

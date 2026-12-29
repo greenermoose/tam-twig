@@ -37,7 +37,7 @@ S.test("designs switch in place and the showcase leaves nothing behind", functio
         local names = lines(works("displays"))
         T.eq(#names, 3)
         local first = focused()
-        works("check", root .. "/workshops/dock/quiet")
+        works("check", root .. "/workshops/dock/essentials")
 
         works("show", "--display", names[2], root .. "/workshops/dock/today")
         T.eq(#windows(), 1)
@@ -48,7 +48,7 @@ S.test("designs switch in place and the showcase leaves nothing behind", functio
         T.ok(D.wait_until(function() return #windows(nested) == 2 end, 10), "two sample windows")
         local before = P.read(work .. "/pane.pid")
 
-        works("show", "--display", names[2], root .. "/workshops/dock/quiet")
+        works("show", "--display", names[2], root .. "/workshops/dock/essentials")
         T.eq(P.read(work .. "/pane.pid"), before, "the desktop inside keeps running")
         T.eq(#windows(nested), 2, "so do its windows")
         T.ok(D.command({ "readlink", work .. "/bin/tam-dock" }):find("tam-dock-designs", 1, true))
@@ -72,6 +72,66 @@ S.test("designs switch in place and the showcase leaves nothing behind", functio
     end, { wayland = false })
     P.run({ "rm", "-rf", runtime })
     if not ok then error(err, 0) end
+end)
+
+-- What every dock design promises: the five items at any width, and a System
+-- item that opens each control.
+local PROMISED = { "go", "workspaces", "clock", "version", "system" }
+local CONTROLS = { "Network", "Bluetooth", "Sound", "Keyboard", "Display", "Weather", "Tides",
+    "Agents", "System information", "Notifications", "Tray icons", "Battery" }
+
+local function check_design(work, inner, name, size)
+    local at = name .. " at " .. size .. ": "
+    local function dock(...)
+        return (P.run({ work .. "/bin/tam-dock", "shell", ... },
+            { env = inner, clear_env = true, timeout = 5 }).stdout:gsub("%s+$", ""))
+    end
+    local items
+    D.wait_until(function() items = dock("designItems"); return items:find("system", 1, true) end, 10)
+    for _, item in ipairs(PROMISED) do
+        T.ok((items .. " "):find(" " .. item .. " ", 1, true), at .. "no " .. item .. " in " .. items)
+    end
+    dock("toggle", "design.system")
+    T.ok(D.wait_until(function() return dock("selected"):find("system", 1, true) end, 5), at .. "System opens")
+    for _, control in ipairs(CONTROLS) do
+        local shown = dock("designPick", control)
+        if shown == "applet" then
+            dock("toggle", "design.system")
+        else
+            -- Essentials shows it beside the list. The others go to a page.
+            T.eq(shown, name == "essentials" and "page" or "item", at .. control)
+            if shown == "item" then T.eq(dock("designBack"), "page", at .. "back from " .. control) end
+        end
+    end
+end
+
+for _, size in ipairs{ "2048x1152", "1280x720", "800x600" } do
+    S.test("each dock design keeps its five items and opens every control at " .. size, function()
+        local runtime = D.command({ "mktemp", "-d", "/tmp/tws.XXXXXX" })
+        local ok, err = pcall(D.headless, runtime, ([[
+tp.monitor{ output = "HEADLESS-1", mode = "%s@60", position = "0x0", scale = 1.0 }
+]]):format(size), 1, function(env)
+            env.PATH = root .. "/build:" .. D.command({ "realpath", D.lets() }) .. ":" .. env.PATH
+            local work = env.XDG_RUNTIME_DIR .. "/tam-workshop"
+            for _, name in ipairs{ "essentials", "glance", "windows" } do
+                local r = P.run({ "timeout", "30", showcase, "show", "--display", "HEADLESS-1",
+                    root .. "/workshops/dock/" .. name }, { env = env, clear_env = true })
+                T.eq(r.code, 0, r.stderr)
+                local inner = {}
+                for key, value in pairs(env) do inner[key] = value end
+                inner.WAYLAND_DISPLAY, inner.TAM_PANE_SOCKET = P.read(work .. "/session"):match("(%S+)\n(%S+)")
+                check_design(work, inner, name, size)
+            end
+            P.run({ showcase, "stop" }, { env = env, clear_env = true })
+        end, { wayland = false })
+        P.run({ "rm", "-rf", runtime })
+        if not ok then error(err, 0) end
+    end)
+end
+
+S.test("the dock itself contains no design", function()
+    T.ok(P.read(root .. "/build/tam-dock-designs"):find("design.system", 1, true))
+    T.eq(P.read(root .. "/build/tam-dock"):find("design.system", 1, true), nil)
 end)
 
 S.test("a broken design says what is wrong", function()

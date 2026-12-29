@@ -74,6 +74,9 @@ enum panel_kind {
 	PANEL_VERSION,
 	PANEL_NOTIFY,
 	PANEL_KEYBOARD_BOARD,
+#ifdef DOCK_DESIGNS
+	PANEL_SYSTEM,
+#endif
 	PANEL_APPLET, /* plus the enum applet */
 	PANEL_KIND_COUNT = PANEL_APPLET + APPLET_COUNT,
 };
@@ -281,6 +284,18 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	dock->hover_panel = PANEL_NONE;
 	atom_loop_defer(atom_main_loop(), update_bar_widgets, NULL);
 }
+
+/* A workshop's trial build shows other rows; see dock-designs.h. */
+#ifdef DOCK_DESIGNS
+#define DESIGN_SYSTEM_ID "design.system"
+static void design_status_changed(void);
+static bool design_open(struct dock *dock, const struct atom_rect *rect, bool ephemeral);
+static bool design_open_named(struct dock *dock);
+static bool design_command(int argc, const char *const *argv, char *reply, size_t size);
+#else
+#define design_status_changed() ((void)0)
+#define design_row(dock, width) ((atom_widget *)NULL)
+#endif
 
 /* The dock with a popup or an applet's panel open. */
 static struct dock *popup_dock(void)
@@ -1862,6 +1877,10 @@ static bool open_panel_of(struct dock *dock, struct panel_control panel,
 		    version_notes_width(dock), ephemeral))
 			show_version_notes_panel(dock);
 		return true;
+#ifdef DOCK_DESIGNS
+	case PANEL_SYSTEM:
+		return design_open(dock, rect, ephemeral);
+#endif
 	case PANEL_NONE:
 	case PANEL_APPLET:
 	case PANEL_KIND_COUNT:
@@ -1987,6 +2006,11 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		if (button == ATOM_POINTER_MIDDLE)
 			return false;
 		return bar_open_panel(dock, panel, &anchor, false, false);
+#ifdef DOCK_DESIGNS
+	case PANEL_SYSTEM:
+		return button == ATOM_POINTER_MIDDLE ||
+			bar_open_panel(dock, panel, &anchor, false, false);
+#endif
 	case PANEL_NONE:
 	case PANEL_TRAY:
 	case PANEL_APPLET:
@@ -2292,6 +2316,7 @@ static void select_item(struct dock *dock, int item)
 	if (before == item || !dock->window)
 		return;
 	mark_selected(dock);
+	design_status_changed();
 	if (before == SELECT_RECORDING || item == SELECT_RECORDING)
 		bar_widgets_recording_select(dock->recording_button,
 			item == SELECT_RECORDING);
@@ -2312,20 +2337,12 @@ static void applet_item_changed(enum applet applet)
 				(int)(PANEL_APPLET + applet), applet_alert(applet)));
 		}
 	}
+	design_status_changed();
 }
-
-/* A workshop's trial build shows other rows; see dock-designs.h. */
-#ifdef DOCK_DESIGNS
-static void design_status_changed(void);
-#else
-#define design_status_changed() ((void)0)
-#define design_row(dock, width) ((atom_widget *)NULL)
-#endif
 
 static void network_changed(void)
 {
 	const char *label = network_label();
-	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2335,6 +2352,7 @@ static void network_changed(void)
 			atom_button_text_set(widget, label);
 		}
 	}
+	design_status_changed();
 }
 
 static void bluetooth_changed(void)
@@ -2352,6 +2370,7 @@ static void bluetooth_changed(void)
 			atom_button_text_set(widget, label);
 		}
 	}
+	design_status_changed();
 }
 
 static void notify_changed(void)
@@ -2361,6 +2380,7 @@ static void notify_changed(void)
 		for (size_t j = 0; j < docks[i].panel_count; j++)
 			if (docks[i].panels[j].kind == PANEL_NOTIFY)
 				atom_button_text_set(docks[i].panels[j].widget, notify_label());
+	design_status_changed();
 	notify_panel_refresh();
 	if (silenced != notify_silenced()) {
 		silenced = notify_silenced();
@@ -2371,7 +2391,6 @@ static void notify_changed(void)
 static void audio_changed(void)
 {
 	const char *label = audio_label();
-	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2383,6 +2402,7 @@ static void audio_changed(void)
 			atom_button_text_set(widget, label);
 		}
 	}
+	design_status_changed();
 }
 
 static void display_changed(void)
@@ -2399,6 +2419,7 @@ static void display_changed(void)
 			atom_button_text_set(widget, label);
 		}
 	}
+	design_status_changed();
 }
 
 static void tray_changed(void)
@@ -2420,7 +2441,6 @@ static void tray_changed(void)
 static void power_changed(void)
 {
 	const char *label = power_label();
-	design_status_changed();
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
 		struct dock *dock = &docks[i];
 		for (size_t j = 0; j < dock->panel_count; j++) {
@@ -2433,6 +2453,7 @@ static void power_changed(void)
 			atom_button_text_set(widget, label);
 		}
 	}
+	design_status_changed();
 }
 
 /* Persist the power percentage toggle. */
@@ -2802,13 +2823,10 @@ static bool add_dock(struct dock *dock)
 	if (dock->anchor_index != SIZE_MAX)
 		dock->compact = add_overflow_row(dock, dock->controls[dock->anchor_index],
 			&dock->compact_button);
-	size_t first = 0;
 #ifdef DOCK_DESIGNS
-	if (design_is("quiet"))
-		dock->prog[first++] = add_quiet_row(dock, dock->prog_kept[0],
-			&dock->prog_buttons[0]);
+	add_design_rows(dock);
 #endif
-	for (size_t l = first; l < PROG_LEVELS; l++)
+	for (size_t l = 0; l < PROG_LEVELS; l++)
 		dock->prog[l] = add_prog_row(dock, prog_keeps[l], dock->prog_kept[l],
 			&dock->prog_buttons[l]);
 	if (dock->overflow_only)
@@ -3035,6 +3053,10 @@ static const char *canonical_panel_id(const char *id)
 {
 	if (!id || !*id)
 		return NULL;
+#ifdef DOCK_DESIGNS
+	if (strcmp(id, DESIGN_SYSTEM_ID) == 0)
+		return id;
+#endif
 	if (strcmp(id, "fred.clock") == 0 ||
 	    applet_find(id) >= 0 ||
 	    strcmp(id, "fred.tamversion") == 0 ||
@@ -3133,6 +3155,10 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
 		return true;
 	}
+#ifdef DOCK_DESIGNS
+	if (strcmp(id, DESIGN_SYSTEM_ID) == 0)
+		return design_open_named(dock);
+#endif
 	if (!open_overlay(dock))
 		return false;
 	atom_widget *card = atom_box_add(dock->menu, ATOM_VERTICAL);
@@ -3281,6 +3307,9 @@ static void report_selected(char *reply, size_t reply_size)
 		static const char *const names[PANEL_APPLET] = {
 			"none", "go", "clock", "network", "bluetooth", "audio", "display",
 			"tray", "power", "version", "notifications", "keyboard",
+#ifdef DOCK_DESIGNS
+			"system",
+#endif
 		};
 		if (item != PANEL_NONE && dock->marked_overflow)
 			name = "overflow";
@@ -3371,6 +3400,11 @@ static bool handle_shell_cmd(const char *focused, int argc,
 		report_selected(reply, reply_size);
 		return true;
 	}
+
+#ifdef DOCK_DESIGNS
+	if (design_command(argc, argv, reply, reply_size))
+		return true;
+#endif
 
 	if (strcmp(method, "idle") == 0) {
 		g_strlcpy(reply, dock_idle() ? "ok" : "busy", reply_size);

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "entries": {
+    "fred.clock": { "id": "fred.clock", "format": "ddd d MMM HH:mm", "weekStartDay": "sunday" }
+  }
+}

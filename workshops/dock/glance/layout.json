@@ -1,0 +1,9 @@
+{
+  "centerAnchor": "fred.clock",
+  "position": "top",
+  "layout": {
+    "left": ["fred.workspaces"],
+    "center": ["fred.tamversion", "fred.clock", "tamlinux.keyboard-layout", "fred.weather", "fred.tides"],
+    "right": ["tamlinux.tray", "tamlinux.notifications", "fred.agents", "tamlinux.bluetooth", "tamlinux.network", "tamlinux.audio", "tamlinux.display", "tamlinux.power", "fred.keyboard", "fred.monitor", "fred.sysinfo"]
+  }
+}

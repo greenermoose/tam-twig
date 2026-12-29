@@ -19,4 +19,14 @@ bool bar_widgets_recording_idle(atom_widget *widget);
 /* Mark the recording button while its menu is open, or restore its look. */
 void bar_widgets_recording_select(atom_widget *button, bool selected);
 
+/* For a workshop's designs (dock-designs.h), only in tam-dock-designs. */
+#ifdef DOCK_DESIGNS
+/* The workspaces, each with up to titles characters of its window titles. */
+atom_widget *bar_widgets_add_titled(atom_widget *parent, const char *output,
+	unsigned titles, const bool *reveal, const bool *frozen);
+/* The recording indicator alone, shown only while recording. */
+atom_widget *bar_widgets_add_recording(atom_widget *parent, const bool *frozen,
+	atom_cb recording_menu, void *data);
+#endif
+
 #endif

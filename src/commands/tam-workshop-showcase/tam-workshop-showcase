@@ -410,14 +410,15 @@ local function write_design(design)
     posix.read_file(theme) or "", design.pane or "" }, "\n"))
 end
 
+-- The display and socket of the desktop inside, and its private bus.
 local function session()
   local text = posix.read_file(root .. "/session") or ""
-  return text:match("^(%S+)\n(%S+)\n")
+  return text:match("^(%S+)\n(%S+)\n(%S*)")
 end
 
 local function start_dock(design, env)
-  local display, socket = session()
-  env.WAYLAND_DISPLAY, env.TAM_PANE_SOCKET = display, socket
+  -- On that bus the dock shows the notifications sent inside the showcase.
+  env.WAYLAND_DISPLAY, env.TAM_PANE_SOCKET, env.DBUS_SESSION_BUS_ADDRESS = session()
   for name, value in pairs(design.env or {}) do env[name] = value end
   local dock = design.dock or which("tam-dock")
   posix.unlink(root .. "/bin/tam-dock")
