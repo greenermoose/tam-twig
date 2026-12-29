@@ -5,8 +5,10 @@ PartOf=graphical-session.target
 ConditionEnvironment=TAM_PANE_SOCKET
 
 [Service]
-ExecStart=@PREFIX@/bin/tam-sleep-watch @PREFIX@/bin/tam-system-sleep-lock
-Environment="PATH=@PREFIX@/bin:/usr/local/bin:/usr/bin"
+# Looked up at every start, so a copy in ~/.local/bin comes before the
+# packaged one while it exists. This is also the PATH of the service.
+ExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin:/usr/local/bin:/usr/bin
+ExecStart=tam-sleep-watch tam-system-sleep-lock
 Restart=on-failure
 RestartSec=2
 

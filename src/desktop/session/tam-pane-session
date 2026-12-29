@@ -1,8 +1,13 @@
 #!/bin/sh
-# Entry point for the tam-pane session; honors local PATH overrides (D212/D270).
+# Entry point for the tam-pane session.
 set -eu
 bin_dir="$(dirname "$(readlink -f "$0")")"
 session_dir="$(readlink -f "$bin_dir/../share/tamlinux/session")"
+# Every program of the session finds commands here, so a copy in ~/.local/bin
+# comes before the packaged one while it exists (D212/D270). TAMLINUX_BIN is
+# for tests.
+PATH="${TAMLINUX_BIN:+$TAMLINUX_BIN:}$HOME/.local/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+export PATH="$PATH:$bin_dir:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin"
 if [ -n "${TAM_PANE_BIN:-}" ]; then
   compositor="$TAM_PANE_BIN"
 elif command -v tam-pane >/dev/null 2>&1; then
@@ -21,9 +26,6 @@ if [ ! -f "$config" ]; then
   echo "Tamlinux session defaults are not installed: $config" >&2
   exit 1
 fi
-commands="$bin_dir"
-[ -x "$commands/tam-theme-init" ] || commands="$HOME/.local/bin"
-export TAMLINUX_BIN="${TAMLINUX_BIN:-$commands}"
 # These defaults are loaded for every entry path before launching the compositor.
 export TAMLINUX_SESSION=1 XDG_CURRENT_DESKTOP=tam-pane XDG_SESSION_DESKTOP=tam-pane
 export XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM='wayland;xcb' GDK_BACKEND='wayland,x11,*'

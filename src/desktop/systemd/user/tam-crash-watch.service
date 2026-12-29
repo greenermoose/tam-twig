@@ -4,9 +4,11 @@ After=graphical-session.target tamlinux-dock.service
 PartOf=graphical-session.target
 
 [Service]
-ExecCondition=/usr/bin/bash -c '! @PREFIX@/bin/tam-toggle-enabled crash-capture-off'
-ExecStart=@PREFIX@/bin/tam-crash-watch
-Environment="PATH=@PREFIX@/bin:/usr/local/bin:/usr/bin"
+# Looked up at every start, so a copy in ~/.local/bin comes before the
+# packaged one while it exists. This is also the PATH of the service.
+ExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin:/usr/local/bin:/usr/bin
+ExecCondition=/usr/bin/bash -c '! tam-toggle-enabled crash-capture-off'
+ExecStart=tam-crash-watch
 Restart=on-failure
 RestartSec=5
 

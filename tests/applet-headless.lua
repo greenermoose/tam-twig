@@ -27,15 +27,17 @@ local function with_applet(mode, fn, beside)
             -- Only the test's own copy of the program counts.
             local program = dock
             if beside then
-                -- A dock installed with the stand-in beside it, in a session
-                -- whose TAMLINUX_BIN holds another tam-lets.
+                -- A dock installed with another tam-lets beside it, in a
+                -- session that names the packaged commands. The stand-in is
+                -- in ~/.local/bin.
                 program = runtime .. "/beside/tam-dock"
-                D.checked({ "mkdir", "-p", runtime .. "/beside", runtime .. "/packaged" })
+                D.checked({ "mkdir", "-p", runtime .. "/beside", runtime .. "/home/.local/bin" })
                 D.checked({ "cp", dock, program })
-                D.checked({ "cp", here .. "/bin/tam-lets", runtime .. "/beside/tam-lets" })
-                P.write(runtime .. "/packaged/tam-lets", "#!/bin/sh\nexit 2\n")
-                D.checked({ "chmod", "+x", runtime .. "/packaged/tam-lets" })
-                env.TAMLINUX_BIN = runtime .. "/packaged"
+                D.checked({ "cp", here .. "/bin/tam-lets", runtime .. "/home/.local/bin/tam-lets" })
+                P.write(runtime .. "/beside/tam-lets", "#!/bin/sh\nexit 2\n")
+                D.checked({ "chmod", "+x", runtime .. "/beside/tam-lets" })
+                env.HOME = runtime .. "/home"
+                env.TAMLINUX_BIN = "/usr/bin/tamlinux"
             end
             local proc = spawn({ program, "--menu", here .. "/menu.jsonc", "--menu-control" })
             function h.shell(...) return D.command({ dock, "shell", ... }, opts) end
@@ -261,7 +263,7 @@ S.test("the clock opens the calendar applet, which may save its settings", funct
     end)
 end)
 
-S.test("the tam-lets installed beside the dock comes before TAMLINUX_BIN", function()
+S.test("tam-lets in ~/.local/bin comes before the one beside the dock", function()
     with_applet("good", function(h)
         h.wait("no item", h.shown)
         T.contains(h.log(), "start tides")

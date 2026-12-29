@@ -42,7 +42,7 @@ tp.config{
   gaps = 8,
   border_width = 3,
   focus_follows_mouse = true,
-  locker = "/usr/bin/tamlinux/tam-hide",
+  locker = "tam-hide",
   cursor_theme = "Adwaita",
   cursor_size = 24,
   repeat_rate = 40,
@@ -53,7 +53,7 @@ tp.config{
   numlock_by_default = true,
   natural_scroll = false,
   scroll_factor = 1.0,
-  terminal = "/usr/bin/tamlinux/tam-launch-terminal --tam-last",
+  terminal = "tam-launch-terminal --tam-last",
   chord_enabled = true,
   chord_overlay_builtin = true,
   chord_key = "Caps_Lock",
@@ -220,7 +220,7 @@ tp.bind("Meta+x", tp.dsp.send_key("Ctrl+x"), { desc = "Universal cut" })
 tp.bind("Meta+Ctrl+v", tp.dsp.spawn("tam-shell clipboard toggle"), { desc = "Clipboard manager" })
 
 -- Essential application bindings.
-tp.bind("Meta+Return", tp.dsp.spawn("/usr/bin/tamlinux/tam-launch-terminal --tam-last"), { desc = "Terminal" })
+tp.bind("Meta+Return", tp.dsp.spawn("tam-launch-terminal --tam-last"), { desc = "Terminal" })
 tp.bind("Meta+Shift+Return", tp.dsp.spawn("tam-launch-browser"), { desc = "Browser" })
 tp.bind("Meta+Shift+b", tp.dsp.spawn("tam-launch-browser"), { desc = "Browser" })
 tp.bind("Meta+Shift+w", tp.dsp.spawn("tam-launch-browser --private"), { desc = "Browser (private)" })
@@ -341,10 +341,10 @@ end)
 -- Session autostart (runs once after Wayland + IPC sockets are up).
 tp.on("startup", function()
   -- Export WAYLAND_DISPLAY and TAM_PANE_SOCKET to systemd/D-Bus before session services start.
-  tp.capture{"/usr/lib/tamlinux/current/bin/xdg-desktop-portal-tamlinux"}
+  tp.capture{"xdg-desktop-portal-tamlinux"}
   if native_browser then
     if input_method == "native" then
-      tp.spawn{"/usr/lib/tamlinux/current/bin/tam-input", kb_layout, kb_variant, kb_options}
+      tp.spawn{"tam-input", kb_layout, kb_variant, kb_options}
     elseif input_method == "fcitx5" then
       tp.spawn{"/usr/bin/fcitx5"}
     elseif input_method == "ibus" then
@@ -362,7 +362,7 @@ end)
 if tp.idle_power then
   tp.idle_power{
     blank_after = 300,
-    suspend_command = "/usr/bin/tamlinux/tam-suspend-unless-stay-awake",
+    suspend_command = "tam-suspend-unless-stay-awake",
   }
   if tp.config_dir and tp.config_dir ~= "" then
     tp.include(tp.config_dir .. "/tamlinux/tam-pane/idle.lua", true)

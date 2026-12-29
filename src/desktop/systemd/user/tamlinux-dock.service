@@ -7,13 +7,11 @@ ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
+# Looked up at every start, so a copy in ~/.local/bin comes before the
+# packaged one while it exists. This is also the PATH of the service.
+ExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin:/usr/local/bin:/usr/bin
 ExecStart=/usr/bin/lua -E @PREFIX@/share/tamlinux/shell/host/dock_start.lua
-Environment="PATH=@PREFIX@/bin:/usr/local/bin:/usr/bin"
-Environment="TAMLINUX_BIN=@PREFIX@/bin"
-Environment="TAMLINUX_DOCK=@PREFIX@/bin/tam-dock"
-Environment="TAMLINUX_MENU_DEFAULT=@PREFIX@/share/tamlinux/menu/default.jsonc"
 Environment="TAMLINUX_BAR_EXCLUSIVE=1" "TAMLINUX_OUTPUT=all"
-Environment="TAMLINUX_VERSION_NOTES=@PREFIX@/share/tamlinux/version-notes.txt"
 Restart=on-failure
 RestartSec=2
 

@@ -472,10 +472,8 @@ static void poll_nightlight(void)
 {
 	if (offline || !enabled || jobs[JOB_NIGHT])
 		return;
-	/* The helper resolves absolute through TAMLINUX_BIN or the
-	 * packaged /usr/bin/tamlinux path, which the closed env needs. */
 	g_autofree char *helper = dock_tam_helper("tam-toggle-nightlight");
-	const char *argv0 = helper ? helper : "/usr/bin/tam-toggle-nightlight";
+	const char *argv0 = helper ? helper : "tam-toggle-nightlight";
 	bump_spawn();
 	g_auto(GStrv) env = closed_env_argv();
 	GPtrArray *argv = g_ptr_array_new();

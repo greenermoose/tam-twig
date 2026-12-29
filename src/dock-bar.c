@@ -130,7 +130,8 @@ static void applet_icon_draw(atom_widget *canvas, struct atom_surface *s,
 	const bool alert = applet_alert(applet);
 	const char *style = item_style(selected, alert);
 	const struct atom_theme *t = atom_theme_get();
-	if (selected) {
+	/* A canvas draws its own background, also the red one of an alert. */
+	if (selected || alert) {
 		const int radius = atom_widget_px(canvas,
 			atom_theme_metric(t, "button", style, NULL, "radius"));
 		const int border = MAX(1, atom_widget_px(canvas,

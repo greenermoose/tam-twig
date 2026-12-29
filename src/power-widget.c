@@ -429,7 +429,7 @@ static void poll_battery(void)
 	if (offline || !enabled)
 		return;
 	DOCK_OWNED(char) *helper = dock_tam_helper("tam-battery-status");
-	const char *argv0 = helper ? helper : "/usr/bin/tamlinux/tam-battery-status";
+	const char *argv0 = helper ? helper : "tam-battery-status";
 	const char *const extra[] = { "--shell", NULL };
 	start_helper(JOB_BATTERY, argv0, extra, battery_done, NULL, 5000);
 }
@@ -563,7 +563,7 @@ static void set_profile(const char *profile)
 		return;
 	}
 	DOCK_OWNED(char) *helper = dock_tam_helper("tam-powerprofiles-set");
-	const char *argv0 = helper ? helper : "/usr/bin/tamlinux/tam-powerprofiles-set";
+	const char *argv0 = helper ? helper : "tam-powerprofiles-set";
 	const char *source = discharging() ? "battery" : "ac";
 	const char *argv[] = { argv0, source, profile, NULL };
 	bump_spawn();

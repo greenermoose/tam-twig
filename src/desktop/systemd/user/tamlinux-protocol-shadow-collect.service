@@ -3,6 +3,9 @@ Description=Archive Tamlinux compositor shadow evidence
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/lua @PREFIX@/bin/tam-protocol-shadow collect
+# Looked up at every start, so a copy in ~/.local/bin comes before the
+# packaged one while it exists. This is also the PATH of the service.
+ExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin:/usr/local/bin:/usr/bin
+ExecStart=tam-protocol-shadow collect
 TimeoutStartSec=60
 UMask=0077

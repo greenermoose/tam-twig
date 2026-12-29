@@ -68,7 +68,7 @@ end)
 for _, init in ipairs({ "openrc", "runit" }) do
 T(init .. " starts helpers only after compositor readiness and reaps them on exit", function()
   local tmp = H.tmpdir(init)
-  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init,
     WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
   local calls, commands, waited = {}, {}, 0
   local deps = {
@@ -91,7 +91,7 @@ T(init .. " starts helpers only after compositor readiness and reaps them on exi
   H.eq(owner.run({ "/bin/tam-pane" }, deps), 0)
   H.eq(#calls, 1)
   H.eq(calls[1][2], "WAYLAND_DISPLAY=wayland-2")
-  H.eq(commands[5][4], "/bin/tam-sleep-watch")
+  H.eq({ commands[5][4], commands[5][5] }, { "tam-sleep-watch", "tam-system-sleep-lock" })
   H.eq(commands[6][3], "TAM_PANE_SOCKET=/tmp/pane")
   H.eq(waited, 6)
   H.ok(not io.open(tmp .. "/tam-pane-session.ready", "r"))
@@ -99,7 +99,7 @@ end)
 
 T(init .. " restarts a failed dock without ending the session", function()
   local tmp = H.tmpdir(init .. "-restart")
-  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init,
     WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
   local clock, commands, waited = 0, {}, 0
   local function getenv(k) return env[k] end
@@ -133,7 +133,7 @@ end)
 -- Real processes stand in for the helpers, so the signals are real too.
 T(init .. " restarts audio or the dock on request and ends both at logout", function()
   local tmp = H.tmpdir(init .. "-request")
-  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init, TAMLINUX_BIN = "/bin",
+  local env = { XDG_RUNTIME_DIR = tmp, TAM_SESSION_INIT = init,
     WAYLAND_DISPLAY = "wayland-2", TAM_PANE_SOCKET = "/tmp/pane" }
   local function getenv(k) return env[k] end
   local started, ticks = {}, 0
@@ -568,7 +568,11 @@ T("tam pane session honors path override and falls back to cultivar binary", fun
     .. 'parts[#parts + 1] = string.format("%q", os.getenv("TAM_PANE_BIN") or "")\n'
     .. 'print("[" .. table.concat(parts, ",") .. "]")\n')
   local start = binary .. "/tam-pane-session"
-  H.write(start, H.read(SOURCE .. "/tam-pane-session"))
+  -- Without the packaged commands of the computer that runs the test.
+  local text, packaged = H.read(SOURCE .. "/tam-pane-session"):gsub(
+    ":/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin", "")
+  H.eq(packaged, 1)
+  H.write(start, text)
   H.chmod("755", start)
   local env = { PATH = homebin .. ":/usr/bin:/bin", HOME = root .. "/home",
     XDG_CONFIG_HOME = root .. "/config with spaces" }
@@ -612,6 +616,58 @@ T("systemd user unit contracts for tam pane dock", function()
   H.contains(dock_unit, "ConditionEnvironment=WAYLAND_DISPLAY\n")
   H.contains(dock_unit, "Restart=on-failure\n")
   H.contains(dock_unit, "WantedBy=graphical-session.target\n")
+end)
+
+T("services look in ~/.local/bin first and name no fixed command", function()
+  local units = ROOT .. "/src/desktop/systemd/user"
+  for _, name in ipairs({ "tamlinux-dock", "tam-crash-watch", "tam-sleep-watch",
+    "tamlinux-protocol-shadow-collect" }) do
+    local unit = H.read(units .. "/" .. name .. ".service")
+    H.contains(unit, "\nExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:", name)
+    -- A PATH or command folder set here would hide a copy in ~/.local/bin.
+    H.ok(not unit:find("PATH=@PREFIX@", 1, true) and not unit:find("TAMLINUX_BIN", 1, true)
+      and not unit:find("TAMLINUX_DOCK", 1, true), name)
+    for line in unit:gmatch("[^\n]+") do
+      if line:match("^Exec%u%l+=") and not line:match("^ExecSearch") then
+        H.ok(not line:find("/bin/tam-", 1, true), line)
+      end
+    end
+  end
+end)
+
+T("a copy in ~/.local/bin comes first in the session until it is removed", function()
+  local root = H.tmpdir("local-first")
+  local package = root .. "/package"
+  for _, dir in ipairs({ "/bin", "/share/tamlinux/session", "/../.local/bin", "/../.config/tamlinux/session" }) do
+    H.mkdirp(package .. dir)
+  end
+  H.write(root .. "/.config/tamlinux/session/tam-pane.lua", "")
+  -- The owner stands in for the session: it reports the command each program finds.
+  H.write(package .. "/share/tamlinux/session/session-owner.lua",
+    'os.execute("tam-zz-probe; echo bin=${TAMLINUX_BIN-unset}")\n')
+  local function program(path, text)
+    H.write(path, "#!/bin/sh\necho " .. text .. "\n")
+    H.chmod("755", path)
+  end
+  H.run({ "cp", SOURCE .. "/tam-pane-session", package .. "/bin/tam-pane-session" })
+  H.chmod("755", package .. "/bin/tam-pane-session")
+  program(package .. "/bin/tam-pane", "pane")
+  program(package .. "/bin/tam-zz-probe", "packaged")
+  local mine = root .. "/.local/bin/tam-zz-probe"
+  program(mine, "mine")
+  local function start(extra)
+    -- A PATH that already has the folder, but last, as a login shell may.
+    local env = { HOME = root, PATH = "/usr/bin:/bin:" .. root .. "/.local/bin", TAM_PANE_BIN = package .. "/bin/tam-pane" }
+    for k, v in pairs(extra or {}) do env[k] = v end
+    local r = H.run({ package .. "/bin/tam-pane-session" }, { env = env, timeout = 10 })
+    H.eq(r.code, 0, r.err)
+    return r.out
+  end
+  if not H.exists("/run/systemd/system") then H.skip("the launcher starts dbus-run-session here") end
+  H.eq(start(), "mine\nbin=unset\n")
+  H.eq(start({ TAMLINUX_BIN = package .. "/bin" }), "packaged\nbin=" .. package .. "/bin\n")
+  os.remove(mine)
+  H.eq(start(), "packaged\nbin=unset\n")
 end)
 
 T("dock start ignores legacy owner and preserves existing settings", function()
@@ -670,13 +726,13 @@ T("initialize skips tam-macro sync once an actions file exists", function()
   H.mkdirp(cfg .. "/tamlinux")
 
   local calls_without = {}
-  local env = { TAMLINUX_BIN = "/bin", XDG_CONFIG_HOME = cfg }
+  local env = { XDG_CONFIG_HOME = cfg }
   owner.initialize({
     getenv = function(k) return env[k] end,
     run = recording_run(calls_without, 0),
   })
   H.eq(#calls_without, 3)
-  H.eq(calls_without[3], { "/bin/tam-macro", "sync", "--pane-only" })
+  H.eq(calls_without[3], { "/usr/bin/env", "tam-macro", "sync", "--pane-only" })
 
   H.write(cfg .. "/tamlinux/actions", "version 1\n")
   local calls_with = {}
@@ -686,7 +742,7 @@ T("initialize skips tam-macro sync once an actions file exists", function()
   })
   H.eq(#calls_with, 2)
   for _, c in ipairs(calls_with) do
-    H.ne(c[1], "/bin/tam-macro")
+    H.ne(c[2], "tam-macro")
   end
 end)
 

@@ -62,7 +62,7 @@ static bool lock_session(const char *command)
 	if (pid < 0)
 		return false;
 	if (pid == 0) {
-		execl(command, command, (char *)NULL);
+		execlp(command, command, (char *)NULL);
 		_exit(127);
 	}
 	int status;
@@ -75,8 +75,9 @@ static bool lock_session(const char *command)
 
 int main(int argc, char **argv)
 {
-	if (argc != 2 || argv[1][0] != '/') {
-		fprintf(stderr, "Usage: tam-sleep-watch /absolute/path/to/lock-command\n");
+	if (argc != 2 || argv[1][0] == '\0' || (argv[1][0] != '/' && strchr(argv[1], '/'))) {
+		fprintf(stderr, "Usage: tam-sleep-watch LOCK-COMMAND\n"
+			"LOCK-COMMAND is a name to find on PATH, or an absolute path.\n");
 		return 2;
 	}
 	struct watcher watch = { .lock_command = argv[1], .inhibitor = -1, .ask = true };

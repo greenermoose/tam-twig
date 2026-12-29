@@ -100,64 +100,19 @@ char *dock_plugin_helper(const char *plugin_id, const char *rel_path)
 
 char *dock_applet_program(void)
 {
-	/* The pair installed together: TAMLINUX_BIN names the packaged
-	 * commands, which may be older than a dock installed elsewhere. */
-	char *dir = dock_exe_dir();
-	if (dir) {
-		char *sibling = tam_path_join(dir, "tam-lets");
-		free(dir);
-		if (sibling && access(sibling, X_OK) == 0)
-			return sibling;
-		free(sibling);
-	}
 	return dock_tam_helper("tam-lets");
 }
 
 char *dock_tam_helper(const char *command)
 {
-	const char *bin = getenv("TAMLINUX_BIN");
-	if (bin && *bin) {
-		if (*bin != '/')
-			return NULL;
-		char *staged = tam_path_join(bin, command);
-		if (staged && access(staged, X_OK) == 0)
-			return staged;
-		free(staged);
-	}
-	char *exe_dir = dock_exe_dir();
-	if (exe_dir) {
-		char *sibling = tam_path_join(exe_dir, command);
-		free(exe_dir);
-		if (sibling && access(sibling, X_OK) == 0)
-			return sibling;
-		free(sibling);
-	}
-	static const char *const sys_dirs[] = {
-		"/usr/bin/tamlinux",
-		"/usr/lib/tamlinux/current/bin",
-		"/usr/bin",
-		NULL
-	};
-	for (size_t i = 0; sys_dirs[i]; i++) {
-		char *cand = tam_path_join(sys_dirs[i], command);
-		if (cand && access(cand, X_OK) == 0)
-			return cand;
-		free(cand);
-	}
-	char *home = dock_home_dir();
-	char *local = dock_path(home, ".local", "bin", command, NULL);
-	free(home);
-	if (local && access(local, X_OK) == 0)
-		return local;
-	free(local);
-	return tam_which(command);
+	return tam_command(command);
 }
 
 char *dock_tam_pane(void)
 {
 	/* The session exports the compositor it started; run that same binary
 	 * so `tam-pane msg` always matches the running compositor, even when
-	 * a ~/.local/bin development build overrides the installed stage. */
+	 * ~/.local/bin has another one since. */
 	const char *pane = getenv("TAM_PANE_BIN");
 	if (pane && *pane == '/' && access(pane, X_OK) == 0)
 		return strdup(pane);

@@ -1,8 +1,13 @@
 WHATNOW
 
-Updated: 2026-12-29, with W142
+Updated: 2026-12-29, with W143
 
 STATE
+
+  W143 on dev (0.4.96): a program in ~/.local/bin is used until it is
+  removed, in the dock, the services and the session. Needs libtam 0.56.1
+  and tam-pane 0.9.33. The smoke proof "widgets" fails since the menu work
+  of fa921de; it is not part of W143. Fred has not tried it.
 
   W142 on dev (0.4.95): a program picked in Go shows its window's frame at
   once, and menu commands no longer wait 150 ms. Needs tam-atom 0.6.30;

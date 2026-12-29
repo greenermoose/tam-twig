@@ -16,8 +16,8 @@ build/fake-login: tests/fake-login.c
 
 check: all build/fake-login
 	sh tests/run.sh "$(CURDIR)/build/fake-login" "$(CURDIR)/build/tam-sleep-watch"
-	! build/tam-sleep-watch
-	! build/tam-sleep-watch relative-lock-command
+	! timeout 5 build/tam-sleep-watch
+	! timeout 5 build/tam-sleep-watch ./relative-lock-command
 
 install: all
 	install -Dm755 build/tam-sleep-watch "$(DESTDIR)$(PREFIX)/bin/tam-sleep-watch"

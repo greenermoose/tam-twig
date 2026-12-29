@@ -247,12 +247,14 @@ local function user_actions_file(d)
   return nil
 end
 
+-- A Tamlinux command, found on the PATH that tam-pane-session set each time it
+-- starts: a copy in ~/.local/bin comes before the packaged one.
+local function command(...) return { "/usr/bin/env", ... } end
+
 function M.initialize(deps)
   local d = with_defaults(deps)
-  local bin = d.getenv("TAMLINUX_BIN")
-  if not bin then key_error("TAMLINUX_BIN") end
-  d.run({ bin .. "/tam-theme-init" }, { check = true })
-  d.run({ bin .. "/tam-session-init" }, { check = true, stdout = "devnull" })
+  d.run(command("tam-theme-init"), { check = true })
+  d.run(command("tam-session-init"), { check = true, stdout = "devnull" })
   local af = user_actions_file(d)
   local has_actions = false
   if af then
@@ -260,7 +262,7 @@ function M.initialize(deps)
     if f then f:close(); has_actions = true end
   end
   if not has_actions then
-    local ok = pcall(d.run, { bin .. "/tam-macro", "sync", "--pane-only" }, { check = true })
+    local ok = pcall(d.run, command("tam-macro", "sync", "--pane-only"), { check = true })
     if not ok then
       io.stderr:write("Tamlinux could not refresh tam-pane macros; using existing bindings.\n")
     end
@@ -389,16 +391,14 @@ local function direct_session(d, runtime, argv, stopping, pause)
           local display, socket = ready:read("a"):match("^([^%z]+)%z([^%z]+)%z$")
           ready:close()
           assert(display and socket, "invalid compositor readiness data")
-          local bin = assert(d.getenv("TAMLINUX_BIN"))
           local function service(...)
-            return { "/usr/bin/env", "WAYLAND_DISPLAY=" .. display,
-              "TAM_PANE_SOCKET=" .. socket, ... }
+            return command("WAYLAND_DISPLAY=" .. display, "TAM_PANE_SOCKET=" .. socket, ...)
           end
           for _, name in ipairs({ "pipewire", "wireplumber", "pipewire-pulse" }) do
             audio[#audio + 1] = { cmd = service("/usr/bin/" .. name) }
           end
           start_audio()
-          keep("tam-sleep-watch", service(bin .. "/tam-sleep-watch", bin .. "/tam-system-sleep-lock"))
+          keep("tam-sleep-watch", service("tam-sleep-watch", "tam-system-sleep-lock"))
           keep("tam-dock", service("/usr/bin/lua5.5", "-E", DIR .. "/../shell/host/dock_start.lua"))
           active = true
         elseif d.now() >= deadline then
