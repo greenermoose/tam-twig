@@ -97,9 +97,9 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             end, 5)
             T.ok(rows, "dock did not log row choices for narrow output")
 
-            -- Cycle desktop modes S -> M -> W -> S while dock is live and verify focus flags
+            -- Cycle desktop modes T -> M -> W -> T while dock is live and verify focus flags
             local snap = pane_msg("desktop")
-            T.contains(snap, "desktop\tS\t4\t2\t")
+            T.contains(snap, "desktop\tT\t4\t2\t")
             T.ok(snap:find("output\tHEADLESS%-1\t1\t[0-3]\n") and snap:find("output\tHEADLESS%-2\t1\t[0-3]\n"),
                 "desktop output rows missing focus flags:\n" .. snap)
             pane_msg("desktop", "cycle")
@@ -107,7 +107,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             pane_msg("desktop", "cycle")
             T.contains(pane_msg("desktop"), "desktop\tW\t9\t2\t")
             pane_msg("desktop", "cycle")
-            T.contains(pane_msg("desktop"), "desktop\tS\t4\t2\t")
+            T.contains(pane_msg("desktop"), "desktop\tT\t4\t2\t")
 
             -- Switch to user settings (subset + alwaysShow) and move bar to bottom edge
             P.write(shell_cfg .. "/settings.json",

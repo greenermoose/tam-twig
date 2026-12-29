@@ -20,9 +20,9 @@ static void test_parse_desktop_modes_and_rejection(void)
 	assert(single->windows->len == 2);
 	free_desktop(single);
 
-	/* Three-output Set mode 'S': 3 sets (width=3, count=9/3=3) with focus flags */
+	/* Three-output Tuple mode 'T': 3 sets (width=3, count=9/3=3) with focus flags */
 	struct desktop_state *set3 = parse_desktop(
-		"desktop\tS\t3\t3\t7\t2\n"
+		"desktop\tT\t3\t3\t7\t2\n"
 		"output\tDP-1\t1\t0\n"
 		"output\tDP-2\t1\t1\n"
 		"output\tHDMI-A-1\t1\t2\n"
@@ -31,7 +31,7 @@ static void test_parse_desktop_modes_and_rejection(void)
 		"window\t4\t\tRightApp\n"
 		"window\t0\tDP-2\tPinnedLocal\n");
 	assert(set3 != NULL);
-	assert(set3->mode == 'S');
+	assert(set3->mode == 'T');
 	assert(set3->count == 3);
 	assert(set3->omitted == 2);
 	assert(set3->outputs->len == 3);
@@ -82,7 +82,7 @@ static void test_parse_desktop_modes_and_rejection(void)
 	free_desktop(set3);
 
 	/* An output row without focus flags makes no focus claim */
-	desktop = parse_desktop("desktop\tS\t4\t2\t0\t0\n"
+	desktop = parse_desktop("desktop\tT\t4\t2\t0\t0\n"
 		"output\tDP-2\t4\noutput\tDP-1\t4\n");
 	assert(desktop);
 	assert(!desktop_output("DP-2")->focused && !desktop_output("DP-2")->pointer);
@@ -115,7 +115,7 @@ static void test_parse_desktop_modes_and_rejection(void)
 	/* Reject invalid snapshots */
 	assert(parse_desktop("desktop\tX\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	assert(parse_desktop("desktop\t-\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
-	assert(parse_desktop("desktop\tS\t9\t3\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\noutput\tDP-3\t1\n") == NULL);
+	assert(parse_desktop("desktop\tT\t9\t3\t0\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\noutput\tDP-3\t1\n") == NULL);
 	assert(parse_desktop("desktop\tW\t9\t2\t512\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n") == NULL);
 	/* Duplicate output and out-of-range focus flags rejected */
 	assert(parse_desktop("desktop\tW\t9\t2\t0\t0\noutput\tDP-1\t1\noutput\tDP-1\t1\n") == NULL);

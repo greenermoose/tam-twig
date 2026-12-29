@@ -1,0 +1,23 @@
+W145 SET IS NOW TUPLE
+
+Date: 2026-12-29
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+Commits: (this commit)
+
+GUIDANCE
+
+  Fred: "Change the name from "Set" to "Tuple"."
+
+DONE
+
+  - The dock shows T and says "Tuple Mode". make test stops only at the
+    smoke proof "widgets", as before; make test-session passes.
+
+FAILED
+
+  - Nothing new.
+
+HANDOFF
+
+  - Fred's trial.

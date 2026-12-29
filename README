@@ -61,7 +61,7 @@ BUILD AND USE
   Use fred.workspaces for the desktop selector. Brackets mark active
   selections and a dot marks occupied selections. Hover over a number to
   see its window titles. One display shows tags 1–9. With multiple displays,
-  click S, M or W to cycle between Set, Mirror and Wend modes. Set Mode
+  click T, M or W to cycle between Tuple, Mirror and Wend modes. Tuple Mode
   groups tags into four pairs on two displays or three triples on three.
   From left to right the buttons show 1 3 5 7 and 2 4 6 8 on two displays,
   or 1 4 7, 2 5 8 and 3 6 9 on three. A dot belongs to that tag alone.

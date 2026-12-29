@@ -102,13 +102,13 @@ end)
 
 T("set mode maps requested staging tag to the focused output", function()
   local desktop_out = table.concat({
-    "desktop\tS\t3\t3\t3\t0",
+    "desktop\tT\t3\t3\t3\t0",
     "output\tDP-2\t1",
     "output\tDP-1\t1",
     "output\tHDMI-A-1\t1",
   }, "\n")
   local desktop = TB._parse_pane_desktop(desktop_out)
-  H.eq(desktop.mode, "S")
+  H.eq(desktop.mode, "T")
   H.eq(desktop.count, 3)
   H.eq(desktop.outputs, 3)
   H.eq(TB._resolve_staging_tag(9, desktop, "DP-2"), 7)
@@ -118,9 +118,9 @@ T("set mode maps requested staging tag to the focused output", function()
   H.eq(TB._resolve_staging_tag(8, desktop, "DP-1"), 8)
   H.eq(TB._resolve_staging_tag(7, desktop, "HDMI-A-1"), 9)
 
-  -- Two-output Set mode only has 4 sets (tags 1..8); tag 9 clamps to set 4.
+  -- Two-output Tuple mode only has 4 sets (tags 1..8); tag 9 clamps to set 4.
   local two = TB._parse_pane_desktop(
-    "desktop\tS\t4\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
+    "desktop\tT\t4\t2\t1\t0\noutput\tDP-1\t1\noutput\tDP-2\t1\n")
   H.eq(TB._resolve_staging_tag(9, two, "DP-1"), 7)
   H.eq(TB._resolve_staging_tag(9, two, "DP-2"), 8)
 
@@ -164,7 +164,7 @@ T("select_staging_tag uses the resolved set-mode tag for check and dispatch", fu
     output_dir = H.tmpdir("set-mode-tag"), staging_workspace = 9 })
   runner.initial_monitor = "DP-1"
   runner.initial_desktop = TB._parse_pane_desktop(
-    "desktop\tS\t3\t3\t3\t0\noutput\tDP-2\t1\noutput\tDP-1\t1\noutput\tHDMI-A-1\t1\n")
+    "desktop\tT\t3\t3\t3\t0\noutput\tDP-2\t1\noutput\tDP-1\t1\noutput\tHDMI-A-1\t1\n")
   local ok, err = pcall(function() runner:select_staging_tag() end)
   TB.pane_rows, TB._tam_pane_msg, TB.query_active_workspace,
     TB.runtime_state_paths = orig_rows, orig_msg, orig_active, orig_paths

@@ -253,12 +253,12 @@ local CFG3 = table.concat({
   'tp.monitor{ output = "HEADLESS-3", mode = "1920x1080@60", position = "2560x0", scale = 1.5 }',
 }, "\n") .. "\n"
 
-S.test("native set mirror wend and previews", function()
+S.test("native tuple mirror wend and previews", function()
   T.with_tempdir(function(td)
     local sess = Session.new(td, CFG3, 3)
     local ok, err = pcall(function()
       local snap = parse_desktop(sess:pane_checked("desktop").stdout)
-      T.eq(snap.mode, "S"); T.eq(snap.count, 3)
+      T.eq(snap.mode, "T"); T.eq(snap.count, 3)
       local names = {}
       for _, o in ipairs(snap.outputs) do names[#names + 1] = o.name end
       T.eq(names, { "HEADLESS-1", "HEADLESS-2", "HEADLESS-3" })
@@ -289,7 +289,7 @@ S.test("native set mirror wend and previews", function()
       T.eq(mask_to_tag(tags["HEADLESS-2"].view), 7)
       T.neq(mask_to_tag(tags["HEADLESS-1"].view), 7)
       sess:pane_checked("desktop", "cycle")
-      T.eq(parse_desktop(sess:pane_checked("desktop").stdout).mode, "S")
+      T.eq(parse_desktop(sess:pane_checked("desktop").stdout).mode, "T")
     end)
     sess:close()
     if not ok then error(err, 0) end

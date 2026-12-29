@@ -200,7 +200,7 @@ static struct desktop_state *parse_desktop(const char *text)
 	g_auto(GStrv) header = g_strsplit(lines[0], "\t", -1);
 	unsigned outputs, count, occupied, omitted;
 	if (g_strv_length(header) != 6 || strcmp(header[0], "desktop") ||
-	    strlen(header[1]) != 1 || !strchr("-SMW", header[1][0]) ||
+	    strlen(header[1]) != 1 || !strchr("-TMW", header[1][0]) ||
 	    !mask_read(header[2], &count) || count == 0 || count > TAG_COUNT ||
 	    !mask_read(header[3], &outputs) || outputs > MAX_TAG_ROWS ||
 	    !mask_read(header[4], &occupied) || !mask_read(header[5], &omitted))
@@ -208,7 +208,7 @@ static struct desktop_state *parse_desktop(const char *text)
 	unsigned width = MIN(outputs, TAG_COUNT);
 	char mode = header[1][0];
 	if ((mode == '-' && outputs > 1) || (mode != '-' && outputs < 2) ||
-	    count != (mode == 'S' ? TAG_COUNT / width : TAG_COUNT))
+	    count != (mode == 'T' ? TAG_COUNT / width : TAG_COUNT))
 		return NULL;
 
 	struct desktop_state *state = g_new0(struct desktop_state, 1);
@@ -336,7 +336,7 @@ static bool output_has_local_windows(const char *output)
 /* The desktop protocol numbers buttons by set, in layout order. */
 static unsigned button_tag(const struct desktop_output *output, unsigned number)
 {
-	if (!output || desktop->mode != 'S')
+	if (!output || desktop->mode != 'T')
 		return number;
 	unsigned width = MIN(desktop->outputs->len, TAG_COUNT);
 	return output->index < width ? (number - 1) * width + output->index + 1 : 0;
@@ -352,7 +352,7 @@ static GString *desktop_tooltip(const struct desktop_output *current, unsigned n
 	unsigned tag = button_tag(current, number);
 	GString *tip = g_string_new(NULL);
 	g_string_append_printf(tip, "Tag %u", tag);
-	if (desktop->mode == 'S') {
+	if (desktop->mode == 'T') {
 		for (guint i = 0; i < desktop->outputs->len; i++) {
 			const struct desktop_output *output = &g_array_index(desktop->outputs, struct desktop_output, i);
 			unsigned member = button_tag(output, number);
@@ -722,7 +722,7 @@ static void update_view(struct view *view)
 		bool show_mode = output && desktop->mode != '-';
 		atom_visible_set(view->mode_button, show_mode);
 		if (show_mode) {
-			const char *name = desktop->mode == 'S' ? "Set Mode" :
+			const char *name = desktop->mode == 'T' ? "Tuple Mode" :
 				desktop->mode == 'M' ? "Mirror Mode" : "Wend Mode";
 			char label[] = { desktop->mode, '\0' };
 			atom_button_text_set(view->mode_button, label);

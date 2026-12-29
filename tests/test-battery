@@ -165,7 +165,7 @@ function M._parse_pane_desktop(text)
 end
 
 function M._resolve_staging_tag(requested, desktop, focused_monitor)
-  if not desktop or desktop.mode ~= "S"
+  if not desktop or desktop.mode ~= "T"
     or (desktop.outputs or 0) < 2
     or not focused_monitor or focused_monitor == "" then
     return requested
@@ -855,7 +855,7 @@ function Runner:run(phases)
           if phase == 2
             and self.active_staging_workspace ~= self.staging_workspace then
             details = string.format(
-              "Set mode mapped tag %d to focused output %s tag %d",
+              "Tuple mode mapped tag %d to focused output %s tag %d",
               self.staging_workspace, self.initial_monitor,
               self.active_staging_workspace)
           end
