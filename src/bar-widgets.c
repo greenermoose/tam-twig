@@ -772,6 +772,19 @@ bool bar_widgets_recording_idle(atom_widget *widget)
 		indicators[RECORDING].state == INACTIVE;
 }
 
+void bar_widgets_recording_select(atom_widget *button, bool selected)
+{
+	for (guint i = 0; button && views && i < views->len; i++) {
+		struct view *view = g_ptr_array_index(views, i);
+		for (size_t j = 0; !view->output && j < order_count; j++)
+			if (view->buttons[j] == button) {
+				const unsigned which = order[j];
+				atom_style(button, selected ? "dock-selected" :
+					indicators[which].state == ACTIVE ? "accent" : "flat");
+			}
+	}
+}
+
 static void indicator_clicked(atom_widget *button, void *data)
 {
 	struct view *view = data;

@@ -1,0 +1,42 @@
+W132-selected-dock-item
+
+Date: 2026-12-28
+Version: 0.4.84
+AI: Claude Code 2.1.358, claude-sonnet-5-6
+
+Prompts:
+  Plan: When you mouse over a widget in the bar that opens a panel, show
+  the widget as selected so it's clear which widget is showing the panel.
+  Every widget in the dock should have a selected and unselected version
+  so that you can see which widget is currently selected.
+
+  Start the plan
+
+Changes:
+  - The bar item whose panel is open is drawn selected: the raised fill
+    with a focus-colour border. An alerting applet keeps its red fill and
+    text. The mark clears when the panel closes.
+  - Overflow is marked for its own list, for panels opened from it, and
+    for a panel whose item the narrow bar displaced.
+  - Go, the tray (drawn by its own canvas) and the idle recording
+    indicator are marked too. Indicators, pinned apps and workspaces open
+    no panel and keep their looks.
+  - "tam-dock shell selected" reports the mark on each output.
+  - tests/selected-headless.lua, and an alert mode in the tam-lets stand-in.
+
+Checked:
+  - The new suite: panels opened by name, Go, the alerting applet, and
+    Overflow on two outputs.
+  - Hover and click marking, with a temporary trace in select_item while
+    the tam-pane pointer proofs ran (widgets, version, clock, weather,
+    tides, agents). The trace is not committed.
+  - make test fails in the "base" and "height" input proofs (Go seat check
+    and Start menu height). Both fail the same way with a dock built from
+    6f3b533, before this work.
+
+Failed on the way:
+  - tam-pane offers no virtual pointer, so the new suite cannot hover.
+  - A single "selected canvas" pointer marked a hidden row's copy of the
+    tray. Each canvas now carries its own flag.
+
+Not done: Fred has not judged the look. No screenshot was taken.

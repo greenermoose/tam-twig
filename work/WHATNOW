@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W131
+Updated: 2026-12-28, with W132
 
 STATE
+
+  W132 on dev (0.4.84): the bar marks the item whose panel is open. Fred
+  has not judged the look. The "base" and "height" input proofs fail, as
+  they did before this work.
 
   W131 on dev (0.4.82, P44): removed style.background and
   install.style.background menu rows, the backgrounds provider in

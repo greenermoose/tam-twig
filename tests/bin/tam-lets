@@ -16,7 +16,7 @@ end
 local function send(line) ffi.C.write(0, line .. "\n", #line + 1) end
 
 note("start " .. arg[1] .. " " .. mode)
-local item = "item\ticon=\u{2588}\u{2588}\u{2588}\ttext=\tstyle=normal\tshown=1"
+local item = "item\ticon=\u{2588}\u{2588}\u{2588}\ttext=\tstyle=" .. (mode == "alert" and "alert" or "normal") .. "\tshown=1"
 for line in io.stdin:lines() do
     note(line)
     local name = line:match("^[^\t]*")

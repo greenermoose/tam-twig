@@ -1040,6 +1040,7 @@ static int all_index_of(const struct tray_item *item)
 
 struct bar_data {
 	struct tray_actions actions;
+	bool selected; /* this copy's tray panel is open */
 };
 
 static void bar_data_free(atom_widget *widget, void *data)
@@ -1095,11 +1096,20 @@ static void blit_icon(struct atom_surface *s, const uint32_t *px,
 static void draw_bar(atom_widget *canvas, struct atom_surface *s,
 	struct atom_rect area, void *data)
 {
-	(void)data;
+	const struct bar_data *bd = data;
 	int slot = atom_widget_px(canvas, SLOT_PX);
 	int icon = atom_widget_px(canvas, ICON_PX);
 	if (slot <= 0 || icon <= 0)
 		return;
+	if (bd->selected) {
+		const struct atom_theme *theme = atom_theme_get();
+		const int radius = atom_widget_px(canvas,
+			atom_theme_metric(theme, "button", "dock-selected", NULL, "radius"));
+		atom_draw_rrect(s, area, radius,
+			atom_theme_color(theme, "button", "dock-selected", NULL, "bg"));
+		atom_draw_rrect_border(s, area, radius, atom_widget_px(canvas, 1),
+			atom_theme_color(theme, "button", "dock-selected", NULL, "border"));
+	}
 	DOCK_OWNED(tam_vec_t) *want_pinned = bucket(true, false);
 	DOCK_OWNED(tam_vec_t) *all = bucket(false, true);
 	bool chevron = all->len > want_pinned->len;
@@ -1736,6 +1746,7 @@ atom_widget *tray_bar_add(atom_widget *row, const struct tray_actions *actions)
 		free(bd);
 		return NULL;
 	}
+	atom_data_set(canvas, bd);
 	atom_canvas_input_set(canvas, bar_input_all, bd);
 	if (atom_on(canvas, ATOM_DESTROY, bar_data_free, bd) != 0) {
 		bar_data_free(NULL, bd);
@@ -1744,6 +1755,15 @@ atom_widget *tray_bar_add(atom_widget *row, const struct tray_actions *actions)
 	}
 	tray_bar_sync(canvas);
 	return canvas;
+}
+
+void tray_bar_select(atom_widget *canvas, bool selected)
+{
+	struct bar_data *bd = canvas ? atom_data_get(canvas) : NULL;
+	if (!bd || bd->selected == selected)
+		return;
+	bd->selected = selected;
+	atom_canvas_redraw(canvas);
 }
 
 void tray_bar_sync(atom_widget *canvas)

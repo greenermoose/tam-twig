@@ -92,6 +92,10 @@ struct panel_control {
  * progressive row. */
 enum { PANEL_CONTROL_LIMIT = CONTROL_LIMIT * (1 + PROG_LEVELS) + 1 + PROG_LEVELS + 3 };
 
+/* The bar item that owns the open panel: a panel_kind, or one of these two,
+ * which have no panel kind of their own. */
+enum { SELECT_OVERFLOW = PANEL_KIND_COUNT, SELECT_RECORDING };
+
 struct dock {
 	struct menu_prompt *prompt;
 	bool revealed, frozen, centered;
@@ -104,6 +108,9 @@ struct dock {
 	int hover_open_timer, hover_close_timer;
 	atom_widget *hover_anchor;
 	enum panel_kind hover_panel;
+	int selected;                 /* PANEL_NONE while nothing is open */
+	atom_widget *recording_button; /* for SELECT_RECORDING */
+	bool marked_overflow;         /* the selection is drawn on Overflow */
 	struct atom_output_info output, menu_output;
 	atom_widget *window, *row, *menu, *gap_left, *gap_right, *center;
 	atom_widget *compact, *overflow_only, *shown;
@@ -240,6 +247,8 @@ static void refresh_desktop_selector(void)
 	bar_widgets_refresh(false);
 }
 
+static void select_item(struct dock *dock, int item);
+
 static void menu_destroyed(atom_widget *widget, void *data)
 {
 	(void)widget;
@@ -262,6 +271,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&dock->menu_route, g_free);
 	open_menu = NULL;
 	open_panel_id[0] = '\0';
+	select_item(dock, PANEL_NONE);
 	disk_speedtest_stop();
 	clipboard_panel_close();
 	dock->frozen = false;
@@ -289,6 +299,7 @@ static void applet_panel_gone(void)
 	struct dock *dock = applet_dock;
 	applet_dock = NULL;
 	open_panel_id[0] = '\0';
+	select_item(dock, PANEL_NONE);
 	dock->frozen = false;
 	dock->menu_ephemeral = false;
 	dock->popup_inside = false;
@@ -734,6 +745,7 @@ static bool open_menu_route_mode(const char *input, const char *focused,
 	dock->menu_parent = card;
 	atom_win_prepare_layout_set(dock->menu, prepare_catalog_overlay, dock);
 	set_menu_route(dock, route);
+	select_item(dock, PANEL_GO);
 	return open_menu == dock;
 }
 
@@ -1038,6 +1050,8 @@ static bool open_applet(struct dock *dock, enum applet applet, int x,
 	dock->menu_ephemeral = ephemeral;
 	dock->popup_inside = false;
 	dock->applet_index = back_index;
+	select_item(dock, back_index != SIZE_MAX ? SELECT_OVERFLOW :
+		applet == APPLET_CALENDAR ? (int)PANEL_CLOCK : (int)(PANEL_APPLET + applet));
 	return true;
 }
 
@@ -1285,7 +1299,10 @@ static bool tray_open_popup(void *data, atom_widget *anchor, int x)
 {
 	struct dock *dock = data;
 	struct atom_rect rect = {x, 0, 1, BAR_HEIGHT};
-	return open_popup(dock, anchor, &rect, false);
+	if (!open_popup(dock, anchor, &rect, false))
+		return false;
+	select_item(dock, PANEL_TRAY);
+	return true;
 }
 
 static void tray_ui_show(void *data)
@@ -1703,6 +1720,7 @@ static void applet_panel_changed(enum applet applet, enum applet_panel state)
 		if (!open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false) &&
 		    !open_overflow_overlay(dock))
 			break;
+		select_item(dock, SELECT_OVERFLOW);
 		if (applet == APPLET_CALENDAR) {
 			/* Back to Clock: its actions, inside Overflow. */
 			dock->clock_index = tile;
@@ -1781,7 +1799,7 @@ static bool hover_open_fire(void *data)
 
 /* Shared panel opener for clicks and hover. middle selects the clock
  * timezone view; hover always passes false. */
-static bool bar_open_panel(struct dock *dock, struct panel_control panel,
+static bool open_panel_of(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle)
 {
 	if (is_applet(panel.kind)) {
@@ -1850,6 +1868,16 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 		return false;
 	}
 	return false;
+}
+
+static bool bar_open_panel(struct dock *dock, struct panel_control panel,
+	const struct atom_rect *rect, bool ephemeral, bool middle)
+{
+	const bool opened = open_panel_of(dock, panel, rect, ephemeral, middle);
+	/* open_applet has selected the applets' own items. */
+	if (opened && !is_applet(panel.kind))
+		select_item(dock, panel.kind);
+	return opened;
 }
 
 /* Middle/right gestures run before the shared panel pass so a press never
@@ -1969,22 +1997,29 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		return false;
 	if (hit == dock->compact_button || hit == dock->only_button ||
 	    prog_overflow_hit(dock, hit)) {
-		if (open_popup_sized(dock, hit, &anchor, OVERFLOW_WIDTH, false))
+		if (open_popup_sized(dock, hit, &anchor, OVERFLOW_WIDTH, false)) {
 			show_overflow(dock, SIZE_MAX);
+			select_item(dock, SELECT_OVERFLOW);
+		}
 		return true;
 	}
 	if (bar_widgets_recording_idle(hit)) {
 		if (member(menu_data, recording_route) &&
-		    open_popup_sized(dock, hit, &anchor, GO_MENU_WIDTH, false))
+		    open_popup_sized(dock, hit, &anchor, GO_MENU_WIDTH, false)) {
 			set_menu_route(dock, recording_route);
+			dock->recording_button = hit;
+			select_item(dock, SELECT_RECORDING);
+		}
 		return true;
 	}
 	if (hit != dock->window && hit != dock->shown &&
 	    hit != dock->gap_left && hit != dock->gap_right && hit != dock->center &&
 	    atom_data_get(hit) != dock)
 		return false;
-	if (open_popup_sized(dock, dock->window, &anchor, GO_MENU_WIDTH, false))
+	if (open_popup_sized(dock, dock->window, &anchor, GO_MENU_WIDTH, false)) {
 		set_menu_route(dock, "");
+		select_item(dock, PANEL_GO);
+	}
 	return true;
 }
 
@@ -2207,6 +2242,61 @@ static bool control_is_displaced(struct dock *dock, atom_widget *widget)
 	return false;
 }
 
+static const char *item_style(bool selected, bool alert)
+{
+	if (selected)
+		return alert ? "dock-selected-danger" : "dock-selected";
+	return alert ? "danger" : "flat";
+}
+
+/* Draw the dock's bar items for dock->selected. An item that the shown row
+ * displaced into Overflow marks the Overflow button instead. */
+static void mark_selected(struct dock *dock)
+{
+	bool present = false, shown = false;
+	for (size_t j = 0; j < dock->panel_count; j++) {
+		const enum panel_kind kind = dock->panels[j].kind;
+		atom_widget *widget = dock->panels[j].widget;
+		const bool on = dock->selected == (int)kind;
+		if (on) {
+			present = true;
+			atom_widget *node = widget;
+			while (node && node != dock->shown)
+				node = atom_parent(node);
+			shown |= node && !control_is_displaced(dock, widget);
+		}
+		if (kind == PANEL_TRAY)
+			tray_bar_select(widget, on);
+		else
+			atom_style(widget, item_style(on,
+				is_applet(kind) && applet_alert(kind - PANEL_APPLET)));
+	}
+	dock->marked_overflow = dock->selected == SELECT_OVERFLOW ||
+		(present && !shown);
+	const char *more = dock->marked_overflow ? "dock-selected" : "";
+	atom_widget *buttons[PROG_LEVELS + 2] = { dock->compact_button, dock->only_button };
+	for (size_t l = 0; l < PROG_LEVELS; l++)
+		buttons[l + 2] = dock->prog_buttons[l];
+	for (size_t i = 0; i < PROG_LEVELS + 2; i++)
+		if (buttons[i])
+			atom_style(buttons[i], more);
+}
+
+/* Selecting needs this dock's panel to be open; PANEL_NONE always applies. */
+static void select_item(struct dock *dock, int item)
+{
+	if (item != PANEL_NONE && popup_dock() != dock)
+		return;
+	const int before = dock->selected;
+	dock->selected = item;
+	if (before == item || !dock->window)
+		return;
+	mark_selected(dock);
+	if (before == SELECT_RECORDING || item == SELECT_RECORDING)
+		bar_widgets_recording_select(dock->recording_button,
+			item == SELECT_RECORDING);
+}
+
 static void applet_item_changed(enum applet applet)
 {
 	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
@@ -2218,7 +2308,8 @@ static void applet_item_changed(enum applet applet)
 			atom_button_text_set(widget, applet_label(applet));
 			atom_visible_set(widget, applet_visible(applet) &&
 				!control_is_displaced(dock, widget));
-			atom_style(widget, applet_alert(applet) ? "danger" : "flat");
+			atom_style(widget, item_style(dock->selected ==
+				(int)(PANEL_APPLET + applet), applet_alert(applet)));
 		}
 	}
 }
@@ -2381,6 +2472,8 @@ static void dock_closed(atom_widget *widget, void *data)
 	dock->hover_anchor = NULL;
 	dock->hover_panel = PANEL_NONE;
 	dock->revealed = false;
+	dock->selected = PANEL_NONE;
+	dock->recording_button = NULL;
 	dock->panel_count = 0;
 	dock->control_count = 0;
 	dock->window = NULL;
@@ -2989,6 +3082,26 @@ static void show_version_notes_panel(struct dock *dock)
 	fit_popup(dock, version_notes_width(dock));
 }
 
+/* The bar item of a panel opened by name, or PANEL_NONE. */
+static enum panel_kind named_panel_kind(const char *id)
+{
+	static const struct { const char *id; enum panel_kind kind; } kinds[] = {
+		{ "fred.tamversion", PANEL_VERSION },
+		{ NETWORK_ID, PANEL_NETWORK },
+		{ BLUETOOTH_ID, PANEL_BLUETOOTH },
+		{ AUDIO_ID, PANEL_AUDIO },
+		{ DISPLAY_ID, PANEL_DISPLAY },
+		{ TRAY_ID, PANEL_TRAY },
+		{ POWER_ID, PANEL_POWER },
+		{ NOTIFY_ID, PANEL_NOTIFY },
+		{ KEYBOARD_EXPLORER_ID, PANEL_KEYBOARD_BOARD },
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(kinds); i++)
+		if (!strcmp(id, kinds[i].id))
+			return kinds[i].kind;
+	return PANEL_NONE;
+}
+
 static bool open_panel_by_id(const char *focused, const char *raw_id)
 {
 	const char *id = canonical_panel_id(raw_id);
@@ -3087,6 +3200,7 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 	if (open_menu != dock)
 		return false;
 	g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
+	select_item(dock, named_panel_kind(id));
 	return true;
 }
 
@@ -3152,6 +3266,34 @@ static bool write_bar_flag(bool hide)
 	hidden = hide;
 	refresh_outputs(NULL);
 	return true;
+}
+
+/* What each output's bar marks as the owner of its open panel. */
+static void report_selected(char *reply, size_t reply_size)
+{
+	reply[0] = '\0';
+	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
+		const struct dock *dock = &docks[i];
+		if (!dock->window)
+			continue;
+		const int item = dock->selected;
+		const char *name = "none";
+		static const char *const names[PANEL_APPLET] = {
+			"none", "go", "clock", "network", "bluetooth", "audio", "display",
+			"tray", "power", "version", "notifications", "keyboard",
+		};
+		if (item != PANEL_NONE && dock->marked_overflow)
+			name = "overflow";
+		else if (item == SELECT_RECORDING)
+			name = "recording";
+		else if (is_applet(item))
+			name = applet_id(item - PANEL_APPLET);
+		else
+			name = names[item];
+		const size_t used = strlen(reply);
+		snprintf(reply + used, reply_size - used, "%s%s=%s", used ? " " : "",
+			dock->output.name, name);
+	}
 }
 
 /* Nothing is waiting to change the bars or an open panel. */
@@ -3222,6 +3364,11 @@ static bool handle_shell_cmd(const char *focused, int argc,
 		refresh_outputs(NULL);
 		bar_widgets_refresh(true);
 		g_strlcpy(reply, "ok", reply_size);
+		return true;
+	}
+
+	if (strcmp(method, "selected") == 0) {
+		report_selected(reply, reply_size);
 		return true;
 	}
 
@@ -3575,6 +3722,11 @@ int main(int argc, char **argv)
 			struct atom_theme theme = *atom_theme_get();
 			atom_theme_load_string(&theme, "[style]\n"
 				"window.dock-bar.padding = 0\n"
+				"button.dock-selected.bg = raised\n"
+				"button.dock-selected.border = focus\n"
+				"button.dock-selected-danger.bg = danger-bg\n"
+				"button.dock-selected-danger.fg = danger\n"
+				"button.dock-selected-danger.border = focus\n"
 				"window.dock-desktop-go.bg = #00000000\n"
 				"window.dock-desktop-go.padding = 0\n"
 				"box.dock-prompt-layout.bg = #00000000\n");

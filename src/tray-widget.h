@@ -37,6 +37,8 @@ tam_jtree *tray_settings_values(void);
  * inside through actions; main.c only creates and syncs it. */
 atom_widget *tray_bar_add(atom_widget *row, const struct tray_actions *actions);
 void tray_bar_sync(atom_widget *canvas);
+/* Draw this tray item as the owner of the open panel, or not. */
+void tray_bar_select(atom_widget *canvas, bool selected);
 bool tray_panel(atom_widget *parent, void (*close_cb)(void));
 bool tray_menu_panel(atom_widget *parent, void (*close_cb)(void), size_t index);
 

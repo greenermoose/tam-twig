@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| Selected bar item for the open panel (0.4.84) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W132](work/W132-selected-dock-item) |
 | Native screenshot and region picker (0.4.80) | Codex 0.180.0, Claude Code | gpt-6.3-astra, claude-sonnet-5-6 | [W130](work/W130-native-capture) |
 | Agent tab resize regression (0.4.69) | Codex 0.180.0 | gpt-6.3-astra | [W119](work/W119-agents-hover) |
 | Merged-usr `/usr/bin/openrc` detection for Gentoo (0.4.32) | Antigravity (agy) 1.6.1 | Gemini Helium (High) | [W82](work/W82-gentoo-openrc-detect) |
