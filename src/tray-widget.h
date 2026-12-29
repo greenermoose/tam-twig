@@ -8,7 +8,7 @@
 #include <stddef.h>
 
 #define TRAY_ID "tamlinux.tray"
-/* Nerd Font tray glyph for the Overflow tile. The bar itself draws live
+/* Nerd Font tray glyph for the gear's page. The bar itself draws live
  * item icons on a canvas. Seat proofs check input, not glyphs. */
 #define TRAY_GLYPH "\xf3\xb0\xad\xb7"
 

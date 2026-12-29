@@ -139,6 +139,7 @@ static char dns_provider[32];
 static bool wifi_station;
 static bool wifi_enabled;
 static bool nm_available;
+static bool status_known; /* false until the first answer */
 static char route_iface[64];
 static char nm_iface[64];
 static dock_list *wifi_nets;
@@ -710,6 +711,7 @@ static bool load_fixture(void)
 	memset(&details, 0, sizeof(details));
 	memset(&band, 0, sizeof(band));
 	dock_copy(status.kind, tam_jtree_str(doc, "kind", "disconnected"), sizeof(status.kind));
+	status_known = true;
 	dock_copy(status.label, tam_jtree_str(doc, "label", ""), sizeof(status.label));
 	status.strength = (int)tam_jtree_num(doc, "signal", -1);
 	dock_copy(status.frequency, tam_jtree_str(doc, "frequency", ""), sizeof(status.frequency));
@@ -827,6 +829,7 @@ static void route_done(tam_exec_result_t *res, void *data)
 	clear_job(JOB_STATUS);
 	if (!res)
 		return;
+	status_known = true;
 	tam_jtree *routes = !res->exit_code && !res->truncated ?
 		tam_jtree_parse_strict(res->stdout_buf, res->stdout_len, TAM_JTREE_ARRAY) : NULL;
 	const char *iface = tam_jtree_str(tam_jtree_array_get_idx(routes, 0), "dev", "");
@@ -859,6 +862,7 @@ static void status_done(tam_exec_result_t *res, void *data)
 		return;
 	DOCK_OWNED(char) *raw = strndup(res->stdout_buf, res->stdout_len);
 	parse_network_status(raw, &status);
+	status_known = true;
 	if (!strcmp(status.kind, "disconnected")) {
 		memset(&details, 0, sizeof(details));
 		apply_throughput(NULL);
@@ -1891,6 +1895,11 @@ void network_refresh(void)
 		render_panel();
 }
 
+bool network_down(void)
+{
+	return enabled && status_known && !strcmp(status.kind, "disconnected");
+}
+
 const char *network_label(void)
 {
 	if (!glyph_buf[0])
@@ -1936,7 +1945,7 @@ void network_update(tam_jtree *settings, bool active)
 
 void network_start(void (*changed)(void))
 {
-	nm_available = false;
+	nm_available = status_known = false;
 	nm_iface[0] = route_iface[0] = 0;
 	changed_cb = changed;
 	offline = dock_strcmp(getenv("TAMLINUX_NETWORK_OFFLINE"), "1") == 0;

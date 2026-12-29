@@ -28,15 +28,13 @@ it would have run.
 
 ## The dock designs
 
-- **Today**: the dock as it is, with the person's own layout.
-- **Essentials**, **Glance** and **Windows** each always show Go, the
+- **Today**: the dock as it is, with the person's own layout. Since 0.4.92
+  it is the design named Glance, which Fred liked best (2026-12-28,
+  [W137](../work/W137-glance-versions), [W140](../work/W140-glance-dock)).
+- **Essentials** and **Windows** each always show Go, the
   workspaces, the date and time, the version and one System item
   (Fred, 2026-12-28).
   - Essentials: nothing else. System opens like the Go menu.
-  - Glance: weather, tides and agents in words. The
-    version opens the components with their release notes, and a gear at the
-    end opens one page with a line for each control. Fred likes it best
-    (2026-12-28, [W137](../work/W137-glance-versions)).
   - Windows: each workspace lists its windows. System opens a grid of large
     buttons.
 - **Islands** (WS04): three separate rounded groups with the backdrop

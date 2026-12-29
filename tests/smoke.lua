@@ -15,12 +15,14 @@ local PROOFS = {
     { "widgets", "TAM_DOCK_WIDGET_PROOF", "1", "workspaces and indicator hover on both edges" },
     { "agents", "TAM_DOCK_AGENTS_FIXTURE", fixture("agents-hover-fixture"),
         "pointer follows the agent tab on both edges" },
-    { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover, notes and Overflow on both edges" },
-    { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures and Overflow on both edges" },
+    { "version", "TAM_DOCK_VERSION_PROOF", "1", "dock version hover and notes on both edges" },
+    { "clock", "TAM_DOCK_TEST_TIMEZONE", fixture("clock-timezone"), "dock clock gestures on both edges" },
     { "weather", "TAM_DOCK_WEATHER_FIXTURE", fixture("weather-fixture"),
-        "dock weather hover, gestures and Overflow on both edges" },
+        "dock weather hover, gestures and the gear on both edges" },
     { "tides", "TAM_DOCK_TIDES_FIXTURE", fixture("tides-fixture"),
-        "dock tides hover, gestures, curve keys and Overflow on both edges" },
+        "dock tides hover, gestures, curve keys and the gear on both edges" },
+    { "monitor", "TAM_DOCK_MONITOR_FIXTURE", fixture("monitor-sample.json"),
+        "dock monitor panel, list and the gear on both edges" },
 }
 local part = arg[2]
 
@@ -46,7 +48,7 @@ local function input_proof(variable, value, line)
         end
         D.checked({ "ln", "-s", fixture("weather-notice"), helpers .. "/tam-notification-send" })
         if variable == "TAM_DOCK_TIDES_FIXTURE" or variable == "TAM_DOCK_WEATHER_FIXTURE"
-            or variable == "TAM_DOCK_AGENTS_FIXTURE"
+            or variable == "TAM_DOCK_AGENTS_FIXTURE" or variable == "TAM_DOCK_MONITOR_FIXTURE"
             or variable == "TAM_DOCK_TEST_TIMEZONE" then
             D.checked({ "ln", "-s", D.lets() .. "/tam-lets", helpers .. "/tam-lets" })
         end

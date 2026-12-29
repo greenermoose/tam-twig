@@ -297,6 +297,11 @@ bool power_visible(void)
 	return present;
 }
 
+bool power_low(void)
+{
+	return present && discharging() && percentage >= 0 && percentage <= 20;
+}
+
 const char *power_label(void)
 {
 	if (present && show_percentage && percentage >= 0) {

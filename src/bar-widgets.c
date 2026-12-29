@@ -93,7 +93,8 @@ struct view {
 	unsigned titles; /* characters of window titles beside each tag */
 	bool only_recording;
 #endif
-	const bool *reveal, *frozen;
+	bool showing, no_room;
+	const bool *frozen; /* NULL off the bar */
 	atom_cb recording_menu;
 	void *data;
 };
@@ -706,14 +707,7 @@ static void update_view(struct view *view)
 			view->rendered[i] = appearance;
 			view->rendered_tag[i] = tag;
 			char label[256];
-			if (view->reveal)
-				g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", tag);
-			else
-				g_snprintf(label, sizeof(label), "Tag %u%s", tag,
-					appearance == 5 ? " (focused)" :
-					appearance == 4 ? " (pointer)" :
-					appearance == 3 ? " (displayed)" :
-					appearance == 2 ? " (occupied)" : "");
+			g_snprintf(label, sizeof(label), active ? "[%u]" : occupied ? "%u·" : "%u", tag);
 #ifdef DOCK_DESIGNS
 			if (view->titles && output)
 				add_titles(view, tag, label, sizeof(label));
@@ -731,7 +725,7 @@ static void update_view(struct view *view)
 			const char *name = desktop->mode == 'S' ? "Set Mode" :
 				desktop->mode == 'M' ? "Mirror Mode" : "Omarchy Mode";
 			char label[] = { desktop->mode, '\0' };
-			atom_button_text_set(view->mode_button, view->reveal ? label : name);
+			atom_button_text_set(view->mode_button, label);
 			atom_tooltip_set(view->mode_button, name);
 		}
 		return;
@@ -743,7 +737,7 @@ static void update_view(struct view *view)
 	for (size_t i = 0; i < order_count; i++) {
 		struct indicator *indicator = &indicators[order[i]];
 		atom_widget *button = view->buttons[i];
-		bool show = !view->reveal || always_show || *view->reveal || indicator->state == ACTIVE;
+		bool show = !view->frozen || always_show || indicator->state == ACTIVE;
 #ifdef DOCK_DESIGNS
 		if (view->only_recording)
 			show = order[i] == RECORDING && indicator->state == ACTIVE;
@@ -759,7 +753,30 @@ static void update_view(struct view *view)
 		atom_tooltip_set(button, indicator_tip(indicator));
 		visible |= show && button;
 	}
-	atom_visible_set(view->group, visible);
+	view->showing = visible;
+	atom_visible_set(view->group, visible && !view->no_room);
+}
+
+void bar_widgets_room(atom_widget *group, bool room)
+{
+	for (guint i = 0; views && i < views->len; i++) {
+		struct view *view = g_ptr_array_index(views, i);
+		if (view->group != group || view->output)
+			continue;
+		view->no_room = !room;
+		atom_visible_set(group, view->showing && room);
+	}
+}
+
+atom_widget *bar_widgets_workspaces(atom_widget *row)
+{
+	for (guint i = 0; views && i < views->len; i++) {
+		struct view *view = g_ptr_array_index(views, i);
+		for (atom_widget *w = view->output ? view->group : NULL; w; w = atom_parent(w))
+			if (w == row)
+				return view->group;
+	}
+	return NULL;
 }
 
 void bar_widgets_update(void)
@@ -865,18 +882,17 @@ bool bar_widgets_supported(const char *id)
 }
 
 atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *output,
-	const bool *reveal, const bool *frozen, atom_cb recording_menu, void *data)
+	const bool *frozen, atom_cb recording_menu, void *data)
 {
 	bool workspace = !strcmp(id, "fred.workspaces");
 	struct view *view = g_new0(struct view, 1);
-	view->group = atom_box_add(parent, reveal ? ATOM_HORIZONTAL : ATOM_VERTICAL);
+	view->group = atom_box_add(parent, ATOM_HORIZONTAL);
 	if (!view->group || atom_on(view->group, ATOM_DESTROY, destroyed, view) != 0) {
 		atom_del(view->group);
 		g_free(view);
 		return NULL;
 	}
 	view->output = workspace ? g_strdup(output) : NULL;
-	view->reveal = reveal;
 	view->frozen = frozen;
 	view->recording_menu = recording_menu;
 	view->data = data;
@@ -893,7 +909,7 @@ atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *ou
 		view->buttons[i] = button;
 		if (button && indicator)
 			atom_data_set(button, indicator);
-		else if (button && reveal)
+		else if (button)
 			atom_min_size(button, 30, 0);
 		if (button)
 			atom_on(button, ATOM_CLICKED, workspace ? workspace_clicked : indicator_clicked, view);
@@ -902,8 +918,7 @@ atom_widget *bar_widgets_add(atom_widget *parent, const char *id, const char *ou
 		view->mode_button = atom_button_add(view->group, "");
 		if (view->mode_button) {
 			atom_style(view->mode_button, "workspace-empty");
-			if (reveal)
-				atom_min_size(view->mode_button, 30, 0);
+			atom_min_size(view->mode_button, 30, 0);
 			atom_on(view->mode_button, ATOM_CLICKED, workspace_clicked, view);
 		}
 	}
@@ -919,10 +934,10 @@ static struct view *newest_view(atom_widget *group)
 }
 
 atom_widget *bar_widgets_add_titled(atom_widget *parent, const char *output,
-	unsigned titles, const bool *reveal, const bool *frozen)
+	unsigned titles, const bool *frozen)
 {
-	atom_widget *group = bar_widgets_add(parent, "fred.workspaces", output, reveal,
-		frozen, NULL, NULL);
+	atom_widget *group = bar_widgets_add(parent, "fred.workspaces", output, frozen,
+		NULL, NULL);
 	struct view *view = newest_view(group);
 	if (view) {
 		view->titles = titles;
@@ -935,9 +950,8 @@ atom_widget *bar_widgets_add_titled(atom_widget *parent, const char *output,
 atom_widget *bar_widgets_add_recording(atom_widget *parent, const bool *frozen,
 	atom_cb recording_menu, void *data)
 {
-	static const bool never = false;
-	atom_widget *group = bar_widgets_add(parent, "tamlinux.indicators", "", &never,
-		frozen, recording_menu, data);
+	atom_widget *group = bar_widgets_add(parent, "tamlinux.indicators", "", frozen,
+		recording_menu, data);
 	struct view *view = newest_view(group);
 	if (view) {
 		view->only_recording = true;

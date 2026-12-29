@@ -13,6 +13,7 @@ local function lines(text)
     return out
 end
 
+if not arg[1] then
 S.test("designs switch in place and the showcase leaves nothing behind", function()
     local runtime = D.command({ "mktemp", "-d", "/tmp/tws.XXXXXX" })
     local ok, err = pcall(D.headless, runtime, "tp.config{ focus_follows_mouse = false }\n", 3, function(env, _, pane)
@@ -74,6 +75,8 @@ S.test("designs switch in place and the showcase leaves nothing behind", functio
     if not ok then error(err, 0) end
 end)
 
+end
+
 -- What every dock design promises: the five items at any width, and a System
 -- item that opens each control.
 local PROMISED = { "go", "workspaces", "clock", "version", "system" }
@@ -87,36 +90,26 @@ local function check_design(work, inner, name, size)
             { env = inner, clear_env = true, timeout = 5 }).stdout:gsub("%s+$", ""))
     end
     local items
-    D.wait_until(function() items = dock("designItems"); return items:find("system", 1, true) end, 10)
+    D.wait_until(function() items = dock("barItems"); return items:find("system", 1, true) end, 10)
     for _, item in ipairs(PROMISED) do
         T.ok((items .. " "):find(" " .. item .. " ", 1, true), at .. "no " .. item .. " in " .. items)
     end
-    if name == "glance" then
-        T.ok(items:find(" version system$"), at .. "the version, then System, end the bar: " .. items)
-        T.ok(not items:find("network") and not items:find("sound"), at .. "only the gear has these: " .. items)
-        dock("toggle", "fred.tamversion")
-        T.ok(D.wait_until(function() return dock("designVersion", "0"):find("^Tamlinux %d") end, 5),
-            at .. "the version opens the components")
-        T.ok(dock("designVersion", "1"):find("^tam%-pane %d"), at .. "tam-pane is next")
-        T.eq(dock("designVersion", "11"), "More programs", at .. "the end of the rail")
-        T.eq(dock("designVersion", "99"), "More programs", at .. "nothing after it")
-        dock("toggle", "fred.tamversion")
-    end
-    dock("toggle", "design.system")
+    dock("toggle", "tamlinux.system")
     T.ok(D.wait_until(function() return dock("selected"):find("system", 1, true) end, 5), at .. "System opens")
     for _, control in ipairs(CONTROLS) do
-        local shown = dock("designPick", control)
+        local shown = dock("systemPick", control)
         if shown == "applet" then
-            dock("toggle", "design.system")
+            dock("toggle", "tamlinux.system")
         else
             -- Essentials shows it beside the list. The others go to a page.
-            T.eq(shown, name == "essentials" and "page" or "item", at .. control)
-            if shown == "item" then T.eq(dock("designBack"), "page", at .. "back from " .. control) end
+            T.eq(shown, name == "essentials" and "page" or "panel", at .. control)
+            if shown == "panel" then T.eq(dock("systemBack"), "page", at .. "back from " .. control) end
         end
     end
 end
 
-for _, size in ipairs{ "2048x1152", "1280x720", "800x600" } do
+-- workshop-headless.lua [SIZE]: only the designs at that size, or all but them.
+for _, size in ipairs{ arg[1] } do
     S.test("each dock design keeps its five items and opens every control at " .. size, function()
         local runtime = D.command({ "mktemp", "-d", "/tmp/tws.XXXXXX" })
         local ok, err = pcall(D.headless, runtime, ([[
@@ -124,7 +117,7 @@ tp.monitor{ output = "HEADLESS-1", mode = "%s@60", position = "0x0", scale = 1.0
 ]]):format(size), 1, function(env)
             env.PATH = root .. "/build:" .. D.command({ "realpath", D.lets() }) .. ":" .. env.PATH
             local work = env.XDG_RUNTIME_DIR .. "/tam-workshop"
-            for _, name in ipairs{ "essentials", "glance", "windows" } do
+            for _, name in ipairs{ "essentials", "windows" } do
                 local r = P.run({ "timeout", "30", showcase, "show", "--display", "HEADLESS-1",
                     root .. "/workshops/dock/" .. name }, { env = env, clear_env = true })
                 T.eq(r.code, 0, r.stderr)
@@ -140,9 +133,10 @@ tp.monitor{ output = "HEADLESS-1", mode = "%s@60", position = "0x0", scale = 1.0
     end)
 end
 
+if not arg[1] then
 S.test("the dock itself contains no design", function()
-    T.ok(P.read(root .. "/build/tam-dock-designs"):find("design.system", 1, true))
-    T.eq(P.read(root .. "/build/tam-dock"):find("design.system", 1, true), nil)
+    T.ok(P.read(root .. "/build/tam-dock-designs"):find("TAM_DOCK_DESIGN", 1, true))
+    T.eq(P.read(root .. "/build/tam-dock"):find("TAM_DOCK_DESIGN", 1, true), nil)
 end)
 
 S.test("a broken design says what is wrong", function()
@@ -160,6 +154,8 @@ S.test("a broken design says what is wrong", function()
     T.ok(problem("pane.lua", "tp.config{"):find("pane.lua", 1, true))
     P.run({ "rm", "-rf", dir })
 end)
+
+end
 
 local ok = S.run()
 os.exit(ok and 0 or 1)

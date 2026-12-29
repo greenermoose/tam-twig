@@ -12,6 +12,8 @@ void version_widget_refresh(void);
 atom_widget *version_widget_add(atom_widget *parent, atom_cb action, void *data,
 	bool hover);
 char *version_widget_notes(void);
+/* The version that this session runs. */
+const char *version_installed(void);
 bool version_notes_panel(atom_widget *parent);
 int version_notes_preferred_width(int avail_width, int avail_height);
 

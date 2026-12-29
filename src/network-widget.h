@@ -14,6 +14,8 @@ void network_start(void (*changed)(void));
 void network_stop(void);
 void network_update(tam_jtree *settings, bool enabled);
 const char *network_label(void);
+/* Known to have no connection. */
+bool network_down(void);
 const char *network_tooltip(void);
 void network_refresh(void);
 void network_show_qr(void);

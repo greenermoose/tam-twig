@@ -1,0 +1,8 @@
+{ "focusedMonitor": "HEADLESS-1", "displays": [
+  { "name": "HEADLESS-1", "description": "Sample one", "width": 1920, "height": 1080, "refreshRate": 60,
+    "x": 0, "y": 0, "scale": 1, "transform": 0, "enabled": true, "focused": true, "dpmsStatus": true,
+    "brightness": 70, "brightnessAvailable": true },
+  { "name": "HEADLESS-2", "description": "Sample two", "width": 1280, "height": 720, "refreshRate": 60,
+    "x": 1920, "y": 0, "scale": 1, "transform": 0, "enabled": true, "dpmsStatus": true,
+    "brightness": 40, "brightnessAvailable": true }
+] }

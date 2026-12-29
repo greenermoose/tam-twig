@@ -7,7 +7,7 @@ enum { RAIL_WIDTH = 184, RAIL_ROW = 34 };
 static void rail_draw(atom_widget *canvas, struct atom_surface *s, struct atom_rect area,
 	void *data)
 {
-	const enum design_item item = GPOINTER_TO_UINT(data);
+	const enum system_item item = GPOINTER_TO_UINT(data);
 	const bool on = system_ui.shown == item;
 	const int radius = atom_widget_px(canvas, 4), pad = atom_widget_px(canvas, 10);
 	if (on) {
@@ -23,11 +23,32 @@ static void rail_draw(atom_widget *canvas, struct atom_surface *s, struct atom_r
 		return;
 	const int y = area.y + (area.h - font->line_h) / 2 + font->ascent;
 	const atom_color fg = atom_widget_color(canvas, "fg");
-	const char *glyph = item_glyph(item), *name = design_items[item].name;
+	const char *glyph = system_item_glyph(item), *name = system_item_name(item);
 	const int names = pad + atom_widget_px(canvas, 28);
 	atom_text_draw_fit(s, font, area.x + pad, y, glyph, strlen(glyph), names - pad, fg);
 	atom_text_draw_fit(s, font, area.x + names, y, name, strlen(name),
 		area.w - names - pad, fg);
+}
+
+/* An applet draws its own panel, so its section only leads to it. */
+static void rail_applet(atom_widget *button, void *data)
+{
+	(void)button;
+	pick_system_item(GPOINTER_TO_UINT(data), system_ui.dock);
+}
+
+static bool rail_section(atom_widget *section, enum system_item item)
+{
+	if (system_item_applet(item) < 0)
+		return fill_system_item(system_ui.dock, section, item);
+	char text[DESIGN_TEXT];
+	snprintf(text, sizeof(text), "%s  %s", system_item_glyph(item), system_item_name(item));
+	atom_style(atom_label_add(section, text), "title");
+	system_item_state(item, text, sizeof(text));
+	if (*text)
+		atom_label_add(section, text);
+	snprintf(text, sizeof(text), "Open %s", system_item_name(item));
+	return dock_button_add(section, text, rail_applet, GUINT_TO_POINTER(item));
 }
 
 static void rail_show(size_t item)
@@ -36,7 +57,7 @@ static void rail_show(size_t item)
 		return;
 	const size_t before = system_ui.shown;
 	system_ui.shown = item;
-	if (before < ITEM_COUNT)
+	if (before < SYSTEM_ITEMS)
 		atom_canvas_redraw(system_ui.item[before]);
 	atom_canvas_redraw(system_ui.item[item]);
 	/* One mark on the rail, and the arrow keys go on from it. */
@@ -51,7 +72,7 @@ static void rail_show(size_t item)
 	atom_expand(section, 1, 1);
 	atom_box_padding_set(section, 4);
 	atom_box_spacing_set(section, 8);
-	if (!item_panel(system_ui.dock, section, item))
+	if (!rail_section(section, item))
 		close_menu();
 }
 
@@ -59,7 +80,7 @@ static void rail_hover(atom_widget *window, atom_widget *hover, void *data)
 {
 	(void)window;
 	(void)data;
-	for (size_t i = 0; hover && system_ui.side && i < ITEM_COUNT; i++)
+	for (size_t i = 0; hover && system_ui.side && i < SYSTEM_ITEMS; i++)
 		if (hover == system_ui.item[i])
 			rail_show(i);
 }
@@ -68,7 +89,7 @@ static void rail_step(int by)
 {
 	size_t at = system_ui.shown;
 	do {
-		if ((by < 0 && at == 0) || (by > 0 && at + 1 >= ITEM_COUNT))
+		if ((by < 0 && at == 0) || (by > 0 && at + 1 >= SYSTEM_ITEMS))
 			return;
 		at += (size_t)by;
 	} while (!system_ui.item[at]);
@@ -76,10 +97,10 @@ static void rail_step(int by)
 }
 
 /* An applet's panel is one step away: a click goes straight to it. */
-static void rail_pick(enum design_item item)
+static void rail_pick(enum system_item item, void *dock)
 {
-	if (design_items[item].applet >= 0)
-		open_item_applet(NULL, GINT_TO_POINTER(design_items[item].applet));
+	if (system_item_applet(item) >= 0)
+		pick_system_item(item, dock);
 	else
 		rail_show(item);
 }
@@ -87,7 +108,7 @@ static void rail_pick(enum design_item item)
 static bool rail_input(atom_widget *canvas, const struct atom_canvas_input *in, void *data)
 {
 	(void)canvas;
-	const enum design_item item = GPOINTER_TO_UINT(data);
+	const enum system_item item = GPOINTER_TO_UINT(data);
 	const bool enter = in->type == ATOM_CANVAS_KEY &&
 		(in->key == ATOM_KEY_ENTER || in->key == ATOM_KEY_KPENTER);
 	if (in->type == ATOM_CANVAS_KEY && in->key == ATOM_KEY_UP) {
@@ -100,7 +121,7 @@ static bool rail_input(atom_widget *canvas, const struct atom_canvas_input *in, 
 	}
 	if (in->type != ATOM_CANVAS_PRESS && !enter)
 		return false;
-	rail_pick(item);
+	rail_pick(item, system_ui.dock);
 	return true;
 }
 
@@ -120,10 +141,10 @@ static void essentials_show(struct dock *dock)
 	atom_box_padding_set(rail, 0);
 	atom_box_spacing_set(rail, 2);
 	atom_min_size(rail, RAIL_WIDTH, 0);
-	for (size_t i = 0; i < ITEM_COUNT; i++) {
-		if (i == ITEM_CONTROLS)
+	for (size_t i = 0; i < SYSTEM_ITEMS; i++) {
+		if (i == SYSTEM_CONTROLS)
 			atom_separator_add(rail);
-		if (!item_wanted(i))
+		if (!system_item_exists(i))
 			continue;
 		atom_widget *item = atom_canvas_add(rail, rail_draw, GUINT_TO_POINTER(i));
 		if (!item)
@@ -138,12 +159,12 @@ static void essentials_show(struct dock *dock)
 	atom_box_padding_set(system_ui.side, 0);
 	atom_expand(system_ui.side, 1, 1);
 	atom_win_widget_hover_set(dock->menu, rail_hover, NULL);
-	rail_show(ITEM_NETWORK);
+	rail_show(SYSTEM_NETWORK);
 }
 
 static bool essentials_fill(struct dock *dock, atom_widget *row, size_t level)
 {
-	if (!add_row_start(dock, row, level, 0))
+	if (!add_row_start(dock, row, 0))
 		return false;
 	atom_widget *left = gap_add(row);
 	atom_widget *clock = add_control(dock, row, "fred.clock");
@@ -160,7 +181,6 @@ static const struct design essentials_design = {
 	.name = "essentials",
 	.rows = 1,
 	.fill = essentials_fill,
-	.label = system_label,
 	.show = essentials_show,
 	.pick = rail_pick,
 	.width = RAIL_WIDTH + MENU_WIDTH + 40,

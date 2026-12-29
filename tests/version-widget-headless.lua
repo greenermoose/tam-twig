@@ -99,12 +99,12 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                 T.eq(call("shell", "hide", "fred.tamversion"), "ok")
             end
 
-            -- Verify narrow-output Overflow row choice logged
+            -- Verify narrow-output items leaving logged
             local rows = D.wait_until(function()
                 local text = P.read(henv.TAMLINUX_DOCK_ROW_LOG)
                 if text and text:find("HEADLESS-2", 1, true) then return text end
             end, 5)
-            T.ok(rows, "narrow output did not log Overflow row choice")
+            T.ok(rows, "narrow output did not log items leaving")
 
             -- Switch to bottom edge and verify version panel routing again
             T.eq(call("shell", "setBarPosition", "bottom"), "bottom")

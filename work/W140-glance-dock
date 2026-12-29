@@ -1,0 +1,42 @@
+W140: THE GLANCE DOCK
+
+Date: 2026-12-28
+Version: 0.4.92
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Plan building Glance into the real dock
+  Start the plan
+
+Changes:
+  - The stock layout is Glance: the workspaces at the left; the clock, weather
+    and tides in the middle; agents, indicators, the version and a gear at
+    the right.
+  - tamlinux.system, the gear, takes the place of Overflow, and a bar has it
+    even when its layout does not name it. Its page has every control, and
+    whatever the bar has no room for, pinned programs included. Coming back
+    to it, the keyboard is on the item you came from.
+  - Items leave a narrow bar one at a time, in an order that main.c lists.
+    Before, whole rows changed. The version and the clock go last, only
+    where the gear would have no room.
+  - An indicator shows only while it is on. The pointer no longer reveals
+    the others; the gear's page has them.
+  - Muted sound and a lost network show beside the gear while they last, as
+    a low battery and new notifications do.
+  - The version opens the components and their release notes from
+    components.json. Without that file it shows the version notes.
+  - The workshop's Glance design is gone. Essentials and Windows use the
+    dock's own page and items.
+
+Checked:
+  - tests/bar-fit.lua (new): 2048, 1280 and 800 wide on both edges, what
+    leaves, the trouble icons, a dock without tam-lets, the components.
+  - The input proofs of tam-pane 0.9.28 open the gear's page with a click,
+    the pointer and keys, on both edges and on a display 352 wide. The
+    Monitors proof now runs with the others.
+  - Pictures at 2048, 1280, 800 and 352 wide.
+  - make test, which includes the session tests.
+
+Not done:
+  - The installation does not write components.json yet (tam-bud).
+  - Fred has not tried it.

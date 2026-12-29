@@ -1,6 +1,6 @@
 {
   "title": "The dock",
   "kind": "graphical",
-  "about": "Three directions for the bar at the edge of the display, beside the one you have now. Each always shows Go, the workspaces, the date and time, the Tamlinux version and one System item. The dock you use every day is not touched. Its sound, network, Bluetooth and power controls use made-up data and change nothing.",
-  "designs": ["today", "essentials", "glance", "windows"]
+  "about": "Two other directions for the bar at the edge of the display, beside the one Tamlinux comes with. Each always shows Go, the workspaces, the date and time, the Tamlinux version and one System item. The dock you use every day is not touched. Its sound, network, Bluetooth and power controls use made-up data and change nothing.",
+  "designs": ["today", "essentials", "windows"]
 }

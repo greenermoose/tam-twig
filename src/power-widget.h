@@ -13,6 +13,8 @@ void power_stop(void);
 void power_update(tam_jtree *settings, bool enabled);
 bool power_visible(void);
 const char *power_label(void);
+/* The battery is in use and has 20% or less. */
+bool power_low(void);
 const char *power_tooltip(void);
 void power_refresh(void);
 void power_toggle_percentage(void);

@@ -62,9 +62,9 @@ exec %q "$@"
     return staged, bin_dir, menu_path, cwd, pane_log
 end
 
-S.test("staged prefix stock layout, multi-layout cycling, explorer toggle, Overflow, and both edges", function()
+S.test("staged prefix, multi-layout cycling, explorer toggle, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
-    local stock = P.read("data/dock-layout.json")
+    local stock = [[{"layout":{"left":["fred.workspaces","tamlinux.keyboard-layout","fred.keyboard"],"center":["fred.clock"]}}]]
     T.with_tempdir(function(runtime)
         local staged, bin_dir, menu_path, cwd, pane_log = stage_prefix(runtime, pane)
         local env = D.env()
@@ -126,7 +126,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"
             end, 5), "top-edge work areas did not appear")
 
-            -- Wide output keeps keyboard controls on the bar; narrow output uses Overflow.
+            -- Wide output keeps keyboard controls on the bar; the narrow one leaves them to the gear.
             T.ok(D.wait_until(function()
                 local log = P.read(env.TAMLINUX_DOCK_ROW_LOG)
                 return log:find("HEADLESS-1", 1, true) and log:find("HEADLESS-2", 1, true)

@@ -21,11 +21,6 @@ static inline atom_widget *dock_button_add(atom_widget *parent, const char *text
 	return button;
 }
 
-/* Progressive bar rows keep the center anchor plus the last keep other
- * controls in layout order. Fills kept[] for count controls; anchor ==
- * SIZE_MAX (or out of range) keeps no anchor. Pure: unit-tested. */
-void prog_keep(size_t count, size_t anchor, size_t keep, bool *kept);
-
 char **dock_closed_env(const char *const keys[]);
 char *dock_share_dir(const char *rel_path);
 char *dock_share_file(const char *rel_path);

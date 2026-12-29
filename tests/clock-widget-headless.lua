@@ -97,7 +97,7 @@ local function seed_feeds(config_home, cache_home)
     return clock_cache .. "/events.json"
 end
 
-S.test("staged prefix stock layout, live fetch/local.ics reactivity, Overflow, and both edges", function()
+S.test("staged prefix stock layout, live fetch/local.ics reactivity, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)
@@ -216,12 +216,12 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                 T.eq(call("shell", "hide", "fred.clock"), "ok")
             end
 
-            -- Verify narrow-output Overflow row choice logged
+            -- Verify narrow-output items leaving logged
             local rows = D.wait_until(function()
                 local text = read_opt(henv.TAMLINUX_DOCK_ROW_LOG)
                 if text and text:find("HEADLESS-2", 1, true) then return text end
             end, 5)
-            T.ok(rows, "narrow output did not log Overflow row choice")
+            T.ok(rows, "narrow output did not log items leaving")
 
             -- Switch to bottom edge and verify clock panel routing again
             T.eq(call("shell", "setBarPosition", "bottom"), "bottom")

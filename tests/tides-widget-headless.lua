@@ -31,7 +31,7 @@ local function seed_tides(runtime, state_home, cache_home)
     D.checked({ "chmod", "0600", state_home .. "/tamlinux/settings/tides.json", cache_home .. "/fred.tides/tides-cache.json" })
 end
 
-S.test("staged prefix stock layout, location/unit reload, weather fallback, Overflow, and both edges", function()
+S.test("staged prefix stock layout, location/unit reload, weather fallback, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)
@@ -87,7 +87,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"
             end, 5), "top-edge work areas did not appear")
 
-            -- Wide output keeps fred.tides on the bar; narrow output displaces it into Overflow.
+            -- Wide output keeps fred.tides on the bar; narrow output leaves it to the gear.
             T.ok(D.wait_until(function()
                 local log = P.read(env.TAMLINUX_DOCK_ROW_LOG)
                 return log:find("HEADLESS-1", 1, true) and log:find("HEADLESS-2", 1, true)

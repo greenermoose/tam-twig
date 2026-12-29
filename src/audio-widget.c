@@ -303,6 +303,12 @@ static struct audio_device *volume_sink(void)
 	return find_by_name(sinks, default_sink);
 }
 
+bool audio_muted(void)
+{
+	const struct audio_device *out = volume_sink();
+	return out && out->muted;
+}
+
 static struct audio_device *default_source_dev(void)
 {
 	return find_by_name(sources, default_source);

@@ -26,7 +26,7 @@ printf '%%s\n' "$*" >> %q
     return staged, menu_path, cwd, term_log
 end
 
-S.test("staged prefix stock layout, live probe, private cache, settings reload, Overflow, and both edges", function()
+S.test("staged prefix stock layout, live probe, private cache, settings reload, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)

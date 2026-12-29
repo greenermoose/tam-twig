@@ -11,6 +11,7 @@
 #include "audio-widget.h"
 #include "display-widget.h"
 #include "clipboard-history.h"
+#include "components-panel.h"
 #include "clipboard-panel.h"
 #include "disk-speedtest-panel.h"
 #include "dock-data.h"
@@ -26,6 +27,7 @@
 #include "notify-server.h"
 #include "notify-toast.h"
 #include "osd.h"
+#include "system-panel.h"
 #include "version-widget.h"
 
 #include <atom/atom.h>
@@ -49,15 +51,9 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { BAR_HEIGHT = 34, MENU_WIDTH = 400, MENU_HEIGHT = 500, OVERFLOW_WIDTH = 360, OVERLAY_INSET = 34,
+enum { BAR_HEIGHT = 34, MENU_WIDTH = 400, MENU_HEIGHT = 500, OVERLAY_INSET = 34,
 	MAX_OUTPUTS = 24, FILE_LIMIT = 262144 };
-enum { GROUP_LIMIT = 32, CONTROL_LIMIT = 3 * GROUP_LIMIT, OVERFLOW_COLS = 3 };
-enum { PROG_LEVELS = 2 };
-/* Progressive rows keep the anchor plus this many trailing controls in
- * layout order, widest first: the status end outlives left pins, so a
- * leading widget like weather still falls into Overflow on a narrow bar.
- * The Overflow button stays flush right so the bar-end seat click lands. */
-static const size_t prog_keeps[PROG_LEVELS] = { 5, 2 };
+enum { GROUP_LIMIT = 32, CONTROL_LIMIT = 3 * GROUP_LIMIT };
 
 enum { HOVER_OPEN_MS = 250, EPHEMERAL_GRACE_MS = 120 };
 
@@ -74,9 +70,7 @@ enum panel_kind {
 	PANEL_VERSION,
 	PANEL_NOTIFY,
 	PANEL_KEYBOARD_BOARD,
-#ifdef DOCK_DESIGNS
 	PANEL_SYSTEM,
-#endif
 	PANEL_APPLET, /* plus the enum applet */
 	PANEL_KIND_COUNT = PANEL_APPLET + APPLET_COUNT,
 };
@@ -91,18 +85,29 @@ struct panel_control {
 	enum panel_kind kind;
 };
 
-/* One full row, one compact anchor, and at most one full set per
- * progressive row. */
-enum { PANEL_CONTROL_LIMIT = CONTROL_LIMIT * (1 + PROG_LEVELS) + 1 + PROG_LEVELS + 3 };
+enum { ATTENTION_COUNT = 4 };
+/* What shows beside the gear only while something needs attention, unless
+ * the bar has the item itself. */
+static const struct {
+	const char *id;
+	enum panel_kind kind;
+} attention[ATTENTION_COUNT] = {
+	{ NOTIFY_ID, PANEL_NOTIFY },
+	{ POWER_ID, PANEL_POWER },
+	{ AUDIO_ID, PANEL_AUDIO },
+	{ NETWORK_ID, PANEL_NETWORK },
+};
+/* The layout's items, Go, the gear and its neighbors. A workshop's rows have
+ * their own. */
+enum { PANEL_CONTROL_LIMIT = CONTROL_LIMIT + ATTENTION_COUNT + 60 };
 
-/* The bar item that owns the open panel: a panel_kind, or one of these two,
- * which have no panel kind of their own. */
-enum { SELECT_OVERFLOW = PANEL_KIND_COUNT, SELECT_RECORDING };
+/* The bar item that owns the open panel: a panel_kind, or this one, which has
+ * no panel kind of its own. */
+enum { SELECT_RECORDING = PANEL_KIND_COUNT };
 
 struct dock {
 	struct menu_prompt *prompt;
-	bool revealed, frozen, centered;
-	int hover_timer;
+	bool frozen;
 	/* Hover-open: hovering a panel widget opens its panel as an
 	 * ephemeral popup with focus. A click or keypress inside pins it
 	 * (menu_ephemeral clears); moving out closes it after a grace
@@ -113,32 +118,21 @@ struct dock {
 	enum panel_kind hover_panel;
 	int selected;                 /* PANEL_NONE while nothing is open */
 	atom_widget *recording_button; /* for SELECT_RECORDING */
-	bool marked_overflow;         /* the selection is drawn on Overflow */
+	bool marked_system;           /* the gear stands in for the selected item */
+	bool from_system;             /* the open panel has a way back to the gear's page */
+	enum system_item picked;      /* where the keyboard goes on the way back */
 	struct atom_output_info output, menu_output;
 	atom_widget *window, *row, *menu, *gap_left, *gap_right, *center;
-	atom_widget *compact, *overflow_only, *shown;
-	atom_widget *compact_button, *only_button;
-	atom_widget *prog[PROG_LEVELS];
-	atom_widget *prog_buttons[PROG_LEVELS];
-	bool prog_kept[PROG_LEVELS][CONTROL_LIMIT];
+	atom_widget *shown; /* row, or a workshop's */
+	atom_widget *system, *attention[ATTENTION_COUNT];
 	atom_widget *bar_anchor, *clock_anchor;
-	bool keyboard_anchor_visible;
+	bool anchor_shown;
 	const char *controls[CONTROL_LIMIT];
 	atom_widget *control_widgets[CONTROL_LIMIT];
-	bool control_displaced[CONTROL_LIMIT];
-	size_t control_count, anchor_index, overflow_count;
+	bool control_displaced[CONTROL_LIMIT]; /* the bar has no room for it */
+	size_t control_count, anchor_index;
 	struct panel_control panels[PANEL_CONTROL_LIMIT];
 	size_t panel_count;
-	size_t applet_index;
-	size_t network_index;
-	size_t bluetooth_index;
-	size_t audio_index;
-	size_t display_index;
-	size_t tray_index;
-	size_t power_index;
-	size_t notify_index;
-	size_t keyboard_board_index;
-	size_t notes_index, clock_index;
 	atom_widget *menu_parent, *menu_body, *menu_scroller;
 	int menu_height, menu_x, menu_width; /* where and how wide the last popup was asked for */
 	char *menu_route;
@@ -266,10 +260,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&dock->prompt, menu_prompt_free);
 	dock->menu = dock->menu_parent = dock->menu_body = dock->menu_scroller = NULL;
 	dock->menu_height = 0;
-	dock->clock_index = dock->applet_index =
-		dock->network_index = dock->bluetooth_index =
-		dock->audio_index = dock->display_index = dock->tray_index =
-		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
+	dock->from_system = false;
 	dock->menu_search = NULL;
 	g_clear_pointer(&dock->menu_route, g_free);
 	open_menu = NULL;
@@ -287,15 +278,15 @@ static void menu_destroyed(atom_widget *widget, void *data)
 
 /* A workshop's trial build shows other rows; see dock-designs.h. */
 #ifdef DOCK_DESIGNS
-#define DESIGN_SYSTEM_ID "design.system"
+static const struct design *design_now(void);
 static void design_status_changed(void);
-static bool design_open(struct dock *dock, const struct atom_rect *rect, bool ephemeral);
-static bool design_open_named(struct dock *dock);
-static bool design_command(int argc, const char *const *argv, char *reply, size_t size);
-static bool versions_panel(struct dock *dock);
+static void design_show(struct dock *dock);
+static int design_width(void);
+#define PICK_SYSTEM_ITEM(item, dock) \
+	(design_now() ? design_now()->pick : pick_system_item)(item, dock)
 #else
-#define versions_panel(dock) false
 #define design_status_changed() ((void)0)
+#define PICK_SYSTEM_ITEM pick_system_item
 #define design_row(dock, width) ((atom_widget *)NULL)
 #endif
 
@@ -427,7 +418,7 @@ static void set_menu_route(struct dock *dock, const char *route)
 	go_menu_open(&target, route);
 	/* A popup opened for Go grows down to show a long section, and never
 	 * shrinks: its rail stays where it is. On a bar at the bottom it would grow
-	 * up and move the rail, so there it opens at full height. Overflow's popup
+	 * up and move the rail, so there it opens at full height. The gear's popup
 	 * is narrower and is fitted to hold Go. */
 	if (dock->menu_parent != dock->menu)
 		return;
@@ -481,10 +472,6 @@ static bool register_menu(struct dock *dock)
 		return false;
 	}
 	note_menu_output(dock);
-	dock->clock_index = dock->applet_index =
-		dock->network_index = dock->bluetooth_index =
-		dock->audio_index = dock->display_index = dock->tray_index =
-		dock->power_index = dock->notify_index = dock->keyboard_board_index = SIZE_MAX;
 	open_menu = dock;
 	dock->frozen = true;
 	dock->menu_parent = dock->menu;
@@ -839,14 +826,10 @@ static bool open_prompt_menu(tam_jtree *payload, const char *focused)
 	return true;
 }
 
-static void show_go(atom_widget *widget, void *data)
-{
-	(void)widget;
-	struct dock *dock = data;
-	set_menu_route(dock, "");
-}
-
 static GDesktopAppInfo *pin_info(const char *id);
+
+static bool popup_key_filter(atom_widget *window, uint32_t code,
+	unsigned mods, const char *keysym, bool pressed, void *data);
 
 static const char recording_route[] = "trigger.capture.screenrecord";
 
@@ -856,16 +839,6 @@ static void show_recording(atom_widget *widget, void *data)
 	struct dock *dock = data;
 	if (open_menu == dock && member(menu_data, recording_route))
 		set_menu_route(dock, recording_route);
-}
-
-static void show_overflow(struct dock *dock, size_t focus_index);
-
-static void back_from_notes(atom_widget *widget, void *data)
-{
-	(void)widget;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->notes_index);
 }
 
 static int version_notes_width(const struct dock *dock)
@@ -879,28 +852,6 @@ static int version_notes_width(const struct dock *dock)
 		avail_h = MAX(200, out->height / sc - BAR_HEIGHT - 24);
 	}
 	return version_notes_preferred_width(avail_w, avail_h);
-}
-
-static void show_overflow_notes(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->notes_index = GPOINTER_TO_UINT(atom_data_get(button));
-	atom_del(dock->menu_body);
-	atom_widget *col = atom_box_add(dock->menu_parent ? dock->menu_parent : dock->menu,
-		ATOM_VERTICAL);
-	dock->menu_body = col;
-	if (col)
-		atom_expand(col, 1, 1);
-	atom_box_padding_set(col, 8);
-	atom_box_spacing_set(col, 4);
-	atom_widget *back = col ? atom_button_add(col, "Back to Overflow") : NULL;
-	if (!back || atom_on(back, ATOM_CLICKED, back_from_notes, dock) != 0 ||
-	    !version_notes_panel(col)) {
-		close_menu();
-		return;
-	}
-	fit_popup(dock, version_notes_width(dock));
-	atom_focus(back);
 }
 
 static void show_bar_notes(atom_widget *button, void *data)
@@ -981,28 +932,11 @@ static atom_widget *replace_popup_body(struct dock *dock)
 	return col;
 }
 
-static void back_to_clock_actions(atom_widget *button, void *data);
-static void back_to_clock_row(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->clock_index);
-}
-
-static atom_widget *clock_action(atom_widget *col, const char *text, atom_cb cb, struct dock *dock)
-{
-	atom_widget *button = atom_button_add(col, text);
-	return button && atom_on(button, ATOM_CLICKED, cb, dock) == 0 ? button : NULL;
-}
-
 static void show_timezone_page(struct dock *dock)
 {
 	atom_widget *col = replace_popup_body(dock);
 	if (col)
 		atom_expand(col, 1, 1);
-	if (col && dock->clock_index != SIZE_MAX)
-		clock_action(col, "Back to Clock", back_to_clock_actions, dock);
 	atom_widget *page = col ? atom_box_add(col, ATOM_VERTICAL) : NULL;
 	if (page)
 		atom_expand(page, 1, 1);
@@ -1012,58 +946,10 @@ static void show_timezone_page(struct dock *dock)
 		fit_popup(dock, MENU_WIDTH);
 }
 
-static bool open_calendar(struct dock *dock, int x, bool ephemeral, size_t back_index);
-
-static void overflow_calendar(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	open_calendar(dock, dock->menu_x, false, dock->clock_index);
-}
-
-static void overflow_timezone(atom_widget *button, void *data)
-{
-	(void)button;
-	show_timezone_page(data);
-}
-
-static void overflow_cycle(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	if (!cycle_clock() && open_menu == dock)
-		atom_label_add(dock->menu_body, "Could not save clock format");
-	else if (open_menu == dock)
-		back_to_clock_row(NULL, dock);
-}
-
-static void back_to_clock_actions(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_widget *col = replace_popup_body(dock);
-	if (!col) {
-		close_menu();
-		return;
-	}
-	clock_action(col, "Back to Overflow", back_to_clock_row, dock);
-	atom_widget *calendar = clock_action(col, "Calendar", overflow_calendar, dock);
-	clock_action(col, "Cycle format", overflow_cycle, dock);
-	clock_action(col, "Set timezone", overflow_timezone, dock);
-	atom_focus(calendar);
-}
-
-static void overflow_clock(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->clock_index = GPOINTER_TO_UINT(atom_data_get(button));
-	back_to_clock_actions(NULL, dock);
-}
-
 /* Ask an applet for its panel with its left edge at x, or centered below 0.
- * back_index is the Overflow tile it was opened from, or SIZE_MAX. */
+ * from_system gives it a way back to the gear's page. */
 static bool open_applet(struct dock *dock, enum applet applet, int x,
-	bool ephemeral, size_t back_index)
+	bool ephemeral, bool from_system)
 {
 	close_menu();
 	const struct applet_place place = {
@@ -1073,7 +959,7 @@ static bool open_applet(struct dock *dock, enum applet applet, int x,
 		.bar = BAR_HEIGHT,
 		.gap = exclusive ? 0 : BAR_HEIGHT,
 		.hover = ephemeral,
-		.back = back_index != SIZE_MAX,
+		.back = from_system,
 	};
 	if (!applet_open(applet, &place))
 		return false;
@@ -1082,250 +968,101 @@ static bool open_applet(struct dock *dock, enum applet applet, int x,
 	dock->frozen = true;
 	dock->menu_ephemeral = ephemeral;
 	dock->popup_inside = false;
-	dock->applet_index = back_index;
-	select_item(dock, back_index != SIZE_MAX ? SELECT_OVERFLOW :
-		applet == APPLET_CALENDAR ? (int)PANEL_CLOCK : (int)(PANEL_APPLET + applet));
+	select_item(dock, from_system ? PANEL_SYSTEM :
+		applet == APPLET_CALENDAR ? PANEL_CLOCK : PANEL_APPLET + applet);
 	return true;
 }
 
 /* The clock's panel is the calendar applet's. */
-static bool open_calendar(struct dock *dock, int x, bool ephemeral, size_t back_index)
+static bool open_calendar(struct dock *dock, int x, bool ephemeral)
 {
 	clock_refresh_on_open();
-	return open_applet(dock, APPLET_CALENDAR, x, ephemeral, back_index);
+	return open_applet(dock, APPLET_CALENDAR, x, ephemeral, false);
 }
 
-static void overflow_applet(atom_widget *button, void *data)
+/* Opened by name, a panel is a card in an overlay. That does not follow its
+ * content the way a popup does. */
+static void size_card(struct dock *dock, int width, int height)
 {
-	struct dock *dock = data;
-	const size_t index = GPOINTER_TO_UINT(atom_data_get(button));
-	open_applet(dock, applet_find(dock->controls[index]), dock->menu_x, false, index);
+	if (dock->menu_parent != dock->menu)
+		atom_min_size(dock->menu_parent, width, height);
 }
 
-static void back_from_network(atom_widget *button, void *data)
+/* All of a scrolled page, or as much as the display has room for. */
+static void fit_card(struct dock *dock, atom_widget *page, int width)
+{
+	const long px = MAX(1, atom_widget_px(dock->window, 1000));
+	const long room = dock->menu_output.height * 1000L / px - BAR_HEIGHT;
+	const long need = atom_widget_content_height(page, (int)((width - 16) * px / 1000)) *
+		1000L / px + 17;
+	size_card(dock, width, (int)MIN(need, room));
+}
+
+static void show_system(struct dock *dock);
+
+static void back_to_system(atom_widget *button, void *data)
+{
+	(void)button;
+	show_system(data);
+}
+
+/* A new page in the open panel. from_system puts the way back on top. */
+static atom_widget *panel_page(struct dock *dock, bool from_system)
+{
+	atom_widget *col = replace_popup_body(dock);
+	if (!col)
+		return NULL;
+	atom_expand(col, 1, 1);
+	dock->from_system = from_system;
+	if (from_system) {
+		atom_widget *back = dock_button_add(col, "Back to System", back_to_system, dock);
+		size_card(dock, MENU_WIDTH, MENU_HEIGHT);
+		atom_focus(back);
+	}
+	return col;
+}
+
+static void arrange_displays(atom_widget *button, void *data)
 {
 	(void)button;
 	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->network_index);
+	open_applet(dock, APPLET_MONITOR, dock->menu_x, false, dock->from_system);
 }
 
-static void show_network(struct dock *dock)
+static bool fill_panel(struct dock *dock, atom_widget *col, enum panel_kind kind)
 {
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->network_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_network, dock);
+	switch (kind) {
+	case PANEL_NETWORK: return network_panel(col, close_menu);
+	case PANEL_BLUETOOTH: return bluetooth_panel(col, close_menu);
+	case PANEL_AUDIO: return audio_panel(col, close_menu);
+	case PANEL_DISPLAY:
+		return (!applets_installed() ||
+			dock_button_add(col, "Arrange displays", arrange_displays, dock)) &&
+			display_panel(col, close_menu);
+	case PANEL_TRAY: return tray_panel(col, close_menu);
+	case PANEL_POWER: return power_panel(col, close_menu);
+	case PANEL_NOTIFY: return notify_panel(col, close_menu);
+	case PANEL_KEYBOARD_BOARD: return keyboard_board_panel(col, dock->menu, close_menu);
+	default: return false;
 	}
-	if (!col || !network_panel(col, close_menu))
+}
+
+static void show_panel(struct dock *dock, enum panel_kind kind, bool from_system)
+{
+	atom_widget *col = panel_page(dock, from_system);
+	if (!col || !fill_panel(dock, col, kind))
 		close_menu();
 	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_network(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->network_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_network(dock);
-}
-
-static void back_from_bluetooth(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->bluetooth_index);
-}
-
-static void show_bluetooth(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->bluetooth_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_bluetooth, dock);
-	}
-	if (!col || !bluetooth_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_bluetooth(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->bluetooth_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_bluetooth(dock);
-}
-
-static void back_from_audio(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->audio_index);
-}
-
-static void show_audio(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->audio_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_audio, dock);
-	}
-	if (!col || !audio_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_audio(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->audio_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_audio(dock);
-}
-
-
-static void back_from_display(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->display_index);
-}
-
-static void show_display(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->display_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_display, dock);
-	}
-	if (!col || !display_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_display(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->display_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_display(dock);
-}
-
-static void back_from_tray(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->tray_index);
-}
-
-static void show_tray(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->tray_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_tray, dock);
-	}
-	if (!col || !tray_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
+		fit_popup(dock, kind == PANEL_KEYBOARD_BOARD ? 0 : MENU_WIDTH);
 }
 
 static void show_tray_menu(struct dock *dock, size_t index)
 {
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->tray_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_tray, dock);
-	}
+	atom_widget *col = panel_page(dock, dock->from_system);
 	if (!col || !tray_menu_panel(col, close_menu, index))
 		close_menu();
 	else
 		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_tray(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->tray_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_tray(dock);
-}
-
-static void back_from_power(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->power_index);
-}
-
-static void show_power(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->power_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_power, dock);
-	}
-	if (!col || !power_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void back_from_notify(atom_widget *button, void *data)
-{
-	(void)button;
-	struct dock *dock = data;
-	atom_del(dock->menu_body);
-	show_overflow(dock, dock->notify_index);
-}
-
-static void show_notify(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->notify_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_notify, dock);
-	}
-	if (!col || !notify_panel(col, close_menu))
-		close_menu();
-	else
-		fit_popup(dock, MENU_WIDTH);
-}
-
-static void overflow_notify(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->notify_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_notify(dock);
-}
-
-static void overflow_power(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->power_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_power(dock);
 }
 
 static bool tray_open_popup(void *data, atom_widget *anchor, int x)
@@ -1340,7 +1077,8 @@ static bool tray_open_popup(void *data, atom_widget *anchor, int x)
 
 static void tray_ui_show(void *data)
 {
-	show_tray(data);
+	struct dock *dock = data;
+	show_panel(dock, PANEL_TRAY, dock->from_system);
 }
 
 static void tray_ui_menu(void *data, size_t index)
@@ -1348,36 +1086,127 @@ static void tray_ui_menu(void *data, size_t index)
 	show_tray_menu(data, index);
 }
 
-static void back_from_keyboard_board(atom_widget *button, void *data)
+static void show_keys(atom_widget *button, void *data)
+{
+	(void)button;
+	show_panel(data, PANEL_KEYBOARD_BOARD, true);
+}
+
+static bool keyboard_page(struct dock *dock, atom_widget *col)
+{
+	atom_style(atom_label_add(col, "Keyboard"), "title");
+	if (!keyboard_layout_visible())
+		atom_style(atom_label_add(col, "One layout is set up."), "muted");
+	return keyboard_layout_add(col, true) &&
+		dock_button_add(col, "Show the keys and their shortcuts", show_keys, dock);
+}
+
+/* The panel of an item on the gear's page, unless an applet draws it. */
+static bool fill_system_item(struct dock *dock, atom_widget *col, enum system_item item)
+{
+	static const enum panel_kind kinds[SYSTEM_ITEMS] = {
+		[SYSTEM_NETWORK] = PANEL_NETWORK, [SYSTEM_BLUETOOTH] = PANEL_BLUETOOTH,
+		[SYSTEM_SOUND] = PANEL_AUDIO, [SYSTEM_DISPLAY] = PANEL_DISPLAY,
+		[SYSTEM_NOTIFY] = PANEL_NOTIFY, [SYSTEM_TRAY] = PANEL_TRAY,
+		[SYSTEM_POWER] = PANEL_POWER,
+	};
+	return item == SYSTEM_KEYBOARD ? keyboard_page(dock, col) :
+		fill_panel(dock, col, kinds[item]);
+}
+
+static void pick_system_item(enum system_item item, void *data)
+{
+	struct dock *dock = data;
+	dock->picked = item;
+	const int applet = system_item_applet(item);
+	if (applet >= 0) {
+		open_applet(dock, applet, dock->menu_x, false, true);
+		return;
+	}
+	atom_widget *col = panel_page(dock, true);
+	if (!col || !fill_system_item(dock, col, item))
+		close_menu();
+	else
+		fit_popup(dock, MENU_WIDTH);
+}
+
+static int system_width(const struct dock *dock);
+static void show_version_notes_panel(struct dock *dock, bool from_system);
+
+static void calendar_from_system(atom_widget *button, void *data)
 {
 	(void)button;
 	struct dock *dock = data;
-	atom_del(dock->menu_body);
+	clock_refresh_on_open();
+	open_applet(dock, APPLET_CALENDAR, dock->menu_x, false, true);
+}
+
+static void version_from_system(atom_widget *button, void *data)
+{
+	(void)button;
+	show_version_notes_panel(data, true);
+}
+
+static bool left_the_bar(const struct dock *dock, const char *id)
+{
+	for (size_t i = 0; i < dock->control_count; i++)
+		if (dock->control_displaced[i] && !strcmp(dock->controls[i], id))
+			return true;
+	return false;
+}
+
+static void watch_display(void);
+
+/* The gear's page. It has every control, and whatever the bar has no room
+ * for. */
+static void show_system(struct dock *dock)
+{
+#ifdef DOCK_DESIGNS
+	if (design_now()) {
+		design_show(dock);
+		return;
+	}
+#endif
+	/* The keyboard's page has a filter of its own. */
 	if (dock->menu)
 		atom_win_key_filter_set(dock->menu, popup_key_filter, dock);
-	show_overflow(dock, dock->keyboard_board_index);
-}
-
-static void show_keyboard_board(struct dock *dock)
-{
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
-	if (col && dock->keyboard_board_index != SIZE_MAX) {
-		atom_widget *back = atom_button_add(col, "Back to Overflow");
-		atom_on(back, ATOM_CLICKED, back_from_keyboard_board, dock);
-	}
-	if (!col || !keyboard_board_panel(col, dock->menu, close_menu))
+	atom_widget *col = panel_page(dock, false);
+	bool extra[SYSTEM_ITEMS] = {0};
+	for (size_t i = SYSTEM_WEATHER; i < SYSTEM_ITEMS; i++)
+		extra[i] = left_the_bar(dock, applet_id(system_item_applet(i)));
+	size_card(dock, system_width(dock), 0);
+	/* Taller than a small display, it scrolls; the keyboard goes along. */
+	atom_widget *scroller = col ? atom_scroller_add(col) : NULL;
+	atom_widget *page = scroller ? atom_box_add(scroller, ATOM_VERTICAL) : NULL;
+	atom_expand(scroller, 1, 1);
+	atom_box_padding_set(page, 0);
+	atom_box_spacing_set(page, 4);
+	if (!page || !system_panel(page, system_width(dock), extra, dock->picked, pick_system_item, dock)) {
 		close_menu();
-	else
-		fit_popup(dock, 0);
-}
-
-static void overflow_keyboard_board(atom_widget *button, void *data)
-{
-	struct dock *dock = data;
-	dock->keyboard_board_index = GPOINTER_TO_UINT(atom_data_get(button));
-	show_keyboard_board(dock);
+		return;
+	}
+	for (size_t i = 0; i < dock->control_count; i++) {
+		const char *id = dock->controls[i];
+		if (dock->control_displaced[i] && !strcmp(id, "fred.clock"))
+			system_panel_button(clock_label(), "Calendar", calendar_from_system, dock);
+		if (dock->control_displaced[i] && !strcmp(id, "fred.tamversion"))
+			system_panel_button("Tamlinux version", "Version", version_from_system, dock);
+		GDesktopAppInfo *app = dock->control_displaced[i] ? pin_info(id) : NULL;
+		if (!app)
+			continue;
+		const char *name = g_app_info_get_display_name(G_APP_INFO(app));
+		system_panel_button(name, name, desktop_launch, (void *)(id + 4));
+		g_object_unref(app);
+	}
+	/* Recording, reminder, night light, silence and stay awake. */
+	atom_widget *line = atom_box_add(page, ATOM_HORIZONTAL);
+	atom_style(line, "card");
+	atom_box_padding_set(line, 4);
+	bar_widgets_add(line, "tamlinux.indicators", "", NULL, show_recording, dock);
+	bar_widgets_refresh(true);
+	watch_display();
+	fit_popup(dock, system_width(dock));
+	fit_card(dock, page, system_width(dock));
 }
 
 static atom_widget *register_panel(struct dock *dock, atom_widget *widget,
@@ -1417,195 +1246,6 @@ static bool control_wanted(struct dock *dock, size_t index)
 	return applet < 0 || applet_visible(applet);
 }
 
-static const struct {
-	const char *glyph, *title;
-} applet_tiles[APPLET_COUNT] = {
-	[APPLET_WEATHER] = { "\xf3\xb0\x8c\x99", "Weather" }, /* 󰌙 */
-	[APPLET_TIDES] = { "\xf3\xb0\x8e\x8c", "Tides" }, /* 󰎌 */
-	[APPLET_AGENTS] = { "\xf3\xb1\x9a\xa3", "Agents" },
-	[APPLET_SYSINFO] = { "\xf3\xb0\x8d\x9b", "System" },
-	[APPLET_MONITOR] = { "\xf3\xb0\x8d\xb9", "Monitors" }, /* 󰍹 */
-};
-
-static const char *overflow_glyph_for(const char *id)
-{
-	int applet = applet_find(id);
-	/* Outside its own tile the monitor shows the display glyph. */
-	if (applet >= 0 && applet != APPLET_MONITOR)
-		return applet_tiles[applet].glyph;
-	if (!strcmp(id, "fred.clock"))
-		return "\xf3\xb0\xa5\x94"; /* 󰥔 */
-	if (!strcmp(id, NETWORK_ID))
-		return network_label();
-	if (!strcmp(id, BLUETOOTH_ID))
-		return bluetooth_label();
-	if (!strcmp(id, AUDIO_ID))
-		return audio_label();
-	if (!strcmp(id, DISPLAY_ID) || applet == APPLET_MONITOR)
-		return display_label();
-	if (!strcmp(id, TRAY_ID))
-		return tray_label();
-	if (!strcmp(id, POWER_ID))
-		return power_label();
-	if (!strcmp(id, NOTIFY_ID))
-		return notify_label();
-	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
-		return "\xf3\xb0\x8c\x8c"; /* 󰌌 */
-	if (!strcmp(id, KEYBOARD_EXPLORER_ID))
-		return "\xf3\xb0\x8c\x8c"; /* 󰌌 */
-	if (!strcmp(id, "fred.tamversion"))
-		return "\xf3\xb0\x8f\x9b"; /* 󰏛 */
-	if (!strcmp(id, "fred.workspaces") || !strcmp(id, "tamlinux.indicators"))
-		return "\xf3\xb0\x82\x95"; /* 󰂕 */
-	return "\xf3\xb0\x84\x9a"; /* 󰄚 */
-}
-
-static atom_widget *overflow_tile_add(atom_widget *cell, const char *glyph,
-	const char *title, atom_cb cb, void *data)
-{
-	atom_box_padding_set(cell, 6);
-	atom_box_spacing_set(cell, 2);
-	atom_widget *button = atom_button_add(cell, glyph);
-	if (!button || (cb && atom_on(button, ATOM_CLICKED, cb, data) != 0)) {
-		atom_del(button);
-		return NULL;
-	}
-	atom_style(button, "flat");
-	atom_min_size(button, 64, 48);
-	atom_expand(button, 1, 0);
-	if (title && *title) {
-		atom_widget *label = atom_label_add(cell, title);
-		atom_style(label, "small");
-	}
-	return button;
-}
-
-static atom_widget *overflow_cell(atom_widget *table, size_t slot)
-{
-	return atom_table_cell_add(table, slot % OVERFLOW_COLS, slot / OVERFLOW_COLS, 1, 1);
-}
-
-static void overflow_focus_tile(atom_widget *button, size_t index, size_t focus_index)
-{
-	if (!button)
-		return;
-	atom_data_set(button, GUINT_TO_POINTER((unsigned)index));
-	if (index == focus_index)
-		atom_focus(button);
-}
-
-/* True when control index already has a bar button in the shown row, so
- * the Overflow grid lists only the displaced controls. */
-static bool control_shown(struct dock *dock, size_t index)
-{
-	if (dock->shown == dock->compact && index == dock->anchor_index)
-		return true;
-	for (size_t l = 0; l < PROG_LEVELS; l++)
-		if (dock->shown == dock->prog[l] && dock->prog_kept[l][index])
-			return true;
-	return false;
-}
-
-static bool prog_overflow_hit(struct dock *dock, atom_widget *hit)
-{
-	for (size_t l = 0; l < PROG_LEVELS; l++)
-		if (hit == dock->prog_buttons[l])
-			return true;
-	return false;
-}
-
-static void show_overflow(struct dock *dock, size_t focus_index)
-{
-	size_t tiles = 0;
-	for (size_t i = 0; i < dock->control_count; i++) {
-		if (control_shown(dock, i))
-			continue;
-		if (control_wanted(dock, i))
-			tiles++;
-	}
-	size_t grid_rows = tiles ? (tiles + OVERFLOW_COLS - 1) / OVERFLOW_COLS : 1;
-
-	atom_widget *col = atom_box_add(dock->menu_parent ? dock->menu_parent : dock->menu,
-		ATOM_VERTICAL);
-	dock->menu_body = col;
-	atom_box_padding_set(col, 8);
-	atom_box_spacing_set(col, 8);
-	atom_widget *go = atom_button_add(col, "Go");
-	atom_widget *scroller = atom_scroller_add(col);
-	atom_widget *table = atom_table_add(scroller, OVERFLOW_COLS, grid_rows);
-	if (!go || !table || atom_on(go, ATOM_CLICKED, show_go, dock) != 0) {
-		close_menu();
-		return;
-	}
-	atom_focus(go);
-	atom_expand(go, 1, 0);
-	atom_expand(scroller, 1, 1);
-	atom_table_spacing_set(table, 4, 8);
-	for (size_t c = 0; c < OVERFLOW_COLS; c++)
-		atom_table_column_expand_set(table, c, 1);
-
-	size_t slot = 0;
-	for (size_t i = 0; i < dock->control_count; i++) {
-		if (control_shown(dock, i))
-			continue;
-		if (!control_wanted(dock, i))
-			continue;
-		const char *id = dock->controls[i];
-		atom_widget *cell = overflow_cell(table, slot++);
-		if (!cell)
-			continue;
-		atom_widget *button = NULL;
-		if (!strcmp(id, "fred.clock")) {
-			button = overflow_tile_add(cell, overflow_glyph_for(id),
-				clock_label(), overflow_clock, dock);
-		} else if (applet_find(id) >= 0) {
-			button = overflow_tile_add(cell, applet_tiles[applet_find(id)].glyph,
-				applet_tiles[applet_find(id)].title, overflow_applet, dock);
-		} else if (!strcmp(id, NETWORK_ID)) {
-			button = overflow_tile_add(cell, network_label(), "Network",
-				overflow_network, dock);
-		} else if (!strcmp(id, BLUETOOTH_ID)) {
-			button = overflow_tile_add(cell, bluetooth_label(), "Bluetooth",
-				overflow_bluetooth, dock);
-		} else if (!strcmp(id, AUDIO_ID)) {
-			button = overflow_tile_add(cell, audio_label(), "Audio",
-				overflow_audio, dock);
-		} else if (!strcmp(id, DISPLAY_ID)) {
-			button = overflow_tile_add(cell, display_label(), "Display",
-				overflow_display, dock);
-		} else if (!strcmp(id, TRAY_ID)) {
-			button = overflow_tile_add(cell, tray_label(), "Tray",
-				overflow_tray, dock);
-		} else if (!strcmp(id, POWER_ID)) {
-			button = overflow_tile_add(cell, power_label(), "Power",
-				overflow_power, dock);
-		} else if (!strcmp(id, NOTIFY_ID)) {
-			button = overflow_tile_add(cell, notify_label(), "Notifications",
-				overflow_notify, dock);
-		} else if (!strcmp(id, KEYBOARD_LAYOUT_ID)) {
-			button = keyboard_layout_add(cell, true);
-		} else if (!strcmp(id, KEYBOARD_EXPLORER_ID)) {
-			button = overflow_tile_add(cell, overflow_glyph_for(id), "Keyboard",
-				overflow_keyboard_board, dock);
-		} else if (!strcmp(id, "fred.tamversion")) {
-			button = overflow_tile_add(cell, overflow_glyph_for(id), "Version",
-				show_overflow_notes, dock);
-		} else if (bar_widgets_supported(id)) {
-			bar_widgets_add(cell, id, dock->output.name, NULL, NULL,
-				show_recording, dock);
-		} else {
-			GDesktopAppInfo *app = pin_info(id);
-			if (app) {
-				const char *name = g_app_info_get_display_name(G_APP_INFO(app));
-				button = overflow_tile_add(cell, overflow_glyph_for(id), name,
-					desktop_launch, (void *)(id + 4));
-				g_object_unref(app);
-			}
-		}
-		overflow_focus_tile(button, i, focus_index);
-	}
-}
-
 /* Popups grow rightward from the anchor's left edge, so start the anchor
  * half a popup left of the widget's center. The compositor slides it back
  * on screen near an output edge. Coordinates are logical pixels. */
@@ -1633,7 +1273,6 @@ static struct panel_control hit_panel_widget(const struct dock *dock, atom_widge
  * callers pass ephemeral with a centered anchor; clicks pass through the
  * press position. Tray opens only from hover: clicks stay with the tray's
  * own icon handling. */
-static void show_version_notes_panel(struct dock *dock);
 static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle);
 
@@ -1707,9 +1346,25 @@ static void popup_hover(atom_widget *window, bool inside, void *data)
 		panel_hovered(dock, inside);
 }
 
-/* A popup needs input of the dock's own, and a click on an applet's Back button
- * is the applet's. Draw Overflow as a shortcut draws a panel, at the row's end. */
-static bool open_overflow_overlay(struct dock *dock)
+static int bar_width(const struct dock *dock)
+{
+	return (int)((long)atom_geometry(dock->window).w * 1000 /
+		MAX(1, atom_widget_px(dock->window, 1000)));
+}
+
+static int system_width(const struct dock *dock)
+{
+#ifdef DOCK_DESIGNS
+	if (design_now())
+		return design_width();
+#endif
+	return MIN(SYSTEM_WIDTH, bar_width(dock));
+}
+
+/* The gear's page as an overlay at the end of the bar. A popup needs input of
+ * the dock's own: a key has none, and a click on an applet's Back button is
+ * the applet's. */
+static bool open_system_overlay(struct dock *dock)
 {
 	close_menu();
 	if (!open_overlay(dock))
@@ -1721,15 +1376,17 @@ static bool open_overflow_overlay(struct dock *dock)
 	}
 	atom_style(card, "card");
 	atom_box_padding_set(card, 0);
-	atom_min_size(card, OVERFLOW_WIDTH, MENU_HEIGHT);
 	atom_expand(card, 1, 1);
 	atom_align(card, ATOM_END, bottom ? ATOM_END : ATOM_START);
 	dock->menu_parent = card;
+	/* An applet's panel opened from here goes to the same end. */
+	dock->menu_x = bar_width(dock);
 	return true;
 }
 
 static void applet_panel_changed(enum applet applet, enum applet_panel state)
 {
+	(void)applet;
 	struct dock *dock = applet_dock;
 	if (!dock)
 		return;
@@ -1747,20 +1404,13 @@ static void applet_panel_changed(enum applet applet, enum applet_panel state)
 		dock->menu_ephemeral = false;
 		break;
 	case APPLET_BACK: {
-		size_t tile = dock->applet_index;
 		applet_panel_gone();
 		const struct atom_rect anchor = {dock->menu_x, 0, 1, BAR_HEIGHT};
-		if (!open_popup_sized(dock, dock->window, &anchor, OVERFLOW_WIDTH, false) &&
-		    !open_overflow_overlay(dock))
+		if (!open_popup_sized(dock, dock->window, &anchor, system_width(dock), false) &&
+		    !open_system_overlay(dock))
 			break;
-		select_item(dock, SELECT_OVERFLOW);
-		if (applet == APPLET_CALENDAR) {
-			/* Back to Clock: its actions, inside Overflow. */
-			dock->clock_index = tile;
-			back_to_clock_actions(NULL, dock);
-		} else {
-			show_overflow(dock, tile);
-		}
+		select_item(dock, PANEL_SYSTEM);
+		show_system(dock);
 		break;
 	}
 	}
@@ -1836,7 +1486,7 @@ static bool open_panel_of(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle)
 {
 	if (is_applet(panel.kind)) {
-		open_applet(dock, panel.kind - PANEL_APPLET, rect->x, ephemeral, SIZE_MAX);
+		open_applet(dock, panel.kind - PANEL_APPLET, rect->x, ephemeral, false);
 		return true;
 	}
 	switch (panel.kind) {
@@ -1851,54 +1501,34 @@ static bool open_panel_of(struct dock *dock, struct panel_control panel,
 	}
 	case PANEL_CLOCK:
 		if (!middle)
-			open_calendar(dock, centered_under(panel.widget, rect->x)->x,
-				ephemeral, SIZE_MAX);
+			open_calendar(dock, centered_under(panel.widget, rect->x)->x, ephemeral);
 		else if (open_popup(dock, dock->window, centered_under(panel.widget, rect->x),
 		    ephemeral))
 			show_timezone_page(dock);
 		return true;
 	case PANEL_TRAY:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_tray(dock);
-		return true;
 	case PANEL_NETWORK:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_network(dock);
-		return true;
 	case PANEL_BLUETOOTH:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_bluetooth(dock);
-		return true;
 	case PANEL_AUDIO:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_audio(dock);
-		return true;
 	case PANEL_DISPLAY:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_display(dock);
-		return true;
 	case PANEL_NOTIFY:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_notify(dock);
-		return true;
 	case PANEL_POWER:
-		if (open_popup(dock, dock->window, rect, ephemeral))
-			show_power(dock);
-		return true;
 	case PANEL_KEYBOARD_BOARD:
-		if (!middle && open_popup(dock, dock->window, rect, ephemeral))
-			show_keyboard_board(dock);
+		if (open_popup(dock, dock->window, rect, ephemeral))
+			show_panel(dock, panel.kind, false);
 		return true;
 	case PANEL_VERSION:
 		if (!middle &&
 		    open_popup_sized(dock, dock->window, rect,
 		    version_notes_width(dock), ephemeral))
-			show_version_notes_panel(dock);
+			show_version_notes_panel(dock, false);
 		return true;
-#ifdef DOCK_DESIGNS
 	case PANEL_SYSTEM:
-		return design_open(dock, rect, ephemeral);
-#endif
+		if (open_popup_sized(dock, dock->window, rect, system_width(dock), ephemeral)) {
+			dock->picked = SYSTEM_NETWORK;
+			show_system(dock);
+		}
+		return true;
 	case PANEL_NONE:
 	case PANEL_APPLET:
 	case PANEL_KIND_COUNT:
@@ -2024,11 +1654,9 @@ static bool bar_press(atom_widget *hit, int x, int y,
 		if (button == ATOM_POINTER_MIDDLE)
 			return false;
 		return bar_open_panel(dock, panel, &anchor, false, false);
-#ifdef DOCK_DESIGNS
 	case PANEL_SYSTEM:
 		return button == ATOM_POINTER_MIDDLE ||
 			bar_open_panel(dock, panel, &anchor, false, false);
-#endif
 	case PANEL_NONE:
 	case PANEL_TRAY:
 	case PANEL_APPLET:
@@ -2037,14 +1665,6 @@ static bool bar_press(atom_widget *hit, int x, int y,
 	}
 	if (button == ATOM_POINTER_MIDDLE)
 		return false;
-	if (hit == dock->compact_button || hit == dock->only_button ||
-	    prog_overflow_hit(dock, hit)) {
-		if (open_popup_sized(dock, hit, &anchor, OVERFLOW_WIDTH, false)) {
-			show_overflow(dock, SIZE_MAX);
-			select_item(dock, SELECT_OVERFLOW);
-		}
-		return true;
-	}
 	if (bar_widgets_recording_idle(hit)) {
 		if (member(menu_data, recording_route) &&
 		    open_popup_sized(dock, hit, &anchor, GO_MENU_WIDTH, false)) {
@@ -2079,8 +1699,13 @@ static GDesktopAppInfo *pin_info(const char *id)
 	return g_desktop_app_info_new(id + 4);
 }
 
+/* The gear, the last item of the bar, and beside it what needs attention. */
+static atom_widget *add_system(struct dock *dock, atom_widget *row);
+
 static atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 {
+	if (!strcmp(id, SYSTEM_ID))
+		return dock->system ? NULL : add_system(dock, row);
 	if (!strcmp(id, KEYBOARD_LAYOUT_ID))
 		return keyboard_layout_add(row, false);
 	if (!strcmp(id, KEYBOARD_EXPLORER_ID))
@@ -2174,7 +1799,7 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 	}
 	if (bar_widgets_supported(id)) {
 		atom_widget *group = bar_widgets_add(row, id, dock->output.name,
-			&dock->revealed, &dock->frozen, show_recording, dock);
+			&dock->frozen, show_recording, dock);
 		if (group)
 			atom_data_set(group, dock);
 		return group;
@@ -2185,6 +1810,21 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 	atom_widget *pin = add_app(row, id + 4, g_app_info_get_display_name(G_APP_INFO(app)));
 	g_object_unref(app);
 	return pin;
+}
+
+static atom_widget *add_system(struct dock *dock, atom_widget *row)
+{
+	for (size_t i = 0; i < ATTENTION_COUNT; i++) {
+		dock->attention[i] = add_control(dock, row, attention[i].id);
+		atom_visible_set(dock->attention[i], false);
+	}
+	atom_widget *gear = atom_button_add(row, "\xef\x80\x93");
+	if (!gear)
+		return NULL;
+	atom_style(gear, "flat");
+	atom_tooltip_set(gear, "Settings and controls");
+	dock->system = register_panel(dock, gear, PANEL_SYSTEM);
+	return dock->system;
 }
 
 static const char *const groups[] = { "left", "center", "right" };
@@ -2275,13 +1915,43 @@ static void update_clock(void)
 	}
 }
 
-static bool control_is_displaced(struct dock *dock, atom_widget *widget)
+static bool control_on_bar(const struct dock *dock, const char *id)
 {
-	for (size_t i = 0; i < dock->control_count; i++) {
-		if (dock->control_widgets[i] == widget)
-			return dock->control_displaced[i];
-	}
+	for (size_t i = 0; i < dock->control_count; i++)
+		if (!strcmp(dock->controls[i], id))
+			return !dock->control_displaced[i];
 	return false;
+}
+
+static bool attention_wanted(const struct dock *dock, size_t index)
+{
+	const enum panel_kind kind = attention[index].kind;
+	if (control_on_bar(dock, attention[index].id))
+		return false;
+	/* Its open panel keeps it: reading the notifications clears them. */
+	return dock->selected == (int)kind ||
+		(kind == PANEL_NOTIFY ? notify_unseen() > 0 :
+		kind == PANEL_POWER ? power_low() :
+		kind == PANEL_AUDIO ? audio_muted() : network_down());
+}
+
+static void update_attention(struct dock *dock)
+{
+	for (size_t i = 0; i < ATTENTION_COUNT; i++)
+		if (dock->attention[i])
+			atom_visible_set(dock->attention[i], attention_wanted(dock, i));
+}
+
+/* Whether the bar shows this widget of a panel now. */
+static bool item_shown(struct dock *dock, atom_widget *widget)
+{
+	for (size_t i = 0; i < ATTENTION_COUNT; i++)
+		if (dock->attention[i] == widget)
+			return attention_wanted(dock, i);
+	for (size_t i = 0; i < dock->control_count; i++)
+		if (dock->control_widgets[i] == widget)
+			return control_wanted(dock, i) && !dock->control_displaced[i];
+	return true;
 }
 
 static const char *item_style(bool selected, bool alert)
@@ -2291,37 +1961,33 @@ static const char *item_style(bool selected, bool alert)
 	return alert ? "danger" : "flat";
 }
 
-/* Draw the dock's bar items for dock->selected. An item that the shown row
- * displaced into Overflow marks the Overflow button instead. */
+static bool in_shown_row(const struct dock *dock, atom_widget *widget)
+{
+	while (widget && widget != dock->shown)
+		widget = atom_parent(widget);
+	return widget != NULL;
+}
+
+/* Draw the dock's bar items for dock->selected. The gear stands in for an
+ * item that the bar does not show. */
 static void mark_selected(struct dock *dock)
 {
-	bool present = false, shown = false;
+	bool shown = dock->selected == PANEL_NONE || dock->selected == SELECT_RECORDING;
+	for (size_t j = 0; j < dock->panel_count && !shown; j++)
+		shown = dock->selected == (int)dock->panels[j].kind &&
+			in_shown_row(dock, dock->panels[j].widget) &&
+			item_shown(dock, dock->panels[j].widget);
+	dock->marked_system = !shown;
 	for (size_t j = 0; j < dock->panel_count; j++) {
 		const enum panel_kind kind = dock->panels[j].kind;
-		atom_widget *widget = dock->panels[j].widget;
-		const bool on = dock->selected == (int)kind;
-		if (on) {
-			present = true;
-			atom_widget *node = widget;
-			while (node && node != dock->shown)
-				node = atom_parent(node);
-			shown |= node && !control_is_displaced(dock, widget);
-		}
+		const bool on = dock->selected == (int)kind ||
+			(kind == PANEL_SYSTEM && dock->marked_system);
 		if (kind == PANEL_TRAY)
-			tray_bar_select(widget, on);
+			tray_bar_select(dock->panels[j].widget, on);
 		else
-			atom_style(widget, item_style(on,
+			atom_style(dock->panels[j].widget, item_style(on,
 				is_applet(kind) && applet_alert(kind - PANEL_APPLET)));
 	}
-	dock->marked_overflow = dock->selected == SELECT_OVERFLOW ||
-		(present && !shown);
-	const char *more = dock->marked_overflow ? "dock-selected" : "";
-	atom_widget *buttons[PROG_LEVELS + 2] = { dock->compact_button, dock->only_button };
-	for (size_t l = 0; l < PROG_LEVELS; l++)
-		buttons[l + 2] = dock->prog_buttons[l];
-	for (size_t i = 0; i < PROG_LEVELS + 2; i++)
-		if (buttons[i])
-			atom_style(buttons[i], more);
 }
 
 /* Selecting needs this dock's panel to be open; PANEL_NONE always applies. */
@@ -2333,6 +1999,7 @@ static void select_item(struct dock *dock, int item)
 	dock->selected = item;
 	if (before == item || !dock->window)
 		return;
+	update_attention(dock);
 	mark_selected(dock);
 	design_status_changed();
 	if (before == SELECT_RECORDING || item == SELECT_RECORDING)
@@ -2340,138 +2007,50 @@ static void select_item(struct dock *dock, int item)
 			item == SELECT_RECORDING);
 }
 
+/* A panel's items follow its state. label is NULL when they draw themselves. */
+static void items_changed(enum panel_kind kind, const char *label)
+{
+	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
+		struct dock *dock = &docks[i];
+		for (size_t j = 0; j < dock->panel_count; j++) {
+			if (dock->panels[j].kind != kind)
+				continue;
+			atom_widget *widget = dock->panels[j].widget;
+			atom_visible_set(widget, item_shown(dock, widget));
+			if (label)
+				atom_button_text_set(widget, label);
+			else
+				tray_bar_sync(widget);
+			if (is_applet(kind))
+				atom_style(widget, item_style(dock->selected == (int)kind,
+					applet_alert(kind - PANEL_APPLET)));
+		}
+	}
+	system_panel_changed();
+	design_status_changed();
+}
+
 static void applet_item_changed(enum applet applet)
 {
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_APPLET + applet)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			atom_button_text_set(widget, applet_label(applet));
-			atom_visible_set(widget, applet_visible(applet) &&
-				!control_is_displaced(dock, widget));
-			atom_style(widget, item_style(dock->selected ==
-				(int)(PANEL_APPLET + applet), applet_alert(applet)));
-		}
-	}
-	design_status_changed();
+	items_changed(PANEL_APPLET + applet, applet_label(applet));
 }
 
-static void network_changed(void)
-{
-	const char *label = network_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_NETWORK)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			atom_button_text_set(widget, label);
-		}
-	}
-	design_status_changed();
-}
-
-static void bluetooth_changed(void)
-{
-	bool vis = bluetooth_visible();
-	const char *label = bluetooth_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_BLUETOOTH)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = vis && !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_button_text_set(widget, label);
-		}
-	}
-	design_status_changed();
-}
+static void network_changed(void) { items_changed(PANEL_NETWORK, network_label()); }
+static void bluetooth_changed(void) { items_changed(PANEL_BLUETOOTH, bluetooth_label()); }
+static void audio_changed(void) { items_changed(PANEL_AUDIO, audio_label()); }
+static void display_changed(void) { items_changed(PANEL_DISPLAY, display_label()); }
+static void tray_changed(void) { items_changed(PANEL_TRAY, NULL); }
+static void power_changed(void) { items_changed(PANEL_POWER, power_label()); }
 
 static void notify_changed(void)
 {
 	static bool silenced;
-	for (size_t i = 0; i < MAX_OUTPUTS; i++)
-		for (size_t j = 0; j < docks[i].panel_count; j++)
-			if (docks[i].panels[j].kind == PANEL_NOTIFY)
-				atom_button_text_set(docks[i].panels[j].widget, notify_label());
-	design_status_changed();
+	items_changed(PANEL_NOTIFY, notify_label());
 	notify_panel_refresh();
 	if (silenced != notify_silenced()) {
 		silenced = notify_silenced();
 		bar_widgets_refresh(true);
 	}
-}
-
-static void audio_changed(void)
-{
-	const char *label = audio_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_AUDIO)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_button_text_set(widget, label);
-		}
-	}
-	design_status_changed();
-}
-
-static void display_changed(void)
-{
-	const char *label = display_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_DISPLAY)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_button_text_set(widget, label);
-		}
-	}
-	design_status_changed();
-}
-
-static void tray_changed(void)
-{
-	bool vis = tray_visible();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_TRAY)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = vis && !control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			tray_bar_sync(widget);
-		}
-	}
-}
-
-static void power_changed(void)
-{
-	const char *label = power_label();
-	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
-		struct dock *dock = &docks[i];
-		for (size_t j = 0; j < dock->panel_count; j++) {
-			if (dock->panels[j].kind != PANEL_POWER)
-				continue;
-			atom_widget *widget = dock->panels[j].widget;
-			bool show = power_visible() &&
-				!control_is_displaced(dock, widget);
-			atom_visible_set(widget, show);
-			atom_button_text_set(widget, label);
-		}
-	}
-	design_status_changed();
 }
 
 /* Persist the power percentage toggle. */
@@ -2497,9 +2076,6 @@ static void dock_closed(atom_widget *widget, void *data)
 	struct dock *dock = data;
 	if (popup_dock() == dock)
 		close_menu();
-	if (dock->hover_timer)
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_timer);
-	dock->hover_timer = 0;
 	if (dock->hover_open_timer)
 		atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
 	dock->hover_open_timer = 0;
@@ -2510,11 +2086,13 @@ static void dock_closed(atom_widget *widget, void *data)
 	dock->popup_inside = false;
 	dock->hover_anchor = NULL;
 	dock->hover_panel = PANEL_NONE;
-	dock->revealed = false;
 	dock->selected = PANEL_NONE;
 	dock->recording_button = NULL;
 	dock->panel_count = 0;
 	dock->control_count = 0;
+	dock->system = NULL;
+	memset(dock->attention, 0, sizeof(dock->attention));
+	memset(dock->control_displaced, 0, sizeof(dock->control_displaced));
 	dock->window = NULL;
 	atom_del(widget);
 }
@@ -2570,7 +2148,8 @@ static bool has_center_anchor(void)
 			    !strcmp(id, AUDIO_ID) || !strcmp(id, DISPLAY_ID) ||
 			    !strcmp(id, TRAY_ID) || !strcmp(id, POWER_ID) ||
 			    !strcmp(id, NOTIFY_ID) ||
-			    !strcmp(id, KEYBOARD_LAYOUT_ID) || !strcmp(id, KEYBOARD_EXPLORER_ID))
+			    !strcmp(id, KEYBOARD_LAYOUT_ID) || !strcmp(id, KEYBOARD_EXPLORER_ID) ||
+			    !strcmp(id, SYSTEM_ID))
 				return true;
 			GDesktopAppInfo *app = pin_info(id);
 			if (app) {
@@ -2582,34 +2161,72 @@ static bool has_center_anchor(void)
 	return false;
 }
 
-/* Test hook: with TAMLINUX_DOCK_ROW_LOG set, record each bar row switch
- * as "output width name" for the headless progressive-rows proof. */
-static void log_bar_row(struct dock *dock, int width, atom_widget *row)
+/* Test hook: with TAMLINUX_DOCK_ROW_LOG set, record what each bar had no room
+ * for as "output width", then "full" or the IDs in the order they left. */
+static void log_bar_row(struct dock *dock, int width, const char *left)
 {
 	const char *path = getenv("TAMLINUX_DOCK_ROW_LOG");
-	if (!path || !*path)
-		return;
-	const char *name = "full";
-	if (row == dock->overflow_only)
-		name = "only";
-	else if (row == dock->compact)
-		name = "compact";
-	else {
-		for (size_t l = 0; l < PROG_LEVELS; l++) {
-			if (row == dock->prog[l]) {
-				static char prog_name[32];
-				snprintf(prog_name, sizeof(prog_name), "prog%zu",
-					prog_keeps[l]);
-				name = prog_name;
-				break;
-			}
-		}
-	}
-	FILE *log = fopen(path, "a");
+	FILE *log = path && *path ? fopen(path, "a") : NULL;
 	if (!log)
 		return;
-	fprintf(log, "%s %d %s\n", dock->output.name, width, name);
+	fprintf(log, "%s %d %s\n", dock->output.name, width, *left ? left : "full");
 	fclose(log);
+}
+
+/* What a narrow display does without, first to last. The gear's page always
+ * has the first group, so nothing is lost with them. Programs pinned to the
+ * bar leave before the weather. The version and the clock go only where the
+ * gear would have no room otherwise, on a display under about 640. Go, the
+ * workspaces and the gear never leave. */
+static const char *const leaving[] = {
+	"fred.sysinfo", "fred.monitor", KEYBOARD_EXPLORER_ID, KEYBOARD_LAYOUT_ID, DISPLAY_ID,
+	BLUETOOTH_ID, TRAY_ID, AUDIO_ID, NETWORK_ID, NOTIFY_ID, POWER_ID,
+	"fred.tides", "fred.agents", "app:", "fred.weather", "tamlinux.indicators",
+	"fred.tamversion", "fred.clock",
+};
+
+static void set_displaced(struct dock *dock, size_t index, bool displaced)
+{
+	atom_widget *widget = dock->control_widgets[index];
+	dock->control_displaced[index] = displaced;
+	if (!strcmp(dock->controls[index], "tamlinux.indicators"))
+		bar_widgets_room(widget, !displaced);
+	else if (strcmp(dock->controls[index], "fred.workspaces") != 0)
+		atom_visible_set(widget, control_wanted(dock, index) && !displaced);
+}
+
+/* The next item to leave, or SIZE_MAX. Of two pinned programs the last goes. */
+static size_t next_to_leave(const struct dock *dock)
+{
+	for (size_t i = 0; i < G_N_ELEMENTS(leaving); i++)
+		for (size_t j = dock->control_count; j-- > 0;)
+			if (!dock->control_displaced[j] &&
+			    (!strcmp(leaving[i], "app:") ? !strncmp(dock->controls[j], "app:", 4) :
+			     !strcmp(leaving[i], dock->controls[j])))
+				return j;
+	return SIZE_MAX;
+}
+
+static void fit_items(struct dock *dock, int width)
+{
+	bool before[CONTROL_LIMIT];
+	memcpy(before, dock->control_displaced, sizeof(before));
+	for (size_t i = 0; i < dock->control_count; i++)
+		set_displaced(dock, i, false);
+	update_attention(dock);
+	g_autoptr(GString) left = g_string_new(NULL);
+	while (!atom_box_fits(dock->row, width, false)) {
+		const size_t next = next_to_leave(dock);
+		if (next == SIZE_MAX)
+			break;
+		set_displaced(dock, next, true);
+		/* Muted sound still has to show once its own item is gone. */
+		update_attention(dock);
+		g_string_append_printf(left, "%s%s", left->len ? "," : "", dock->controls[next]);
+	}
+	log_bar_row(dock, width, left->str);
+	if (memcmp(before, dock->control_displaced, dock->control_count * sizeof(*before)) != 0)
+		mark_selected(dock);
 }
 
 #ifdef DOCK_DESIGNS
@@ -2620,48 +2237,20 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 {
 	(void)window;
 	struct dock *dock = data;
-	bool keyboard_anchor = dock->anchor_index != SIZE_MAX &&
-		!strcmp(dock->controls[dock->anchor_index], KEYBOARD_LAYOUT_ID);
-	bool bluetooth_anchor = dock->anchor_index != SIZE_MAX &&
-		!strcmp(dock->controls[dock->anchor_index], BLUETOOTH_ID);
-	bool dynamic_anchor = keyboard_anchor || bluetooth_anchor ||
-		(dock->anchor_index != SIZE_MAX &&
-		 applet_find(dock->controls[dock->anchor_index]) >= 0);
-	bool anchor_hidden = dynamic_anchor && !control_wanted(dock, dock->anchor_index);
-	if (dynamic_anchor && dock->keyboard_anchor_visible == anchor_hidden) {
-		dock->keyboard_anchor_visible = !anchor_hidden;
-		atom_widget *anchor = anchor_hidden ? dock->clock_anchor : dock->bar_anchor;
-		dock->centered = anchor != NULL;
-		atom_box_center_on(dock->row, anchor, dock->gap_left, dock->gap_right);
-	}
-
-	/* Hover can reveal indicators in spare space, but it must not replace
-	 * the row under the pointer with a narrower Overflow row. */
-	if (dock->revealed && !dock->frozen &&
-	    !atom_box_fits(dock->shown, width, dock->shown == dock->row && dock->centered)) {
-		dock->revealed = false;
-		bar_widgets_update();
-	}
-
-	atom_widget *row = dock->row, *design = design_row(dock, width);
-	if (design) {
-		row = design;
-	} else if (dock->control_count && !atom_box_fits(row, width, dock->centered)) {
-		row = NULL;
-		for (size_t l = 0; l < PROG_LEVELS; l++) {
-			if (dock->prog[l] && atom_box_fits(dock->prog[l], width, false)) {
-				row = dock->prog[l];
-				break;
-			}
-		}
-		if (!row) {
-			row = dock->overflow_only;
-			if (!anchor_hidden && dock->compact &&
-			    atom_box_fits(dock->compact, width, false))
-				row = dock->compact;
+	atom_widget *row = design_row(dock, width);
+	if (!row) {
+		row = dock->row;
+		fit_items(dock, width);
+		/* Without the center's own anchor, center on the clock. */
+		const size_t index = dock->anchor_index;
+		const bool shown = index == SIZE_MAX ||
+			(control_wanted(dock, index) && !dock->control_displaced[index]);
+		if (dock->anchor_shown != shown) {
+			dock->anchor_shown = shown;
+			atom_box_center_on(row, shown ? dock->bar_anchor : dock->clock_anchor,
+				dock->gap_left, dock->gap_right);
 		}
 	}
-	log_bar_row(dock, width, row);
 	if (row == dock->shown)
 		return;
 	if (popup_dock() == dock)
@@ -2671,120 +2260,6 @@ static void prepare_bar(atom_widget *window, int width, void *data)
 	dock->shown = row;
 }
 
-static atom_widget *add_overflow_row(struct dock *dock, const char *anchor_id,
-	atom_widget **button)
-{
-	atom_widget *row = atom_box_add(dock->window, ATOM_HORIZONTAL);
-	if (!row)
-		return NULL;
-	atom_box_spacing_set(row, 8);
-	atom_visible_set(row, false);
-	size_t panel_count = dock->panel_count;
-	atom_widget *left = edge_add(dock, row) && add_go(dock, row) ?
-		gap_add(row) : NULL;
-	atom_data_set(left, dock);
-	if (!left)
-		goto failed;
-	if (anchor_id) {
-		atom_widget *anchor = add_control(dock, row, anchor_id);
-		atom_widget *right = gap_add(row);
-		if (!anchor || !right)
-			goto failed;
-		atom_data_set(right, dock);
-		atom_box_center_on(row, anchor, left, right);
-	}
-	*button = atom_button_add(row, "Overflow");
-	if (*button && edge_add(dock, row))
-		return row;
-failed:
-	*button = NULL;
-	dock->panel_count = panel_count;
-	atom_del(row);
-	return NULL;
-}
-
-/* A progressive row keeps the anchor plus keep trailing controls in layout
- * order, with the Overflow button flush right behind an expanding gap so
- * the bar-end seat click lands exactly like the compact row. Returns NULL
- * when every control is kept: the full bar already covers that width. */
-static atom_widget *add_prog_row(struct dock *dock, size_t keep, bool *kept,
-	atom_widget **button)
-{
-	for (size_t l = 0; l < CONTROL_LIMIT; l++)
-		kept[l] = false;
-	if (!dock->control_count)
-		return NULL;
-	prog_keep(dock->control_count, dock->anchor_index, keep, kept);
-	size_t want = 0;
-	for (size_t i = 0; i < dock->control_count; i++)
-		want += kept[i] ? 1 : 0;
-	if (want >= dock->control_count)
-		return NULL;
-	atom_widget *row = atom_box_add(dock->window, ATOM_HORIZONTAL);
-	if (!row)
-		return NULL;
-	atom_box_spacing_set(row, 8);
-	atom_visible_set(row, false);
-	size_t panel_count = dock->panel_count;
-	atom_widget *left = edge_add(dock, row) && add_go(dock, row) ?
-		gap_add(row) : NULL;
-	atom_data_set(left, dock);
-	if (!left)
-		goto failed;
-	atom_widget *anchor = NULL;
-	for (size_t i = 0; i < dock->control_count; i++) {
-		if (!kept[i])
-			continue;
-		atom_widget *control = add_control(dock, row, dock->controls[i]);
-		if (!control) {
-			kept[i] = false;
-			continue;
-		}
-		if (i == dock->anchor_index)
-			anchor = control;
-	}
-	atom_widget *right = gap_add(row);
-	if (!right)
-		goto failed;
-	atom_data_set(right, dock);
-	if (anchor)
-		atom_box_center_on(row, anchor, left, right);
-	*button = atom_button_add(row, "Overflow");
-	if (*button && edge_add(dock, row))
-		return row;
-failed:
-	*button = NULL;
-	dock->panel_count = panel_count;
-	atom_del(row);
-	return NULL;
-}
-
-static bool hide_indicators(void *data)
-{
-	struct dock *dock = data;
-	dock->hover_timer = 0;
-	dock->revealed = false;
-	bar_widgets_update();
-	return false;
-}
-
-static void bar_hover(atom_widget *window, bool inside, void *data)
-{
-	(void)window;
-	struct dock *dock = data;
-	if (dock->hover_timer)
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_timer);
-	dock->hover_timer = 0;
-	if (inside) {
-		dock->revealed = true;
-		bar_widgets_update();
-		bar_widgets_refresh(true);
-	} else {
-		dock->hover_timer = atom_loop_timer(atom_main_loop(), 120, hide_indicators, dock);
-		if (!dock->hover_timer)
-			hide_indicators(dock);
-	}
-}
 
 static bool add_dock(struct dock *dock)
 {
@@ -2797,13 +2272,8 @@ static bool add_dock(struct dock *dock)
 	atom_style(dock->window, "dock-bar");
 	atom_on(dock->window, ATOM_CLOSE, dock_closed, dock);
 	atom_win_button_press_set(dock->window, bar_press, dock);
-	atom_win_hover_set(dock->window, bar_hover, dock);
 	atom_win_widget_hover_set(dock->window, bar_widget_hover, dock);
 	dock->anchor_index = SIZE_MAX;
-	dock->compact = dock->compact_button = dock->only_button = NULL;
-	for (size_t l = 0; l < PROG_LEVELS; l++)
-		dock->prog[l] = dock->prog_buttons[l] = NULL;
-	dock->overflow_count = 0;
 	dock->row = atom_box_add(dock->window, ATOM_HORIZONTAL);
 	if (!dock->row) {
 		dock_closed(dock->window, dock);
@@ -2829,26 +2299,18 @@ static bool add_dock(struct dock *dock)
 	}
 	dock->gap_right = gap_add(dock->row);
 	add_group(dock, dock->row, 2);
+	/* The gear is always there. A layout that names it chooses the place. */
+	if (!dock->system)
+		add_system(dock, dock->row);
 	edge_add(dock, dock->row);
 	dock->bar_anchor = anchor;
-	dock->keyboard_anchor_visible = true;
-	dock->centered = anchor != NULL;
+	dock->anchor_shown = true;
 	atom_box_center_on(dock->row, anchor, dock->gap_left, dock->gap_right);
 	dock->shown = dock->row;
-	if (!dock->control_count)
-		return true;
-	dock->overflow_only = add_overflow_row(dock, NULL, &dock->only_button);
-	if (dock->anchor_index != SIZE_MAX)
-		dock->compact = add_overflow_row(dock, dock->controls[dock->anchor_index],
-			&dock->compact_button);
 #ifdef DOCK_DESIGNS
 	add_design_rows(dock);
 #endif
-	for (size_t l = 0; l < PROG_LEVELS; l++)
-		dock->prog[l] = add_prog_row(dock, prog_keeps[l], dock->prog_kept[l],
-			&dock->prog_buttons[l]);
-	if (dock->overflow_only)
-		atom_win_prepare_layout_set(dock->window, prepare_bar, dock);
+	atom_win_prepare_layout_set(dock->window, prepare_bar, dock);
 	return true;
 }
 
@@ -2986,6 +2448,16 @@ static bool selected_output(const struct atom_output_info *output, size_t index)
 	return strcmp(output->name, output_selection) == 0;
 }
 
+/* Its state is only on the gear's page, so by default nothing asks for it
+ * until that opens. */
+static void watch_display(void)
+{
+	bool wanted = system_panel_open();
+	for (size_t i = 0; i < MAX_OUTPUTS && !wanted; i++)
+		wanted = docks[i].window && control_on_bar(&docks[i], DISPLAY_ID);
+	display_update(member(member(settings, "entries"), DISPLAY_ID), wanted);
+}
+
 static bool refresh_outputs(void *unused)
 {
 	(void)unused;
@@ -3054,13 +2526,15 @@ static bool refresh_outputs(void *unused)
 		for (size_t j = 0; j < docks[i].panel_count; j++)
 			present[docks[i].panels[j].kind] = true;
 
+	/* The gear has all of these, so they run wherever there is a bar. */
 	tam_jtree *entries = member(settings, "entries");
-	network_update(member(entries, NETWORK_ID), present[PANEL_NETWORK]);
-	bluetooth_update(member(entries, BLUETOOTH_ID), present[PANEL_BLUETOOTH]);
-	audio_update(member(entries, AUDIO_ID), present[PANEL_AUDIO]);
-	display_update(member(entries, DISPLAY_ID), present[PANEL_DISPLAY]);
-	tray_update(member(entries, TRAY_ID), layout, present[PANEL_TRAY]);
-	power_update(member(entries, POWER_ID), present[PANEL_POWER]);
+	const bool gear = present[PANEL_SYSTEM];
+	network_update(member(entries, NETWORK_ID), gear);
+	bluetooth_update(member(entries, BLUETOOTH_ID), gear);
+	audio_update(member(entries, AUDIO_ID), gear);
+	tray_update(member(entries, TRAY_ID), layout, gear);
+	power_update(member(entries, POWER_ID), gear);
+	watch_display();
 	send_applet_settings();
 	applets_update(present + PANEL_APPLET);
 	notify_toasts_sync();
@@ -3071,11 +2545,8 @@ static const char *canonical_panel_id(const char *id)
 {
 	if (!id || !*id)
 		return NULL;
-#ifdef DOCK_DESIGNS
-	if (strcmp(id, DESIGN_SYSTEM_ID) == 0)
-		return id;
-#endif
 	if (strcmp(id, "fred.clock") == 0 ||
+	    strcmp(id, SYSTEM_ID) == 0 ||
 	    applet_find(id) >= 0 ||
 	    strcmp(id, "fred.tamversion") == 0 ||
 	    strcmp(id, NETWORK_ID) == 0 ||
@@ -3107,16 +2578,20 @@ static bool is_bar_panel_id(const char *id)
 		strcmp(id, BLUETOOTH_ID) == 0 ||
 		strcmp(id, AUDIO_ID) == 0 ||
 		strcmp(id, NOTIFY_ID) == 0 ||
+		strcmp(id, SYSTEM_ID) == 0 ||
 		strcmp(id, KEYBOARD_EXPLORER_ID) == 0;
 }
 
-static void show_version_notes_panel(struct dock *dock)
+static void show_version_notes_panel(struct dock *dock, bool from_system)
 {
-	if (versions_panel(dock))
+	atom_widget *col = panel_page(dock, from_system);
+	const int width = dock->menu_output.width / MAX(1, dock->menu_output.scale);
+	if (col && width >= COMPONENTS_WIDTH + 16 &&
+	    components_panel(col, dock->menu, version_installed(), MENU_HEIGHT - 20, close_menu)) {
+		size_card(dock, COMPONENTS_WIDTH, MENU_HEIGHT);
+		fit_popup(dock, COMPONENTS_WIDTH);
 		return;
-	atom_widget *col = replace_popup_body(dock);
-	if (col)
-		atom_expand(col, 1, 1);
+	}
 	if (!col || !version_notes_panel(col)) {
 		close_menu();
 		return;
@@ -3137,6 +2612,7 @@ static enum panel_kind named_panel_kind(const char *id)
 		{ POWER_ID, PANEL_POWER },
 		{ NOTIFY_ID, PANEL_NOTIFY },
 		{ KEYBOARD_EXPLORER_ID, PANEL_KEYBOARD_BOARD },
+		{ SYSTEM_ID, PANEL_SYSTEM },
 	};
 	for (size_t i = 0; i < G_N_ELEMENTS(kinds); i++)
 		if (!strcmp(id, kinds[i].id))
@@ -3164,21 +2640,27 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 	close_menu();
 	int applet = applet_find(id);
 	if (applet >= 0) {
-		if (!open_applet(dock, applet, -1, false, SIZE_MAX))
+		if (!open_applet(dock, applet, -1, false, false))
 			return false;
 		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
 		return true;
 	}
 	if (strcmp(id, "fred.clock") == 0) {
-		if (!open_calendar(dock, -1, false, SIZE_MAX))
+		if (!open_calendar(dock, -1, false))
 			return false;
 		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
 		return true;
 	}
-#ifdef DOCK_DESIGNS
-	if (strcmp(id, DESIGN_SYSTEM_ID) == 0)
-		return design_open_named(dock);
-#endif
+	if (strcmp(id, SYSTEM_ID) == 0) {
+		if (!open_system_overlay(dock))
+			return false;
+		show_system(dock);
+		if (open_menu != dock)
+			return false;
+		g_strlcpy(open_panel_id, id, sizeof(open_panel_id));
+		select_item(dock, PANEL_SYSTEM);
+		return true;
+	}
 	if (!open_overlay(dock))
 		return false;
 	atom_widget *card = atom_box_add(dock->menu, ATOM_VERTICAL);
@@ -3225,23 +2707,9 @@ static bool open_panel_by_id(const char *focused, const char *raw_id)
 	}
 
 	if (strcmp(id, "fred.tamversion") == 0)
-		show_version_notes_panel(dock);
-	else if (strcmp(id, NETWORK_ID) == 0)
-		show_network(dock);
-	else if (strcmp(id, BLUETOOTH_ID) == 0)
-		show_bluetooth(dock);
-	else if (strcmp(id, AUDIO_ID) == 0)
-		show_audio(dock);
-	else if (strcmp(id, DISPLAY_ID) == 0)
-		show_display(dock);
-	else if (strcmp(id, TRAY_ID) == 0)
-		show_tray(dock);
-	else if (strcmp(id, POWER_ID) == 0)
-		show_power(dock);
-	else if (strcmp(id, NOTIFY_ID) == 0)
-		show_notify(dock);
-	else if (strcmp(id, KEYBOARD_EXPLORER_ID) == 0)
-		show_keyboard_board(dock);
+		show_version_notes_panel(dock, false);
+	else
+		show_panel(dock, named_panel_kind(id), false);
 
 	if (open_menu != dock)
 		return false;
@@ -3314,6 +2782,45 @@ static bool write_bar_flag(bool hide)
 	return true;
 }
 
+static const char *const kind_names[PANEL_APPLET] = {
+	"none", "go", "clock", "network", "bluetooth", "audio", "display",
+	"tray", "power", "version", "notifications", "keyboard", "system",
+};
+
+static const char *kind_name(enum panel_kind kind)
+{
+	return is_applet(kind) ? applet_id(kind - PANEL_APPLET) : kind_names[kind];
+}
+
+/* What each output's bar shows: the workspaces, then its items from the left
+ * and the indicators. */
+static void report_items(char *reply, size_t reply_size)
+{
+	reply[0] = '\0';
+	for (size_t i = 0; i < MAX_OUTPUTS; i++) {
+		struct dock *dock = &docks[i];
+		if (!dock->window)
+			continue;
+		const int width = atom_geometry(dock->window).w;
+		const struct atom_rect tags = atom_geometry(bar_widgets_workspaces(dock->shown));
+		g_autoptr(GString) out = g_string_new(*reply ? "; " : "");
+		g_string_append(out, dock->output.name);
+		if (tags.w > 0 && tags.x + tags.w <= width)
+			g_string_append(out, " workspaces");
+		for (size_t j = 0; dock->shown == dock->row && j < dock->control_count; j++)
+			if (!strncmp(dock->controls[j], "app:", 4) && !dock->control_displaced[j])
+				g_string_append_printf(out, " %s", dock->controls[j]);
+		for (size_t j = 0; j < dock->panel_count; j++) {
+			atom_widget *widget = dock->panels[j].widget;
+			const struct atom_rect area = atom_geometry(widget);
+			if (in_shown_row(dock, widget) && item_shown(dock, widget) &&
+			    area.w > 0 && area.x >= 0 && area.x + area.w <= width)
+				g_string_append_printf(out, " %s", kind_name(dock->panels[j].kind));
+		}
+		g_strlcat(reply, out->str, reply_size);
+	}
+}
+
 /* What each output's bar marks as the owner of its open panel. */
 static void report_selected(char *reply, size_t reply_size)
 {
@@ -3323,22 +2830,8 @@ static void report_selected(char *reply, size_t reply_size)
 		if (!dock->window)
 			continue;
 		const int item = dock->selected;
-		const char *name = "none";
-		static const char *const names[PANEL_APPLET] = {
-			"none", "go", "clock", "network", "bluetooth", "audio", "display",
-			"tray", "power", "version", "notifications", "keyboard",
-#ifdef DOCK_DESIGNS
-			"system",
-#endif
-		};
-		if (item != PANEL_NONE && dock->marked_overflow)
-			name = "overflow";
-		else if (item == SELECT_RECORDING)
-			name = "recording";
-		else if (is_applet(item))
-			name = applet_id(item - PANEL_APPLET);
-		else
-			name = names[item];
+		const char *name = item == SELECT_RECORDING ? "recording" :
+			item != PANEL_NONE && dock->marked_system ? "system" : kind_name(item);
 		const size_t used = strlen(reply);
 		snprintf(reply + used, reply_size - used, "%s%s=%s", used ? " " : "",
 			dock->output.name, name);
@@ -3349,7 +2842,7 @@ static void report_selected(char *reply, size_t reply_size)
 static bool dock_idle(void)
 {
 	for (size_t i = 0; i < MAX_OUTPUTS; i++)
-		if (docks[i].hover_timer || docks[i].hover_open_timer || docks[i].hover_close_timer)
+		if (docks[i].hover_open_timer || docks[i].hover_close_timer)
 			return false;
 	return !menu_runtime_pending() && !bar_widgets_pending() && !applets_pending();
 }
@@ -3421,10 +2914,42 @@ static bool handle_shell_cmd(const char *focused, int argc,
 		return true;
 	}
 
-#ifdef DOCK_DESIGNS
-	if (design_command(argc, argv, reply, reply_size))
+	/* Nothing can press inside an invisible desktop, so tests ask:
+	 * barItems, systemItems, systemPick NAME, systemBack, versionPick NUMBER. */
+	if (strcmp(method, "barItems") == 0) {
+		report_items(reply, reply_size);
 		return true;
-#endif
+	}
+	if (strcmp(method, "systemItems") == 0) {
+		g_autoptr(GString) out = g_string_new(NULL);
+		system_panel_report(out);
+		g_strlcpy(reply, out->str, reply_size);
+		return true;
+	}
+	if (strcmp(method, "systemPick") == 0 && argc == 2) {
+		if (system_panel_open() && !system_panel_lists(argv[1])) {
+			g_strlcpy(reply, "absent", reply_size);
+			return true;
+		}
+		for (size_t i = 0; open_menu && i < SYSTEM_ITEMS; i++)
+			if (!strcmp(argv[1], system_item_name(i))) {
+				PICK_SYSTEM_ITEM(i, open_menu);
+				break;
+			}
+		g_strlcpy(reply, applet_dock ? "applet" : !open_menu ? "closed" :
+			open_menu->from_system ? "panel" : "page", reply_size);
+		return true;
+	}
+	if (strcmp(method, "systemBack") == 0) {
+		if (open_menu && open_menu->from_system)
+			show_system(open_menu);
+		g_strlcpy(reply, open_menu && !applet_dock ? "page" : "none", reply_size);
+		return true;
+	}
+	if (strcmp(method, "versionPick") == 0 && argc == 2) {
+		components_panel_point(strtoul(argv[1], NULL, 10), reply, reply_size);
+		return true;
+	}
 
 	if (strcmp(method, "idle") == 0) {
 		g_strlcpy(reply, dock_idle() ? "ok" : "busy", reply_size);

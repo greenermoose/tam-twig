@@ -43,6 +43,7 @@ static struct running {
 	int64_t started, asked, window; /* ms; asked is 0 when all is answered */
 	int messages;
 	char label[2 * LABEL_BYTES + 2];
+	size_t words; /* where the text starts in label */
 	char actions[256];
 	bool visible, alert;
 	tam_jtree *settings;
@@ -62,6 +63,17 @@ int applet_find(const char *id)
 
 const char *applet_id(enum applet applet) { return known[applet].id; }
 bool applet_visible(enum applet applet) { return running[applet].visible; }
+
+const char *applet_words(enum applet applet)
+{
+	return running[applet].label + running[applet].words;
+}
+
+bool applets_installed(void)
+{
+	DOCK_OWNED(char) *program = dock_applet_program();
+	return program != NULL;
+}
 const char *applet_label(enum applet applet) { return running[applet].label; }
 bool applet_alert(enum applet applet) { return running[applet].alert; }
 
@@ -107,6 +119,7 @@ static void stop_applet(struct running *it)
 	it->ready = it->visible = it->alert = false;
 	it->asked = 0;
 	it->label[0] = it->actions[0] = '\0';
+	it->words = 0;
 }
 
 /* again: the caller starts it again now, so the bar keeps its item. */
@@ -138,6 +151,7 @@ static void item_message(struct running *it, const tam_link_msg_t *msg)
 		return;
 	}
 	snprintf(it->label, sizeof(it->label), "%s%s%s", icon, *icon && *text ? " " : "", text);
+	it->words = strlen(it->label) - strlen(text);
 	it->alert = style && !strcmp(style, "alert");
 	it->visible = it->label[0] && tam_link_long(msg, "shown", 0, 1, 1) != 0;
 	events->item((enum applet)(it - running));

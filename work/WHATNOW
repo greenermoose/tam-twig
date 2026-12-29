@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W139
+Updated: 2026-12-28, with W140
 
 STATE
+
+  W140 on dev (0.4.92): the dock is the Glance design. A gear is in the place
+  of Overflow, and the version opens the components. Needs tam-lets 0.4.1,
+  and tam-pane 0.9.28 for the tests. Fred has not tried it.
 
   W139 on dev (0.4.91): in the Glance design the network and the sound are
   only under the gear. Installed for tam-workshop on bosgame. Fred has not

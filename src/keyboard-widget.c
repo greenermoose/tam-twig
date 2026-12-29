@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 enum { IPC_LIMIT = 65536, BRIEFS_LIMIT = 512 * 1024, MAX_EVENT = 4096 };
-static GList *bar_buttons, *overflow_buttons;
+static GList *bar_buttons, *named_buttons;
 static GHashTable *briefs;
 static char *active_layout;
 static tam_exec_proc_t *reading, *switching, *listing;
@@ -121,16 +121,16 @@ bool keyboard_layout_visible(void)
 	return active_layout && *active_layout;
 }
 
-static void sync_buttons(GList *buttons, bool overflow)
+static void sync_buttons(GList *buttons, bool named)
 {
 	bool visible = keyboard_layout_visible();
-	g_autofree char *short_name = visible && !overflow ? short_label(active_layout) : NULL;
-	g_autofree char *action = visible && overflow ?
+	g_autofree char *short_name = visible && !named ? short_label(active_layout) : NULL;
+	g_autofree char *action = visible && named ?
 		g_strconcat("Switch layout · ", active_layout, NULL) : NULL;
 	for (GList *item = buttons; item; item = item->next) {
 		atom_widget *button = item->data;
 		if (visible) {
-			atom_button_text_set(button, overflow ? action : short_name);
+			atom_button_text_set(button, named ? action : short_name);
 			atom_tooltip_set(button, active_layout);
 		}
 		atom_visible_set(button, visible);
@@ -146,7 +146,7 @@ static void set_layout(char *layout)
 	g_free(active_layout);
 	active_layout = layout;
 	sync_buttons(bar_buttons, false);
-	sync_buttons(overflow_buttons, true);
+	sync_buttons(named_buttons, true);
 }
 
 static const char *response(tam_exec_result_t *result)
@@ -334,19 +334,19 @@ static void button_destroyed(atom_widget *button, void *data)
 	*list = g_list_remove(*list, button);
 }
 
-atom_widget *keyboard_layout_add(atom_widget *parent, bool overflow)
+atom_widget *keyboard_layout_add(atom_widget *parent, bool named)
 {
 	atom_widget *button = atom_button_add(parent, "");
-	GList **list = overflow ? &overflow_buttons : &bar_buttons;
+	GList **list = named ? &named_buttons : &bar_buttons;
 	if (!button || atom_on(button, ATOM_DESTROY, button_destroyed, list) ||
 	    atom_on(button, ATOM_CLICKED, cycle, NULL)) {
 		atom_del(button);
 		return NULL;
 	}
-	if (!overflow)
+	if (!named)
 		atom_style(button, "flat");
 	*list = g_list_prepend(*list, button);
-	sync_buttons(*list, overflow);
+	sync_buttons(*list, named);
 	return button;
 }
 

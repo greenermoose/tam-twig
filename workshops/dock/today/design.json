@@ -1,9 +1,10 @@
 {
   "name": "Today",
-  "about": "The dock as it is now, with the items and settings you have now. Every item has its own place and its own panel.",
+  "about": "The dock as it is now, with the items and settings you have now. A gear at the right end opens the controls, and the version opens the components with their release notes.",
   "try": [
     "Open Go, then the clock and the weather.",
-    "Look for the network name. Count the items you passed.",
+    "Point at the gear and find the network name and the volume. Meta+S opens it too.",
+    "Point at the version, then down the components.",
     "Hold Meta and drag the dock to the other edge.",
     "Hold Meta and press 2, then 1, to change tags."
   ]

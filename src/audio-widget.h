@@ -24,6 +24,8 @@ void audio_stop(void);
 void audio_update(tam_jtree *settings, bool enabled);
 bool audio_visible(void);
 const char *audio_label(void);
+/* There is an output, and it is muted. */
+bool audio_muted(void);
 const char *audio_tooltip(void);
 void audio_refresh(void);
 void audio_toggle_mute(void);

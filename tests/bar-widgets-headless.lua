@@ -9,7 +9,7 @@ local function write_exec(path, body)
     D.checked({ "chmod", "+x", path })
 end
 
-S.test("all five indicators, stock/user layouts, and Overflow on both bar edges", function()
+S.test("all five indicators, stock/user layouts, and the gear on both bar edges", function()
     local pane = D.pane()
     T.with_tempdir(function(runtime)
         local env = D.env()
@@ -85,7 +85,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             end, 6)
             T.ok(log, "not all five indicators were probed:\n" .. (P.read(probe_log) or ""))
 
-            -- Verify top-edge work areas and narrow-output Overflow row choice
+            -- Verify top-edge work areas and narrow-output items leaving
             T.ok(D.wait_until(function()
                 return D.work_area(pane_msg("monitors"), "HEADLESS-1", 34) == "top"
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"

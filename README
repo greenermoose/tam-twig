@@ -72,8 +72,9 @@ BUILD AND USE
   Tag 9 is available in Mirror and Omarchy modes when using two displays.
   Use tamlinux.indicators for the recording, reminder, Night Light,
   Do Not Disturb, and Stay Awake controls. Active indicators stay visible.
-  Hover over the bar to reveal the others. Set alwaysShow to true in the
-  tamlinux.indicators entry in shell/settings.json to keep them visible.
+  Turn them on and off at the end of the gear's page. Set alwaysShow to
+  true in the tamlinux.indicators entry in shell/settings.json to keep them
+  on the bar.
   The items or indicators setting selects their order and membership.
 
   Hovering a visible widget opens its panel directly. The panel opens
@@ -97,17 +98,29 @@ BUILD AND USE
   sample monitors, set TAMLINUX_MONITOR_FIXTURE to a file in the format
   that fred-monitor-state prints.
 
-  Use fred.tamversion to show the session's TAMLINUX_VERSION. Hover
-  for the matching version notes and left-click to keep them open.
-  The same notes are available from the version row in Overflow.
+  tamlinux.system is the gear at the end of the bar, there even when the
+  layout does not name it. Its page has the network, Bluetooth, sound,
+  keyboard and display, each with a More button, then system information,
+  notifications, tray icons and the battery. A bar with too many items for
+  its display drops them one at a time, and the page lists what it dropped.
+  First go the items that the page always has, then tides, agents, pinned
+  programs, the weather and the indicators. The version and the clock go
+  only on a display under about 640 wide. Muted sound, a lost network, a
+  low battery and new notifications show beside the gear while they last.
+
+  Use fred.tamversion to show the session's TAMLINUX_VERSION. Hover for
+  the components of that version and their release notes, and left-click to
+  keep them open. Point at a component, or use the arrow keys, to read its
+  notes. They come from share/tamlinux/components.json, or the file in
+  TAM_DOCK_COMPONENTS. Without a list for the installed version, or on a
+  display under 760 wide, it shows the Tamlinux version notes.
   The fred.tamversion entry in shell/settings.json accepts
   milestoneVersion, a three-part version for the running series.
 
   Use fred.clock to show the clock and upcoming event countdown. Hover
   to open the calendar, centered under the clock. Left click opens it
   and keeps it, right click saves the next time format, and middle click
-  opens the timezone picker. The Clock row in Overflow offers all
-  three actions. The picker uses tam-timezone, which works with and
+  opens the timezone picker. The picker uses tam-timezone, which works with and
   without systemd. The clock reads
   format, formatAlt, badgeMinutes, weekStartDay, birthYear and
   lifeExpectancy in shell/settings.json, and the calendar writes the
@@ -139,7 +152,7 @@ BUILD AND USE
   on hover. xkbcli supplies the language codes when available. Use
   fred.keyboard to open the native tam-keys shortcut explorer; hover
   opens it too. Both
-  actions are available in Overflow. tests/keyboard-preview top or
+  actions are on the gear's page. tests/keyboard-preview top or
   bottom uses US and German layouts. Add us as the second argument to
   try a single-layout seat.
 
@@ -147,7 +160,6 @@ BUILD AND USE
   Hover to open the forecast. Left click opens hourly and daily forecasts
   and keeps them, middle click refreshes, and right click sends a weather
   notification.
-  The Weather row in Overflow gives keyboard access to every action.
   Settings are unit (auto, metric, or imperial) and refreshMinutes.
   The Hourly view plots the next 48 hours of temperatures above the
   detailed rows, with gaps where forecasts are missing.
@@ -164,8 +176,7 @@ BUILD AND USE
 
   Use fred.tides for the tide level and the next high and low tides. Hover
   to open the tide panel. Left click opens it and keeps it, middle click
-  refreshes, and right click sends a tide notification. The Tides row
-  in Overflow opens the same panel. The panel draws the 24 hours from
+  refreshes, and right click sends a tide notification. The panel draws the 24 hours from
   six hours ago, with the current level, today's range, a range bar,
   and today's four tides. Move the pointer over the curve, or Tab to it
   and use Left and Right, to read the level at other times; Home
@@ -209,7 +220,7 @@ BUILD AND USE
   keep it open when the pointer leaves. Left-clicking the empty desktop
   opens Go at that point with room for the whole menu above the bottom
   bar or screen edge. Blank bar clicks also open the menu. On narrow
-  outputs, use Overflow to reach displaced pins. Escape or an outside
+  displays, displaced pins are on the gear's page. Escape or an outside
   press closes Go. A click outside Go only dismisses it. --menu FILE or
   TAMLINUX_MENU_DEFAULT selects the
   catalog. The installed Tamlinux catalog is used by default. The user

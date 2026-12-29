@@ -32,7 +32,7 @@ local function seed_weather_cache(cache_home)
     D.checked({ os.getenv("LUA") or "lua", D.command({ "realpath", here .. "/weather-fixture" }), cache_home })
 end
 
-S.test("staged prefix stock layout, settings reload, location helper, Overflow, and both edges", function()
+S.test("staged prefix stock layout, settings reload, location helper, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)
@@ -87,7 +87,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
                     and D.work_area(pane_msg("monitors"), "HEADLESS-2", 34) == "top"
             end, 5), "top-edge work areas did not appear")
 
-            -- Wide output keeps fred.weather on the bar; narrow output displaces it into Overflow.
+            -- Wide output keeps fred.weather on the bar; narrow output leaves it to the gear.
             T.ok(D.wait_until(function()
                 local log = P.read(env.TAMLINUX_DOCK_ROW_LOG)
                 return log:find("HEADLESS-1", 1, true) and log:find("HEADLESS-2", 1, true)

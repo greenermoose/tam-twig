@@ -99,7 +99,7 @@ _test-clipboard:
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
 	@$(RUN_STAGE) "Clipboard tests" $(LUA) tests/clipboard.lua
 
-SOURCES = src/about-text.c src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
+SOURCES = src/about-text.c src/app-launch.c src/dock-data.c src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c src/clipboard-history.c src/clipboard-panel.c src/notify-server.c src/notify-toast.c src/notify-panel.c src/osd.c
 
 # One object per source, so an edit recompiles only what it touches. The
 # compiler records each object's headers in a .d file beside it. The libraries
@@ -196,10 +196,6 @@ build/test-power: tests/power-widget.c build/dock/dock-bus.o src/dock-bus.h $(LI
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/power-widget.c $(WIDGET_COMMON) build/dock/dock-bus.o $(LDLIBS)
 
-build/test-overflow: tests/overflow-widget.c $(WIDGET_COMMON) src/dock-data.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/overflow-widget.c $(WIDGET_COMMON) $(LDLIBS)
-
 build/test-bar-widgets: tests/bar-widgets.c src/bar-widgets.c src/bar-widgets.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/bar-widgets.c $(LDLIBS)
@@ -248,7 +244,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(ATOM
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-overflow build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test
@@ -264,13 +260,15 @@ _test: _all _check-native
 # Each line runs beside the others.
 DOCK_TESTS = \
 	"$(LUA) tests/clipboard-panel.lua" \
-	"$(LUA) tests/prog-rows.lua build/tam-dock" \
+	$(foreach s,2048x1152 1280x720 800x600,"$(LUA) tests/bar-fit.lua build/tam-dock $(s)") \
+	"$(LUA) tests/bar-fit.lua build/tam-dock" \
 	$(foreach t,bar-widgets selected version-widget clock-widget weather-widget tides-widget applet keyboard-widget agents-widget sysinfo-widget notifications,"$(LUA) tests/$(t)-headless.lua build/tam-dock") \
-	$(foreach p,base height prompt drag widgets version clock weather tides agents,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
+	$(foreach p,base height prompt drag widgets version clock weather tides agents monitor,"$(LUA) tests/smoke.lua build/tam-dock $(p)") \
 	"$(LUA) tests/smoke.lua build/tam-dock" \
 	"$(LUA) tests/applet-contract.lua build/tam-dock" \
 	"$(LUA) tests/control-routing.lua build/tam-dock" \
 	"$(LUA) tests/rehearse.lua session build/tam-dock" \
+	$(foreach s,2048x1152 1280x720 800x600,"$(LUA) tests/workshop-headless.lua $(s)") \
 	"$(LUA) tests/workshop-headless.lua"
 
 # The graphical session (D303): session launcher and owner, shell host,

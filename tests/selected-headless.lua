@@ -1,4 +1,4 @@
--- The bar marks the item whose panel is open, with Overflow standing in for
+-- The bar marks the item whose panel is open, with the gear standing in for
 -- what a narrow bar displaced. Panels are opened by name here: the headless
 -- compositor offers no virtual pointer.
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
@@ -95,16 +95,16 @@ S.test("an alerting applet keeps its alert colour while selected", function()
     end)
 end)
 
-S.test("Overflow is marked for displaced items, on the panel's display only", function()
+S.test("the gear is marked for displaced items, on the panel's display only", function()
     with_dock([[
 tp.monitor{ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scale = 1.0 }
 tp.monitor{ output = "HEADLESS-2", mode = "220x480@60", position = "1920x0", scale = 1.0 }
 ]], 2, "good", function(h)
         h.wait("HEADLESS-1=none HEADLESS-2=none")
         -- A panel opened by name lands on the focused display, the narrow one.
-        T.eq(h.shell("summon", "fred.tamversion"), "ok")
-        h.wait("HEADLESS-1=none HEADLESS-2=overflow")
-        T.eq(h.shell("hide", "fred.tamversion"), "ok")
+        T.eq(h.shell("summon", "fred.tides"), "ok")
+        h.wait("HEADLESS-1=none HEADLESS-2=system")
+        T.eq(h.shell("hide", "fred.tides"), "ok")
         h.wait("HEADLESS-1=none HEADLESS-2=none")
     end)
 end)

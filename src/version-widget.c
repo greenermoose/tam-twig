@@ -449,6 +449,8 @@ void version_widget_stop(void)
 	cultivar_stamp = (struct stat){0};
 }
 
+const char *version_installed(void) { return installed; }
+
 void version_widget_refresh(void)
 {
 	if (!hover_buttons->len || !cultivar_path)

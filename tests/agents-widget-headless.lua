@@ -72,7 +72,7 @@ printf '%%s\n' "$*" >> %q
     return staged, menu_path, cwd, collector_log, launch_log
 end
 
-S.test("staged prefix stock layout, live updater, failed/disabled collectors, sync, Overflow, and both edges", function()
+S.test("staged prefix stock layout, live updater, failed/disabled collectors, sync, the gear, and both edges", function()
     local pane = D.command({ "realpath", D.pane() })
     local stock = P.read("data/dock-layout.json")
     T.with_tempdir(function(runtime)

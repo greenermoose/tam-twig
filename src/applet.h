@@ -20,7 +20,7 @@ enum applet_panel {
 	APPLET_ENTERED, /* the pointer is over the panel */
 	APPLET_LEFT,
 	APPLET_PINNED,  /* used, so it stays open without the pointer */
-	APPLET_BACK,    /* closed with Back to Overflow */
+	APPLET_BACK,    /* closed with Back to System */
 };
 
 struct applet_place {
@@ -62,6 +62,10 @@ void applets_forgive(void);
 /* False while there is nothing to show. */
 bool applet_visible(enum applet applet);
 const char *applet_label(enum applet applet);
+/* The label without its icon, or "". */
+const char *applet_words(enum applet applet);
+/* The program that runs the applets is here. */
+bool applets_installed(void);
 bool applet_alert(enum applet applet);
 
 /* Ask for the panel, starting the applet if needed. One panel is open at a

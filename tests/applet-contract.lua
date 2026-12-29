@@ -45,7 +45,8 @@ S.test("files, settings, shortcuts and the stock layout keep their names", funct
     source = table.concat(source)
     local stock = P.read("data/dock-layout.json")
     for _, applet in ipairs(applets) do
-        T.contains(stock, '"' .. applet.id .. '"')
+        -- The gear's page has these two; the bar has the others.
+        if applet.id ~= "fred.sysinfo" and applet.id ~= "fred.monitor" then T.contains(stock, '"' .. applet.id .. '"') end
         for _, name in ipairs(applet.names) do
             T.ok(source:find('"' .. name .. '"', 1, true), applet.id .. " no longer uses " .. name)
         end
