@@ -93,6 +93,7 @@ local function check_design(work, inner, name, size)
     end
     if name == "glance" then
         T.ok(items:find(" version system$"), at .. "the version, then System, end the bar: " .. items)
+        T.ok(not items:find("network") and not items:find("sound"), at .. "only the gear has these: " .. items)
         dock("toggle", "fred.tamversion")
         T.ok(D.wait_until(function() return dock("designVersion", "0"):find("^Tamlinux %d") end, 5),
             at .. "the version opens the components")

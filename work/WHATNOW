@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-28, with W138
+Updated: 2026-12-28, with W139
 
 STATE
+
+  W139 on dev (0.4.91): in the Glance design the network and the sound are
+  only under the gear. Installed for tam-workshop on bosgame. Fred has not
+  tried it.
 
   W138 on dev (0.4.90): About has its own entry, last in the Go rail, and
   pointing at it shows the About message. Fred has not tried it. Needs

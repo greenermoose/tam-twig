@@ -119,15 +119,13 @@ static bool glance_fill(struct dock *dock, atom_widget *row, size_t level)
 		return false;
 	atom_widget *left = gap_add(row);
 	atom_widget *clock = add_control(dock, row, "fred.clock");
-	/* Tides go first on a narrow display, then agents, then the rest. */
+	/* Tides go first on a narrow display, then agents, then the weather. */
 	for (size_t i = 0; i + level < 2 || (i == 0 && level == 2); i++)
 		if (!add_control(dock, row, middle[i]))
 			return false;
 	atom_widget *right = gap_add(row);
 	if (!left || !clock || !right ||
 	    (level < 2 && !add_control(dock, row, "fred.agents")) ||
-	    (level < 3 && (!add_control(dock, row, NETWORK_ID) ||
-		!add_control(dock, row, AUDIO_ID))) ||
 	    !add_attention(dock, row, level) ||
 	    !add_control(dock, row, "fred.tamversion"))
 		return false;

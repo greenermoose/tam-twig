@@ -1,0 +1,21 @@
+Date: 2026-12-28
+Version: 0.4.91
+AI: Claude Code 2.1.358, claude-opus-5-6
+
+Prompts:
+  Take the words off the dock and keep them under the gear. install the
+  updated version
+
+Changes, in the workshop's Glance design:
+  - The network and the sound level are no longer on the dock. The page that
+    the gear opens has both, as before.
+
+Checked:
+  - tests/workshop-headless.lua, also with the installed copy.
+  - A picture at 1280 wide with the gear's page open.
+  - make test and make test-session.
+
+Installed the workshop files in ~/.local on bosgame.
+
+Not done:
+  - Nothing on the dock says that the sound is muted or the network is down.

@@ -33,7 +33,7 @@ it would have run.
   workspaces, the date and time, the version and one System item
   (Fred, 2026-12-28).
   - Essentials: nothing else. System opens like the Go menu.
-  - Glance: weather, tides, agents, the network and the sound in words. The
+  - Glance: weather, tides and agents in words. The
     version opens the components with their release notes, and a gear at the
     end opens one page with a line for each control. Fred likes it best
     (2026-12-28, [W137](../work/W137-glance-versions)).

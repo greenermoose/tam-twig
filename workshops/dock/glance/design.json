@@ -1,10 +1,9 @@
 {
   "name": "Glance",
-  "about": "Weather, tides, agents, the network and the sound level are words on the dock, so you read them without opening anything. The version opens the components of Tamlinux with their release notes. The gear at the end opens one page with a line for each control.",
+  "about": "Weather, tides and agents are words on the dock, so you read them without opening anything. The version opens the components of Tamlinux with their release notes. The gear at the end opens one page with a line for each control, such as the network and the sound.",
   "try": [
     "Point at Tamlinux, then down the list of components. Read what changed in tam-pane.",
-    "Point at the gear, or press Meta+S. Press Mute and look at the sound level on the dock.",
-    "Point at the network name or the sound level. Each opens its own panel.",
+    "Point at the gear, or press Meta+S. Press Mute, then More on a line, then Back to System.",
     "Look at the dock for a while. Is it too much?"
   ],
   "dock": "tam-dock-designs",

@@ -32,7 +32,7 @@ struct design {
 	void (*show)(struct dock *dock);
 	void (*pick)(enum design_item item);
 	int width, height; /* of the panel; height 0 fits its page */
-	bool words; /* items show words, not only an icon */
+	bool words; /* weather, tides and agents show words, not an icon */
 	bool versions; /* the version item opens the components */
 };
 
@@ -420,29 +420,6 @@ static bool add_row_end(struct dock *dock, atom_widget *row, size_t level)
 	return add_attention(dock, row, level) && add_system(dock, row, level);
 }
 
-/* What the network is called. */
-static void network_words(char *text, size_t size)
-{
-	char net[DESIGN_TEXT];
-	item_state(ITEM_NETWORK, net, sizeof(net));
-	const char *dot = strstr(net, " \xc2\xb7 ");
-	if (dot)
-		net[dot - net] = '\0';
-	snprintf(text, size, "%s %s", network_label(),
-		g_str_has_prefix(net, "Ethernet") ? "Wired" :
-		!strcmp(net, "Disconnected") ? "Offline" : net);
-}
-
-/* How loud the sound is. */
-static void sound_words(char *text, size_t size)
-{
-	char sound[DESIGN_TEXT];
-	item_state(ITEM_SOUND, sound, sizeof(sound));
-	const char *volume = strrchr(sound, ' ');
-	snprintf(text, size, "%s %s", audio_label(),
-		!strcmp(sound, "none") || !volume ? "No sound" : volume + 1);
-}
-
 /* Something the designs show has changed. */
 static void design_status_changed(void)
 {
@@ -469,11 +446,6 @@ static void design_status_changed(void)
 		for (size_t j = 0; design->words && j < dock->panel_count; j++) {
 			char words[DESIGN_TEXT - 32];
 			const enum panel_kind kind = dock->panels[j].kind;
-			if (kind == PANEL_NETWORK || kind == PANEL_AUDIO) {
-				(kind == PANEL_AUDIO ? sound_words : network_words)(text, sizeof(text));
-				atom_button_text_set(dock->panels[j].widget, text);
-				continue;
-			}
 			if (!is_applet(kind) || !applet_words(kind - PANEL_APPLET,
 			    words, sizeof(words)))
 				continue;
@@ -540,7 +512,6 @@ static void design_report(char *reply, size_t size)
 	static const char *const names[PANEL_APPLET] = {
 		[PANEL_GO] = "go", [PANEL_CLOCK] = "clock", [PANEL_VERSION] = "version",
 		[PANEL_NOTIFY] = "notifications", [PANEL_POWER] = "power",
-		[PANEL_NETWORK] = "network", [PANEL_AUDIO] = "sound",
 		[PANEL_SYSTEM] = "system",
 	};
 	reply[0] = '\0';
