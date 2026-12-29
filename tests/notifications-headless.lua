@@ -200,6 +200,12 @@ S.test("silencing, history panel and the bar entry", function()
         s.notify({ summary = "Urgent", hints = { { "urgency", "y", "2" } } })
         s.notify({ app = "tamlinux-action", summary = "Reply", hints = { { "urgency", "y", "0" } } })
         toasts(s, 2)
+        local items = ""
+        T.ok(D.wait_until(function()
+            items = (s.run({ binary, "shell", "barItems" }).stdout:gsub("%s+$", ""))
+            return items:find(" notifications ", 1, true) ~= nil
+        end, 5), "notifications missing from barItems: " .. items)
+        T.ok(items:find(" notifications .*version system$") ~= nil, "wrong barItems order: " .. items)
         local function panel(verb)
             return (s.run({ binary, "shell", verb, "tamlinux.notifications" }).stdout:gsub("\n", ""))
         end

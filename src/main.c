@@ -87,8 +87,8 @@ struct panel_control {
 };
 
 enum { ATTENTION_COUNT = 4 };
-/* What shows beside the gear only while something needs attention, unless
- * the bar has the item itself. */
+/* What shows before fred.agents (or at the start of the right group) only
+ * while something needs attention, unless the bar has the item itself. */
 static const struct {
 	const char *id;
 	enum panel_kind kind;
@@ -126,6 +126,7 @@ struct dock {
 	atom_widget *window, *row, *menu, *gap_left, *gap_right, *center;
 	atom_widget *shown; /* row, or a workshop's */
 	atom_widget *system, *attention[ATTENTION_COUNT];
+	bool attention_added;
 	atom_widget *bar_anchor, *clock_anchor;
 	bool anchor_shown;
 	const char *controls[CONTROL_LIMIT];
@@ -1711,7 +1712,7 @@ static GDesktopAppInfo *pin_info(const char *id)
 	return g_desktop_app_info_new(id + 4);
 }
 
-/* The gear, the last item of the bar, and beside it what needs attention. */
+/* The gear, the last item of the bar. */
 static atom_widget *add_system(struct dock *dock, atom_widget *row);
 
 static const char *item_style(bool selected, bool alert);
@@ -1908,12 +1909,20 @@ static atom_widget *add_control(struct dock *dock, atom_widget *row, const char 
 	return pin;
 }
 
-static atom_widget *add_system(struct dock *dock, atom_widget *row)
+static void add_attention(struct dock *dock, atom_widget *row)
 {
+	if (dock->attention_added)
+		return;
+	dock->attention_added = true;
 	for (size_t i = 0; i < ATTENTION_COUNT; i++) {
 		dock->attention[i] = add_control(dock, row, attention[i].id);
-		atom_visible_set(dock->attention[i], false);
+		if (dock->attention[i])
+			atom_visible_set(dock->attention[i], false);
 	}
+}
+
+static atom_widget *add_system(struct dock *dock, atom_widget *row)
+{
 	atom_widget *gear = atom_button_add(row, "\xef\x80\x93");
 	if (!gear)
 		return NULL;
@@ -1924,6 +1933,19 @@ static atom_widget *add_system(struct dock *dock, atom_widget *row)
 }
 
 static const char *const groups[] = { "left", "center", "right" };
+
+static bool group_has(size_t group, const char *wanted)
+{
+	tam_jtree *sections = member(layout, "layout");
+	tam_jtree *entries = member(sections, groups[group]);
+	if (!tam_jtree_is_type(entries, TAM_JTREE_ARRAY))
+		return false;
+	size_t n = tam_jtree_array_length(entries);
+	for (size_t i = 0; i < n && i < GROUP_LIMIT; i++)
+		if (!strcmp(entry_id(tam_jtree_array_get_idx(entries, i)), wanted))
+			return true;
+	return false;
+}
 
 static atom_widget *add_group(struct dock *dock, atom_widget *row, size_t group)
 {
@@ -1948,6 +1970,8 @@ static atom_widget *add_group(struct dock *dock, atom_widget *row, size_t group)
 	size_t n = tam_jtree_array_length(entries);
 	for (size_t i = 0; i < n && i < GROUP_LIMIT; i++) {
 		const char *id = entry_id(tam_jtree_array_get_idx(entries, i));
+		if (group == 2 && !strcmp(id, "fred.agents"))
+			add_attention(dock, row);
 		atom_widget *control = add_control(dock, row, id);
 		if (!control)
 			continue;
@@ -2192,6 +2216,7 @@ static void dock_closed(atom_widget *widget, void *data)
 	dock->control_count = 0;
 	dock->system = NULL;
 	memset(dock->attention, 0, sizeof(dock->attention));
+	dock->attention_added = false;
 	memset(dock->control_displaced, 0, sizeof(dock->control_displaced));
 	dock->window = NULL;
 	atom_del(widget);
@@ -2398,6 +2423,8 @@ static bool add_dock(struct dock *dock)
 		anchor = dock->control_count != before_center ? dock->center : NULL;
 	}
 	dock->gap_right = gap_add(dock->row);
+	if (!group_has(2, "fred.agents"))
+		add_attention(dock, dock->row);
 	add_group(dock, dock->row, 2);
 	/* The gear is always there. A layout that names it chooses the place. */
 	if (!dock->system)
