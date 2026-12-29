@@ -45,6 +45,7 @@ static struct running {
 	char label[2 * LABEL_BYTES + 2];
 	size_t words; /* where the text starts in label */
 	char color[8]; /* "#rrggbb" or "" */
+	int phase;     /* 0..999 tide cycle position, or -1 */
 	char actions[256];
 	bool visible, alert;
 	tam_jtree *settings;
@@ -78,6 +79,7 @@ bool applets_installed(void)
 const char *applet_label(enum applet applet) { return running[applet].label; }
 bool applet_alert(enum applet applet) { return running[applet].alert; }
 const char *applet_color(enum applet applet) { return running[applet].color; }
+int applet_phase(enum applet applet) { return running[applet].phase; }
 
 static void child_ended(pid_t pid, int status, void *data)
 {
@@ -121,6 +123,7 @@ static void stop_applet(struct running *it)
 	it->ready = it->visible = it->alert = false;
 	it->asked = 0;
 	it->label[0] = it->color[0] = it->actions[0] = '\0';
+	it->phase = -1;
 	it->words = 0;
 }
 
@@ -172,8 +175,10 @@ static void item_message(struct running *it, const tam_link_msg_t *msg)
 		memcpy(it->color, color, 8);
 	else
 		it->color[0] = '\0';
+	it->phase = (int)tam_link_long(msg, "phase", 0, 999, -1);
 	it->alert = style && !strcmp(style, "alert");
-	it->visible = it->label[0] && tam_link_long(msg, "shown", 0, 1, 1) != 0;
+	it->visible = (it->label[0] || it->phase >= 0) &&
+		tam_link_long(msg, "shown", 0, 1, 1) != 0;
 	events->item((enum applet)(it - running));
 }
 
@@ -426,7 +431,12 @@ void applets_forgive(void)
 		running[i].failures = 0;
 }
 
-void applets_start(const struct applet_events *handlers) { events = handlers; }
+void applets_start(const struct applet_events *handlers)
+{
+	events = handlers;
+	for (int i = 0; i < APPLET_COUNT; i++)
+		running[i].phase = -1;
+}
 
 void applets_stop(void)
 {

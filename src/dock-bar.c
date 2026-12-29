@@ -14,6 +14,7 @@
 #include "notify-server.h"
 #include "notify-toast.h"
 #include "version-widget.h"
+#include <math.h>
 
 /* What shows before fred.agents (or at the start of the right group) only
  * while something needs attention, unless the bar has the item itself. */
@@ -50,6 +51,46 @@ static atom_widget *add_system(struct dock *dock, atom_widget *row);
 
 static const char *item_style(bool selected, bool alert);
 
+static bool applet_uses_canvas(enum applet applet)
+{
+	return applet == APPLET_AGENTS || applet == APPLET_TIDES;
+}
+
+static void tide_icon_metrics(atom_widget *canvas, struct atom_font *font,
+	const char *words, int *wave_w, int *gap, int *words_w, float *dot_r)
+{
+	*dot_r = fmaxf(2.0f, (float)atom_widget_px(canvas, 240) / 100.0f);
+	*wave_w = MAX(10, (int)lroundf((float)font->ascent * 1.65f));
+	*words_w = *words ? atom_text_width(font, words, strlen(words)) : 0;
+	*gap = *words ? MAX(3, atom_text_width(font, " ", 1) +
+		atom_widget_px(canvas, 2)) : 0;
+}
+
+static void tide_icon_draw(struct atom_surface *s, atom_widget *canvas,
+	struct atom_font *font, int x0, int text_y, int wave_w, float dot_r,
+	int phase, atom_color fg)
+{
+	const float tau = 6.28318530717958647692f;
+	const float mid_y = (float)text_y - (float)font->ascent * 0.42f;
+	const float amp = fmaxf(3.0f, (float)font->ascent * 0.34f);
+	const float span = fmaxf(1.0f, (float)wave_w - 2.0f * dot_r);
+	const float stroke = fmaxf(1.25f, (float)atom_widget_px(canvas, 140) / 100.0f);
+	enum { SAMPLES = 17 };
+	float xy[2 * SAMPLES];
+	for (int k = 0; k < SAMPLES; k++) {
+		const float t = (float)k / (float)(SAMPLES - 1);
+		xy[2 * k] = (float)x0 + dot_r + t * span;
+		xy[2 * k + 1] = mid_y + cosf(tau * t) * amp;
+	}
+	const unsigned alpha = fg >> 24 ? fg >> 24 : 255u;
+	const atom_color curve = (fg & 0xffffffu) | (((alpha * 128u) / 255u) << 24);
+	atom_draw_polyline(s, xy, SAMPLES, stroke, curve);
+	const float pt = (float)phase / 1000.0f;
+	const float dx = (float)x0 + dot_r + pt * span;
+	const float dy = mid_y + cosf(tau * pt) * amp;
+	atom_draw_disc(s, dx, dy, dot_r, fg);
+}
+
 static void applet_icon_sync(atom_widget *canvas, enum applet applet)
 {
 	const struct atom_theme *t = atom_theme_get();
@@ -62,7 +103,14 @@ static void applet_icon_sync(atom_widget *canvas, enum applet applet)
 	const int scale = MAX(1, atom_widget_px(canvas, 1200));
 	int tw_log = font_pt;
 	int th_log = font_pt;
-	if (font && *label) {
+	if (font && applet == APPLET_TIDES && applet_phase(applet) >= 0) {
+		const char *words = applet_words(applet);
+		int wave_w, gap, words_w;
+		float dot_r;
+		tide_icon_metrics(canvas, font, words, &wave_w, &gap, &words_w, &dot_r);
+		tw_log = (int)(((long)(wave_w + gap + words_w) * 1200 + scale - 1) / scale);
+		th_log = (int)(((long)font->line_h * 1200 + scale - 1) / scale);
+	} else if (font && *label) {
 		const int tw = atom_text_width(font, label, strlen(label));
 		tw_log = (int)(((long)tw * 1200 + scale - 1) / scale);
 		th_log = (int)(((long)font->line_h * 1200 + scale - 1) / scale);
@@ -92,24 +140,40 @@ static void applet_icon_draw(atom_widget *canvas, struct atom_surface *s,
 		atom_draw_rrect_border(s, area, radius, border,
 			atom_theme_color(t, "button", style, NULL, "border"));
 	}
-	const char *label = applet_label(applet);
 	const int font_pt = atom_theme_metric(t, "button", style, NULL, "font");
 	struct atom_font *font = atom_widget_font(canvas, ATOM_FONT_SANS, font_pt);
-	if (!font || !*label)
+	if (!font)
 		return;
 	const int border = atom_widget_px(canvas,
 		atom_theme_core_metric(t, "border"));
 	const int pad = atom_widget_px(canvas,
 		atom_theme_metric(t, "button", style, NULL, "pad-x")) + border;
 	const int avail = area.w - 2 * pad;
-	const size_t len = strlen(label);
-	const int tw = atom_text_width(font, label, len);
-	const int x = area.x + pad + (tw < avail ? (avail - tw) / 2 : 0);
 	const int y = area.y + (area.h - font->line_h) / 2 + font->ascent;
 	atom_color fg = 0;
 	const char *color = applet_color(applet);
 	if (!*color || !atom_color_parse(color, &fg))
 		fg = atom_theme_color(t, "button", style, NULL, "fg");
+	const int phase = applet == APPLET_TIDES ? applet_phase(applet) : -1;
+	if (phase >= 0) {
+		const char *words = applet_words(applet);
+		int wave_w, gap, words_w;
+		float dot_r;
+		tide_icon_metrics(canvas, font, words, &wave_w, &gap, &words_w, &dot_r);
+		const int tw = wave_w + gap + words_w;
+		const int x = area.x + pad + (tw < avail ? (avail - tw) / 2 : 0);
+		tide_icon_draw(s, canvas, font, x, y, wave_w, dot_r, phase, fg);
+		if (*words)
+			atom_text_draw_fit(s, font, x + wave_w + gap, y, words,
+				strlen(words), MAX(1, avail - wave_w - gap), fg);
+		return;
+	}
+	const char *label = applet_label(applet);
+	if (!*label)
+		return;
+	const size_t len = strlen(label);
+	const int tw = atom_text_width(font, label, len);
+	const int x = area.x + pad + (tw < avail ? (avail - tw) / 2 : 0);
 	atom_text_draw_fit(s, font, x, y, label, len, MAX(1, avail), fg);
 }
 
@@ -147,7 +211,7 @@ atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 	}
 	int applet = applet_find(id);
 	if (applet >= 0) {
-		if (applet == APPLET_AGENTS) {
+		if (applet_uses_canvas(applet)) {
 			atom_widget *item = applet_icon_add(dock, row, applet);
 			if (item) {
 				atom_visible_set(item, applet_visible(applet));
@@ -437,7 +501,7 @@ static void mark_selected(struct dock *dock)
 			(kind == PANEL_SYSTEM && dock->marked_system);
 		if (kind == PANEL_TRAY)
 			tray_bar_select(dock->panels[j].widget, on);
-		else if (kind == PANEL_APPLET + APPLET_AGENTS)
+		else if (is_applet(kind) && applet_uses_canvas(kind - PANEL_APPLET))
 			atom_canvas_redraw(dock->panels[j].widget);
 		else
 			atom_style(dock->panels[j].widget, item_style(on,
@@ -472,13 +536,13 @@ static void items_changed(enum panel_kind kind, const char *label)
 				continue;
 			atom_widget *widget = dock->panels[j].widget;
 			atom_visible_set(widget, item_shown(dock, widget));
-			if (kind == PANEL_APPLET + APPLET_AGENTS)
-				applet_icon_sync(widget, APPLET_AGENTS);
+			if (is_applet(kind) && applet_uses_canvas(kind - PANEL_APPLET))
+				applet_icon_sync(widget, kind - PANEL_APPLET);
 			else if (label)
 				atom_button_text_set(widget, label);
 			else
 				tray_bar_sync(widget);
-			if (is_applet(kind) && kind != PANEL_APPLET + APPLET_AGENTS)
+			if (is_applet(kind) && !applet_uses_canvas(kind - PANEL_APPLET))
 				atom_style(widget, item_style(dock->selected == (int)kind,
 					applet_alert(kind - PANEL_APPLET)));
 		}

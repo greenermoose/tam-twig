@@ -69,6 +69,8 @@ bool applets_installed(void);
 bool applet_alert(enum applet applet);
 /* Optional "#rrggbb" foreground colour for the bar icon, or "". */
 const char *applet_color(enum applet applet);
+/* Tide cycle position 0..999 (0=low, 250=rising, 500=high, 750=falling), or -1. */
+int applet_phase(enum applet applet);
 
 /* Ask for the panel, starting the applet if needed. One panel is open at a
  * time. False when the applet is missing or keeps failing. */
