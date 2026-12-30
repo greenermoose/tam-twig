@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-30, with W153
+Updated: 2026-12-30, with W154
 
 STATE
+
+  W154 on dev (0.4.108): in a tam-balm terminal the lock and sleep commands
+  cover tam-balm's displays, and both modes read their idle times from
+  ~/.config/tamlinux/idle.ini. Needs tam-balm 0.6.0.
 
   W153 on dev (0.4.107): Viewer in Quick Launch opens tam-view in a window
   and asks for a file. Needs tam-view 0.5.1. A personal Quick Launch list

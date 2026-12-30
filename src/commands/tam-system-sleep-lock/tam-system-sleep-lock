@@ -84,6 +84,14 @@ bounded() {
   timeout --kill-after=0.1s "$seconds" "$@"
 }
 
+# In tam-balm's terminals tam-balm covers its own displays, and answers once
+# they show nothing else.
+if [[ -n ${TAM_BALM_SOCKET:-} ]]; then
+  bounded "$budget_ms" tam-balm --lock && exit 0
+  echo "tam-system-sleep-lock: tam-balm did not cover the displays" >&2
+  exit 1
+fi
+
 request_lock() {
   bounded "$lock_timeout_ms" tam-system-lock >/dev/null 2>&1 || true
 }

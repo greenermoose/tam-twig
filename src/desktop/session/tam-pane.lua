@@ -22,16 +22,14 @@ local function read_vconsole()
   return values
 end
 
--- Key repeat, shared with tam-balm, which reads the same file on a text
--- console with the same defaults and limits:
--- ~/.config/tamlinux/keyboard.ini, [repeat] delay (ms) and rate (per second).
-local function read_repeat()
-  local values = { delay = 250, rate = 40 }
-  local limits = { delay = 5000, rate = 200 }
+-- Settings shared with tam-balm, which reads the same files on a text console
+-- with the same defaults and limits. Fills in whole numbers from low to
+-- high under [wanted] in ~/.config/tamlinux/<name>.
+local function read_shared(name, wanted, low, high, values)
   if not tp.config_dir or tp.config_dir == "" then
     return values
   end
-  local path = tp.config_dir .. "/tamlinux/keyboard.ini"
+  local path = tp.config_dir .. "/tamlinux/" .. name
   local content = tp.read_file(path)
   if not content then
     return values
@@ -51,9 +49,9 @@ local function read_repeat()
       end
       if not name then
         bad = true
-      elseif section == "repeat" then
+      elseif section == wanted then
         local n = value:match("^%d%d?%d?%d?%d?$") and tonumber(value)
-        if limits[name] and n and n >= 1 and n <= limits[name] then
+        if high[name] and n and n >= low and n <= high[name] then
           values[name] = math.floor(n)
         else
           bad = true
@@ -71,7 +69,13 @@ local non_latin_layouts =
   " af am ara bd bg by et ge gr il in iq ir kg kh kz la lk mk mm mn mv np rs ru sy th tj ua "
 
 local vconsole = read_vconsole()
-local key_repeat = read_repeat()
+-- delay in ms, rate per second
+local key_repeat = read_shared("keyboard.ini", "repeat", 1,
+  { delay = 5000, rate = 200 }, { delay = 250, rate = 40 })
+-- idle seconds; 0 is never
+local idle = read_shared("idle.ini", "idle", 0,
+  { blank_after = 86400, suspend_after = 86400 },
+  { blank_after = 300, suspend_after = 0 })
 local native_browser = tp.read_file("/usr/share/chromium-tamlinux/profile") == "native\n"
 local input_method = (tp.read_file("/etc/tamlinux/input-method") or "native"):match("^%s*(%S+)")
 local kb_layout = vconsole.XKBLAYOUT or "us"
@@ -404,10 +408,12 @@ tp.on("startup", function()
   tp.spawn("tam-powerprofiles-set autodetect")
 end)
 
--- The packaged desktop blanks after five minutes. Hosts may opt into sleep.
+-- Blanks after five minutes and does not sleep by itself, unless idle.ini
+-- says otherwise.
 if tp.idle_power then
   tp.idle_power{
-    blank_after = 300,
+    blank_after = idle.blank_after,
+    suspend_after = idle.suspend_after,
     suspend_command = "tam-suspend-unless-stay-awake",
   }
   if tp.config_dir and tp.config_dir ~= "" then

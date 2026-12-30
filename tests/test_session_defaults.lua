@@ -214,6 +214,9 @@ tp = setmetatable({
   config = function(t)
     if t.repeat_rate then say("REPEAT " .. t.repeat_delay .. " " .. t.repeat_rate) end
   end,
+  idle_power = function(t)
+    say("IDLE " .. t.blank_after .. " " .. t.suspend_after .. " " .. t.suspend_command)
+  end,
   dsp = setmetatable({}, { __index = function() return nothing end }),
 }, { __index = function() return nothing end })
 assert(load(assert(tp.read_file(arg[1])), "@" .. arg[1], "t"))()
@@ -238,6 +241,19 @@ assert(load(assert(tp.read_file(arg[1])), "@" .. arg[1], "t"))()
     local out = run(c[1])
     H.contains(out, "REPEAT " .. c[2] .. "\n")
     H.eq(out:find(warning, 1, true) ~= nil, c[3] == true, tostring(c[1]))
+  end
+  -- So do the idle times.
+  for _, c in ipairs({
+    { "[idle]\nsuspend_after = 1800\n", "300 1800" },
+    { "[idle]\nblank_after = 0\nsuspend_after = 0\n", "0 0" },
+    { "[idle]\nblank_after = 60\nsuspend_after = 86401\n", "60 0", true },
+  }) do
+    H.contains(run(), "IDLE 300 0 tam-suspend-unless-stay-awake\n")
+    H.write(cfg .. "/tamlinux/idle.ini", c[1])
+    local out = run()
+    H.contains(out, "IDLE " .. c[2] .. " tam-suspend-unless-stay-awake\n")
+    H.eq(out:find("idle.ini is not all understood", 1, true) ~= nil, c[3] == true, c[1])
+    os.remove(cfg .. "/tamlinux/idle.ini")
   end
 end)
 

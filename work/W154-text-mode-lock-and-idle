@@ -1,0 +1,33 @@
+W154 LOCK AND IDLE TIMES SHARED WITH TEXT MODE (0.4.108)
+
+Date: 2026-12-30
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+Commits: this one
+
+GUIDANCE
+
+  Fred wants tam-balm to cover its displays and sleep as the desktop does.
+
+DONE
+
+  - In a tam-balm terminal (TAM_BALM_SOCKET is set), tam-system-lock and
+    tam-system-sleep-lock run tam-balm --lock instead of asking tam-pane. So
+    tam-system-suspend and tam-suspend-unless-stay-awake work there too.
+  - The desktop reads blank_after and suspend_after under [idle] in
+    ~/.config/tamlinux/idle.ini, as tam-balm does. Without the file it blanks
+    after 300 seconds and never suspends by itself. A host's own
+    tam-pane/idle.lua is still read after it and wins.
+
+CHECKED
+
+  - The session defaults and tam-pane command suites, with new cases for
+    both. tam-balm's virtual machine checks run these commands.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Needs tam-balm 0.6.0 for --lock.

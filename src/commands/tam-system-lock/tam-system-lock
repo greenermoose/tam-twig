@@ -24,7 +24,12 @@
 # OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 # WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-tam-pane msg lock || exit $?
+# tam-balm covers its own displays.
+if [[ -n ${TAM_BALM_SOCKET:-} ]]; then
+  tam-balm --lock || exit $?
+else
+  tam-pane msg lock || exit $?
+fi
 
 # Ensure 1password is locked. Use timeout because `1password --lock` can
 # otherwise leave a full Electron helper tree running after each lock.

@@ -36,6 +36,7 @@ local function make_env(extra)
   env.HYPRLAND_INSTANCE_SIGNATURE = nil
   env.TAMLINUX_BIN = nil
   env.TAM_PANE_SOCKET = S.tmp .. "/fake.sock"
+  env.TAM_BALM_SOCKET = nil
   env.PATH = S.bin .. ":" .. (env.PATH or "")
   env.XDG_RUNTIME_DIR = S.tmp
   env.XDG_STATE_HOME = S.tmp .. "/state"
@@ -80,6 +81,23 @@ esac
   local log = H.read(S.log)
   H.contains(log, "tam-pane msg lock\n")
   H.contains(log, "tam-pane msg lock_state\n")
+end)
+
+T("in tam-balm, tam-balm covers its own displays", function()
+  setup()
+  install_mock_tam_pane('printf "tam-pane %s\\n" "$*" >> "' .. S.log .. '"\n')
+  local env = make_env({ TAM_BALM_SOCKET = S.tmp .. "/balm.sock" })
+  for _, name in ipairs({ "tam-system-sleep-lock", "tam-system-lock" }) do
+    for _, status in ipairs({ 0, 1 }) do
+      write_executable(S.bin .. "/tam-balm", "#!/bin/bash\n" ..
+        'printf "tam-balm %s\\n" "$*" >> "' .. S.log .. '"\nexit ' .. status .. "\n")
+      H.write(S.log, "")
+      local r = H.run({ COMMANDS .. "/" .. name .. "/" .. name }, { env = env, timeout = 30 })
+      H.eq(r.code, status, name .. ": " .. r.err)
+      H.eq(H.read(S.log), "tam-balm --lock\n")
+      os.remove(S.bin .. "/tam-balm")
+    end
+  end
 end)
 
 T("milestone 12 nightlight uses native gamma", function()
