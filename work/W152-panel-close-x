@@ -1,0 +1,49 @@
+W152 STANDARD PANEL CLOSE X (0.4.105)
+
+Date: 2026-12-30
+AI harness: agy 1.6.6
+AI model: gemini-neon-medium
+Commits: 06e359c
+
+GUIDANCE
+
+  Fred: "Standardize the top of each applet panel with a consistent X that
+  looks and works the same. I want a consistent way to close the applet
+  panels. The way the close X looks and works on the calendar and weather
+  applets is good. Make that happen for all applets. Consider standard
+  applet panel code, perhaps in a library, that all applets can use."
+
+  Fred: "A codex session has planned how to standardize the close buttons
+  for tam-lets applets, but it ran out of tokens before it could implement
+  its plan. Find the session, get up to speed, take over the work claims,
+  and finish the project. Ask if you have any questions."
+
+DONE
+
+  - Added panel_page_header() in src/dock-panels.c using tam-atom's
+    atom_panel_header_add() (0.6.31) wired to close_menu(), keeping Back
+    to System in the same header slot.
+  - Migrated Settings, standalone bar control panels (Network, Bluetooth,
+    Sound, Display, Tray, Power, Notifications, Keyboard), the clock
+    timezone picker, and compact Version notes to the shared header.
+  - Migrated full Version (src/components-panel.c) to place the shared X
+    beside Find a program (and Back to System when opened from Settings).
+  - Kept one X across Settings section switches and included it in
+    Settings' custom Tab/Shift+Tab navigation.
+
+LIMITS
+
+  - Needs tam-atom 0.6.31.
+
+CHECKED
+
+  - make test (all native, headless, rehearsal, and session suites) and
+    live desktop trial with tam-lets 0.4.4 (Fred: "1 all good").
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Ready for Tamlinux 0.9.5 alongside tam-atom 0.6.31 and tam-lets 0.4.4.

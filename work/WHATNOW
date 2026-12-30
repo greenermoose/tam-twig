@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-30, with W151
+Updated: 2026-12-30, with W152
 
 STATE
+
+  W152 on dev (0.4.105): Settings, Version (full and compact), the clock
+  timezone picker, and standalone bar control panels use tam-atom 0.6.31's
+  shared panel header and rounded-X close button, wired to close_menu()
+  and included in Settings' Tab navigation. Installed in ~/.local/bin and
+  verified live with tam-lets 0.4.4 (Fred: "1 all good").
 
   W151 on dev: copying an older image again moves it to the top of
   clipboard history and keeps its original capture time. The focused
