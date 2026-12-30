@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-29, with W150
+Updated: 2026-12-30, with W151
 
 STATE
+
+  W151 on dev: copying an older image again moves it to the top of
+  clipboard history and keeps its original capture time. The focused
+  clipboard history test covers the label and saved order.
 
   W150 on dev (0.4.104): hovering over Quick Launch browses shortcuts.
   Clicking its rail item opens an editor for installed apps and custom

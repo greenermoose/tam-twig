@@ -1,0 +1,32 @@
+W151 CLIPBOARD CAPTURE TIME
+
+Date: 2026-12-30
+AI harness: Codex 0.180.0
+AI model: gpt-6.2-sol
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "SSH to [redacted: personal detail], read the report about the
+  clipboard copying images again and the naming confusion, then fix the
+  appropriate code."
+
+  Fred: "Implement the plan."
+
+DONE
+
+  - Copying an older image moves it to the top of the history and keeps
+    its original capture time. An entry without a time takes the time of
+    the new copy.
+  - The focused clipboard history test verified that the original label
+    and new order survive saving and loading.
+
+FAILED
+
+  - The new assertion failed on the original code. Copying the older
+    screenshot replaced its time in the label.
+
+HANDOFF
+
+  - The fix is in Develop. The original time of an already mislabeled
+    entry cannot be recovered from the saved capture time.

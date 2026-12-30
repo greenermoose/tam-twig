@@ -289,7 +289,12 @@ static bool store_prepend(struct clipboard_store *store, struct clipboard_entry 
 		return false;
 	}
 	for (guint i = 0; i < store->entries->len; i++) {
-		if (entries_equal(g_ptr_array_index(store->entries, i), entry)) {
+		struct clipboard_entry *old = g_ptr_array_index(store->entries, i);
+		if (entries_equal(old, entry)) {
+			if (old->captured_at && *old->captured_at) {
+				g_free(entry->captured_at);
+				entry->captured_at = g_steal_pointer(&old->captured_at);
+			}
 			g_ptr_array_remove_index(store->entries, i);
 			break;
 		}

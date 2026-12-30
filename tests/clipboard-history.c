@@ -61,8 +61,7 @@ static void test_text_dedup_cap_and_persistence(void)
 
 static void test_images_and_orphan_cleanup(void)
 {
-	char tmpl[] = "/tmp/tam-clip-img.XXXXXX";
-	char *dir = mkdtemp(tmpl);
+	g_autofree char *dir = g_dir_make_tmp("tam-clip-img.XXXXXX", NULL);
 	assert(dir != NULL);
 
 	struct clipboard_store *s = clipboard_store_new(dir, 2);
@@ -85,16 +84,34 @@ static void test_images_and_orphan_cleanup(void)
 	g_autofree char *preview2 = clipboard_entry_preview(clipboard_store_get(s, 0));
 	assert(strcmp(preview2, "Image from Friday 15:41") == 0);
 
-	/* Evicting png1 via cap removes its file from disk. */
+	/* Copying an older image brings it to the top with its original time. */
+	assert(clipboard_store_add_image_bytes(s, "image/png", png1, sizeof(png1), "Friday 15:50"));
+	assert(clipboard_store_count(s) == 2);
+	assert(strcmp(clipboard_store_get(s, 0)->path, path1) == 0);
+	assert(strcmp(clipboard_store_get(s, 1)->path, path2) == 0);
+	g_autofree char *promoted_preview = clipboard_entry_preview(clipboard_store_get(s, 0));
+	assert(strcmp(promoted_preview, "Screenshot from Friday 15:40") == 0);
+
+	assert(clipboard_store_save(s));
+	clipboard_store_free(s);
+	s = clipboard_store_new(dir, 2);
+	assert(clipboard_store_load(s));
+	assert(clipboard_store_count(s) == 2);
+	assert(strcmp(clipboard_store_get(s, 0)->path, path1) == 0);
+	assert(strcmp(clipboard_store_get(s, 1)->path, path2) == 0);
+	g_autofree char *reloaded_preview = clipboard_entry_preview(clipboard_store_get(s, 0));
+	assert(strcmp(reloaded_preview, "Screenshot from Friday 15:40") == 0);
+
+	/* Evicting the older JPEG via cap removes its file from disk. */
 	assert(clipboard_store_add_text(s, "note"));
 	assert(clipboard_store_count(s) == 2);
-	assert(access(path1, F_OK) != 0);
-	assert(access(path2, F_OK) == 0);
+	assert(access(path2, F_OK) != 0);
+	assert(access(path1, F_OK) == 0);
 
 	/* Clearing removes remaining image file. */
 	clipboard_store_clear(s);
 	assert(clipboard_store_count(s) == 0);
-	assert(access(path2, F_OK) != 0);
+	assert(access(path1, F_OK) != 0);
 	clipboard_store_free(s);
 
 	g_autofree char *cmd = g_strdup_printf("rm -rf '%s'", dir);
