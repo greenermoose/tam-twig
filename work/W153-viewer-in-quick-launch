@@ -17,13 +17,20 @@ DONE
 
 CHECKED
 
-  - make test.
+  - The Go menu test and the 13 session Lua suites pass, as do the build,
+    clipboard, native and headless dock stages of make test.
+  - make test as a whole FAILS, in tam-shell's checks: 11 of 81 tests. The
+    same 11 fail at a838ed4 without this change. Those tests now offer only
+    lua5.5, and tam-stem's tam-settings-preserve still asks for "lua".
 
 FAILED
 
-  - Nothing.
+  - The first commit of this record (1f401d9) said make test passed. It had
+    not: the exit code read was that of the command that printed the log.
 
 HANDOFF
 
+  - tam-stem's scripts need the same move to lua5.5 before make test passes
+    here again.
   - Files still opens Nautilus. It changes to tam-file --gui only after the
     tam-file window exists and Fred accepts it.
