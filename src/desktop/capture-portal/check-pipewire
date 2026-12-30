@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
 local S = dofile(here .. "/check-support.lua")
 local probe = assert(arg[1], "expected PipeWire stream probe")

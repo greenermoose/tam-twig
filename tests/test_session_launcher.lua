@@ -214,12 +214,12 @@ T("the launcher and the console detect the same init system", function()
     program(package .. "/bin/tam-pane")
     local record = '#!/bin/sh\necho "${0##*/} ${1:-} ${TAM_SESSION_INIT-unset}"\n'
     program(root .. "/usr/bin/dbus-run-session", record)
-    program(root .. "/usr/bin/lua", record)
+    program(root .. "/usr/bin/lua5.5", record)
     -- The launcher uses absolute paths. Point a copy of it at the fixture.
     local text = H.read(SOURCE .. "/tam-pane-session")
     for path, count in pairs({ ["/run/systemd/system"] = 1, ["/sbin/openrc"] = 1, ["/usr/bin/openrc"] = 1,
       ["/usr/bin/runit"] = 1, ["/etc/runit"] = 1, ["/usr/bin/dbus-run-session"] = 1,
-      ["exec /usr/bin/lua "] = 1 }) do
+      ["exec /usr/bin/lua5.5 "] = 1 }) do
       local prefix, rest = path:match("^(exec )(.*)$")
       local n
       text, n = text:gsub((path:gsub("%p", "%%%0")), (prefix or "") .. root .. (rest or path))
@@ -231,8 +231,8 @@ T("the launcher and the console detect the same init system", function()
       TAM_PANE_BIN = package .. "/bin/tam-pane", TAM_SESSION_INIT = "stale" } })
     H.eq(r.code, 0, r.err)
     H.eq(r.out, case[2] and ("dbus-run-session -- " .. case[2] .. "\n")
-      or ("lua " .. package .. "/share/tamlinux/session/session-owner.lua unset\n"), case[1])
-    local c = H.run({ os.getenv("LUA") or "lua", "-e",
+      or ("lua5.5 " .. package .. "/share/tamlinux/session/session-owner.lua unset\n"), case[1])
+    local c = H.run({ os.getenv("LUA") or "lua5.5", "-e",
       "print(assert(loadfile(arg[1]))().direct_init(arg[2]))", "-", console, root }, { timeout = 10, input = "" })
     H.eq(c.code, 0, c.err)
     H.eq(c.out, tostring(case[2]) .. "\n", case[1])
@@ -684,7 +684,7 @@ T("dock start ignores legacy owner and preserves existing settings", function()
   local dock_script = ROOT .. "/src/desktop/shell/host/dock_start.lua"
   local fixture_layout = tmp .. "/fixture-dock-layout.json"
   H.write(fixture_layout, '{"version":1,"left":[],"center":[],"right":[]}\n')
-  local lua = os.getenv("LUA") or "lua"
+  local lua = os.getenv("LUA") or "lua5.5"
   local function dockrun(extra)
     local env = { TAMLINUX_DEFAULT_BAR_LAYOUT = fixture_layout }
     for k, v in pairs(base) do env[k] = v end

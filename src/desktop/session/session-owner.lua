@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- Run one graphical session under the calling login's seat and VT.
 
 local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
@@ -81,7 +81,7 @@ local function with_defaults(deps)
     now = gate._now,
     sleep = gate._sleep,
     getenv = function(k) return os.getenv(k) end,
-    lua = "/usr/bin/lua",
+    lua = "/usr/bin/lua5.5",
     wait_stopped_path = DIR .. "/wait-stopped.lua",
     install_signals = M._install_signals,
     stopping = M._stopping,

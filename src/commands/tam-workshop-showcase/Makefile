@@ -1,5 +1,5 @@
 PREFIX ?= /usr/local
-LUA ?= lua
+LUA ?= lua5.5
 SCRIPT := tam-workshop-showcase
 
 .PHONY: check install

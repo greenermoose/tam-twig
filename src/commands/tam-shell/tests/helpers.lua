@@ -144,7 +144,7 @@ end
 M.json = json
 
 local STUB_HEAD = [=[
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 local ffi = require("ffi")
 ffi.cdef[[int execvp(const char *path, char *const argv[]); int fork(void); int waitpid(int pid, int *status, int options); void _exit(int status); char *getcwd(char *buf, size_t size);]]
 local name = (arg[0] or ""):match("[^/]*$")

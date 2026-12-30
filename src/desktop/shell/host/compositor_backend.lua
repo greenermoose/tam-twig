@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Run one named compositor operation (Hyprland via hyprctl, or tam-pane via IPC).
 --

@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- Wait briefly for a previous graphical session to finish; never stop it ourselves.
 -- Also loadable as a module (M.busy / M.wait); the runner helpers are shared
 -- with session-owner.lua, which loads this file as a sibling.

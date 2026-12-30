@@ -1,4 +1,4 @@
-LUA ?= lua
+LUA ?= lua5.5
 PREFIX ?= /usr/local
 
 .PHONY: check install

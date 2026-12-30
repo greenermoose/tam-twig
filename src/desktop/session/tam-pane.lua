@@ -400,7 +400,7 @@ tp.on("startup", function()
         "--emoji-extension=disable"}
     end
   end
-  tp.spawn("/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
+  tp.spawn("/usr/bin/lua5.5 /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   tp.spawn("tam-powerprofiles-set autodetect")
 end)
 

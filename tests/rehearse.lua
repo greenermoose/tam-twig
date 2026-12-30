@@ -45,7 +45,7 @@ S.test("start, switch controls and restore the session", function()
         D.headless(dir, "", 1, function(_, spawn, pane)
             local opts = { env = env, clear_env = true, timeout = 5 }
             local layout, settings = config .. "/layout.json", config .. "/settings.json"
-            local start = { "/usr/bin/lua", "-E", host .. "/dock_start.lua" }
+            local start = { "/usr/bin/lua5.5", "-E", host .. "/dock_start.lua" }
             local function shell_call(namespace, ...)
                 return D.command({ "tam-shell", namespace, ... }, opts)
             end

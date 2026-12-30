@@ -466,7 +466,7 @@ S.test("generated pane lua executes and quotes data", function()
     local check = "local n = 0; for k, b in pairs(bindings) do n = n + 1; assert(b[1].shell == true); assert(b[2].release == true); assert(b[2].desc == "
       .. lua_string("Macro: quote \" newline\nbackslash \\ café") .. ") end; assert(n == 11)\n"
     write(dir .. "/harness.lua", harness .. lua .. check)
-    local r = P.run({ os.getenv("LUA") or "lua", dir .. "/harness.lua" }, { timeout = 10 })
+    local r = P.run({ os.getenv("LUA") or "lua5.5", dir .. "/harness.lua" }, { timeout = 10 })
     T.eq(r.code, 0, r.stderr)
   end)
 end)

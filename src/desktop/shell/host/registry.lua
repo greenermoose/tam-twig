@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- Validate plugin manifests before the shell loads them.
 --
 -- As a command:

@@ -6,7 +6,7 @@ local D = dofile(here .. "/dock-test.lua")
 local T, P = D.T, D.P
 local binary = D.command({ "realpath", (assert(arg[1], "expected tam-dock binary")) })
 if arg[2] ~= "--private-bus" then
-    local r = P.run({ "dbus-run-session", "--", os.getenv("LUA") or "lua", arg[0], binary, "--private-bus" },
+    local r = P.run({ "dbus-run-session", "--", os.getenv("LUA") or "lua5.5", arg[0], binary, "--private-bus" },
         { timeout = 100 })
     io.stdout:write(r.stdout)
     io.stderr:write(r.stderr)

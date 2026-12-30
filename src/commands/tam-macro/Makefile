@@ -1,5 +1,5 @@
 PREFIX ?= $(HOME)/.local
-LUA ?= lua
+LUA ?= lua5.5
 LIBTAM_DIR ?= ../../../../libtam
 LIBTAM_PREFIX ?= $(HOME)/.local
 LIBTAM_ACTIONS_LIB ?= $(or $(wildcard $(LIBTAM_DIR)/build/libtam-actions.a),$(LIBTAM_PREFIX)/lib/libtam-actions.a)

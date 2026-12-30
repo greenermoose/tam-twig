@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- fetch-events.lua — Background event fetcher for fred.clock.
 -- Fetches iCalendar feeds, expands recurrence, normalizes timezones,
 -- and writes an atomic JSON cache (mode 0600).

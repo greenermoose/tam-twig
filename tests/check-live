@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 --- Put the running Tamlinux shell through its paces on the live desktop.
 --- Lua port of tests/check-live. Loaded as a module by the Lua tests it
 --- returns the module table without running main().

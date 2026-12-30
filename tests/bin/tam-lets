@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 -- Stands in for tam-lets and misbehaves as the file applet-mode says. It
 -- notes each start and message in applet-log.
 local ffi = require("ffi")

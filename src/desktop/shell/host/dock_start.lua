@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Start the native tam-dock bar, menu, and panels in the graphical session.
 

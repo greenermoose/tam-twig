@@ -29,7 +29,7 @@ local function stage_prefix(runtime)
 end
 
 local function seed_weather_cache(cache_home)
-    D.checked({ os.getenv("LUA") or "lua", D.command({ "realpath", here .. "/weather-fixture" }), cache_home })
+    D.checked({ os.getenv("LUA") or "lua5.5", D.command({ "realpath", here .. "/weather-fixture" }), cache_home })
 end
 
 S.test("staged prefix stock layout, settings reload, location helper, the gear, and both edges", function()

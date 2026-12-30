@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 --- Run watchable acceptance checks in a native Tamlinux Wayland session.
 --- Lua port of tests/test-battery (see the Python original during the
 --- transition). The file is both an executable and a loadable module:

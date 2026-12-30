@@ -44,7 +44,7 @@ local function with_ctx(fn)
     for _, n in ipairs(NAMES) do install_names[#install_names + 1] = n end
     local c = H.make_ctx(dir, { stub = H.CONTROL_STUB, stub_names = STUB_NAMES,
       install_names = install_names,
-      extra_coreutils = { "lua", "sort", "tr", "tac", "stat", "xargs", "tee", "flock" } })
+      extra_coreutils = { "lua5.5", "sort", "tr", "tac", "stat", "xargs", "tee", "flock" } })
     c.env.XDG_STATE_HOME = dir .. "/state"
     c.env.TEST_REAL_CP = which("cp")
     c.env.TEST_QR_PAYLOAD = dir .. "/qr-payload"
@@ -408,7 +408,8 @@ local function dns_fixture(c)
   helper = prepl(helper, '{ env = { PATH = "/usr/bin:/bin", LC_ALL = "C" }, clear_env = true, timeout = 30 }', "{ timeout = 30 }")
   local native_fixture = c.root .. "/dns-native-fixture.lua"
   write(native_fixture, helper)
-  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua -E "' .. native_fixture .. '"')
+  source = prepl(source, '/usr/bin/lua5.5 -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua5.5 -E "' .. native_fixture .. '"')
+  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua5.5 -E "' .. native_fixture .. '"')
   c.env.TEST_BIN = c.bin
   mkdirp(dns_dir)
   local path = c.root .. "/dns-body"

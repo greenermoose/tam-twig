@@ -8,7 +8,7 @@ local P = require("tam_test.process")
 local S = T.suite("tam-capture")
 
 local STUB = [=[
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 local ffi = require("ffi")
 ffi.cdef[[int nanosleep(const struct timespec *req, struct timespec *rem); struct timespec { long tv_sec; long tv_nsec; };]]
 local function sleep(s)

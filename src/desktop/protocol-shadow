@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 --- Archive and summarize the read-only compositor shadow trial.
 --- collect: save journal records in private XDG state, deduplicated by cursor.
 --- summary: report evidence span, differences, missing coverage, gaps.

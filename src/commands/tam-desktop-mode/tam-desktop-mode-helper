@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 -- tam-desktop-mode-helper -- Multi-monitor workspace engine for Tamlinux.
 -- Supports Tamlinux, Mac, and Windows desktop modes.
 local _h = os.getenv("HOME") or ""; package.cpath = (_h ~= "" and (_h .. "/.local/lib/lua/5.5/?.so;") or "") .. "/usr/lib/lua/5.5/?.so;" .. package.cpath
@@ -518,7 +518,7 @@ local function py_str(v)
   return tostring(v)
 end
 local function backend_run(path, operation, payload, timeout)
-  local argv = { "/usr/bin/lua", "-E", path }
+  local argv = { "/usr/bin/lua5.5", "-E", path }
   if timeout ~= nil then
     argv[#argv + 1] = "--timeout"
     argv[#argv + 1] = string.format("%.3f", math.max(0.05, tonumber(timeout)))

@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 -- tam-shot and tam-pick against a private headless compositor. Clicking,
 -- dragging need a real pointer, and Escape a real keyboard: try those by hand.
 local here = arg[0]:match("^(.*)/[^/]+$") or "."
@@ -13,7 +13,7 @@ local ok = os.execute(%q .. " -g '0,0 64x48' " .. %q)
 io.open(%q, "w"):write(tostring(ok == true or ok == 0))
 ]=]):format(shot, dir .. "/shot.png", dir .. "/done"))
   local config = dir .. "/test.lua"
-  P.write(config, ('tp.on("startup", function() tp.capture{"lua", %q} end)\n'):format(helper))
+  P.write(config, ('tp.on("startup", function() tp.capture{"lua5.5", %q} end)\n'):format(helper))
   local pane = start(compositor, "-c", config)
   T.ok(S.ready(function() return S.H.isfile(dir .. "/done") end, 8, pane), "capture did not run")
   T.ok(P.read(dir .. "/done") == "true", "authorized tam-shot failed")

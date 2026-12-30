@@ -1,4 +1,4 @@
-#!/usr/bin/lua
+#!/usr/bin/lua5.5
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- The graphical showcase of a workshop: a second tam-pane, full screen in a
 -- window on one display, with a dock, windows and sample data of its own.
@@ -354,7 +354,7 @@ local function make_home()
   for _, name in ipairs{ "weather", "tides", "agents", "sysinfo", "network", "bluetooth",
       "audio", "display", "tray", "power" } do
     -- The scripts write where each widget looks below one folder.
-    local r = proc.run({ "/usr/bin/lua", tree .. "/" .. name .. "-fixture", root .. "/data" },
+    local r = proc.run({ "/usr/bin/lua5.5", tree .. "/" .. name .. "-fixture", root .. "/data" },
       { capture = true })
     if r.code ~= 0 then fail("sample data for %s: %s", name, r.stderr) end
   end

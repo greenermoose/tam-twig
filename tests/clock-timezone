@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 local call = table.concat(arg, " ")
 if call == "list-timezones" then
     print("America/New_York\nEtc/UTC")

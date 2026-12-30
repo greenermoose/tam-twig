@@ -11,7 +11,7 @@ local settings_store = require("settings_store")
 
 local T = H.suite("test_host")
 
-local LUA = os.getenv("LUA") or "lua"
+local LUA = os.getenv("LUA") or "lua5.5"
 
 local function manifest(root, plugin_id, entry)
   plugin_id = plugin_id or "fred.clock"

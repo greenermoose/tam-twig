@@ -27,7 +27,7 @@ local function setup()
     H.symlink(exe, S.bin .. "/" .. name)
   end
   -- Fakes are LuaJIT scripts.
-  local lua = H.which("lua")
+  local lua = H.which("lua5.5")
   if not lua then H.skip("lua unavailable") end
   for _, name in ipairs({ "tam-pane", "wpctl", "tam-osd", "tam-shell", "tam-brightness-keyboard-mute",
     "tam-notification-send", "tam-hw-touchpad" }) do

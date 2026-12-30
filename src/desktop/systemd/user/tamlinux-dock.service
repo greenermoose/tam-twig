@@ -10,7 +10,7 @@ Type=simple
 # Looked up at every start, so a copy in ~/.local/bin comes before the
 # packaged one while it exists. This is also the PATH of the service.
 ExecSearchPath=%h/.local/bin:@PREFIX@/bin:/usr/bin/tamlinux:/usr/lib/tamlinux/current/bin:/usr/local/bin:/usr/bin
-ExecStart=/usr/bin/lua -E @PREFIX@/share/tamlinux/shell/host/dock_start.lua
+ExecStart=/usr/bin/lua5.5 -E @PREFIX@/share/tamlinux/shell/host/dock_start.lua
 Environment="TAMLINUX_BAR_EXCLUSIVE=1" "TAMLINUX_OUTPUT=all"
 Restart=on-failure
 RestartSec=2

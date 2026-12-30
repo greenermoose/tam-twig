@@ -1,4 +1,4 @@
-#!/usr/bin/env lua
+#!/usr/bin/env lua5.5
 local function exists(path)
     local file = io.open(path, "rb")
     if not file then return false end

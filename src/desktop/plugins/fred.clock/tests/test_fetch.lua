@@ -4,7 +4,7 @@ local tests_dir = source:match("^(.*)/[^/]*$") or "."
 local plugin_dir = tests_dir:match("^(.*)/[^/]*$") or "."
 local fixtures = tests_dir .. "/fixtures"
 local FETCH = plugin_dir .. "/fetch-events.lua"
-local LUA = H.which("lua") or "/usr/bin/lua"
+local LUA = H.which("lua5.5") or "/usr/bin/lua5.5"
 local T = H.suite("fred_clock_fetch")
 
 local function epoch_for(wall)

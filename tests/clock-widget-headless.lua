@@ -175,7 +175,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             -- Add a local event via staged manage-event.lua and verify tam-dock refreshes cache
             local today_iso = os.date("%Y-%m-%d")
             local manage_lua = plugin_dir .. "/manage-event.lua"
-            D.checked({ "/usr/bin/lua", manage_lua, "add",
+            D.checked({ "/usr/bin/lua5.5", manage_lua, "add",
                 "--date=" .. today_iso,
                 "--summary=Staged Review",
                 "--start-time=16:00",
@@ -191,7 +191,7 @@ tp.monitor{ output = "HEADLESS-2", mode = "500x480@60", position = "1920x0", sca
             local uid = refreshed:match('"id":%s*"([^"]+)"[^}]*"summary":%s*"Staged Review"')
                 or refreshed:match('"summary":%s*"Staged Review"[^}]*"id":%s*"([^"]+)"')
             T.ok(uid, "could not find UID for Staged Review in events.json")
-            D.checked({ "/usr/bin/lua", manage_lua, "delete", "--uid=" .. uid }, opts)
+            D.checked({ "/usr/bin/lua5.5", manage_lua, "delete", "--uid=" .. uid }, opts)
             local removed = D.wait_until(function()
                 local text = read_opt(events_json)
                 if text and not text:find("Staged Review", 1, true) then return text end

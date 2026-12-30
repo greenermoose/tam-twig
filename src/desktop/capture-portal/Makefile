@@ -1,4 +1,4 @@
-LUA ?= lua
+LUA ?= lua5.5
 PROTO := ../../../protocols
 SCANNER := $(shell pkg-config --variable=wayland_scanner wayland-scanner)
 BUILD ?= build

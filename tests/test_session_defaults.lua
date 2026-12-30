@@ -4,7 +4,7 @@ local H = require("harness")
 local ROOT = H.ROOT
 local DESKTOP = ROOT .. "/src/desktop"
 local SESSION = DESKTOP .. "/session"
-local LUA = os.getenv("LUA") or "lua"
+local LUA = os.getenv("LUA") or "lua5.5"
 
 local T = H.suite("test_session_defaults")
 
@@ -160,10 +160,10 @@ if hooks.startup then hooks.startup() end
   H.eq(r.code, 0, r.err)
   H.contains(r.out, "CONFIG\ttam-launch-terminal --tam-last\tAdwaita")
   H.contains(r.out, "BIND\tMeta+Return=spawn:tam-launch-terminal --tam-last")
-  H.contains(r.out, "SPAWN\t/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
+  H.contains(r.out, "SPAWN\t/usr/bin/lua5.5 /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready")
   H.contains(r.out, "CAPTURE\txdg-desktop-portal-tamlinux")
   local ci = r.out:find("CAPTURE\txdg-desktop-portal-tamlinux", 1, true)
-  local si = r.out:find("SPAWN\t/usr/bin/lua /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready", 1, true)
+  local si = r.out:find("SPAWN\t/usr/bin/lua5.5 /usr/lib/tamlinux/current/share/tamlinux/session/session-owner.lua ready", 1, true)
   H.not_nil(ci)
   H.not_nil(si)
   H.less(ci, si)

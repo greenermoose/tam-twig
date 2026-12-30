@@ -51,4 +51,4 @@ if [ -n "$init" ]; then
   exec /usr/bin/dbus-run-session -- /usr/bin/lua5.5 "$session_dir/session-owner.lua" run "$compositor" -c "$config"
 fi
 unset TAM_SESSION_INIT
-exec /usr/bin/lua "$session_dir/session-owner.lua" run "$compositor" -c "$config"
+exec /usr/bin/lua5.5 "$session_dir/session-owner.lua" run "$compositor" -c "$config"
