@@ -192,6 +192,7 @@ if not arg[2] then
             { "name": "tam-pane", "version": "0.9.24", "about": "The desktop.", "changed": true,
               "more": false, "notes": [{ "release": "0.9.3", "version": "0.9.24", "text": "Faster." }] },
             { "name": "libtam", "version": "0.57.0", "about": "Shared library.", "changed": false, "more": false },
+            { "name": "tam knowledge", "version": "0.191.3", "changed": true },
             { "name": "tam-view", "version": "0.4.24", "about": "", "changed": false, "more": true },
             { "name": "tam-clam", "version": "0.5.3", "about": "", "changed": false, "more": true }] }]]
         T.with_tempdir(function(dir)
@@ -199,12 +200,13 @@ if not arg[2] then
             with_dock({ size = "1280x720", components = dir .. "/components.json" }, function(h)
                 T.eq(h.shell("toggle", "fred.tamversion"), "ok")
                 h.wait("no components", function() return h.shell("versionPick", "0") == "Tamlinux 0.9.3" end)
+                T.eq(h.shell("versionPick", "1"), "User Guide 0.191.3")
                 -- Core programs sorted alphabetically: libtam before tam-pane
-                T.eq(h.shell("versionPick", "1"), "libtam 0.57.0")
-                T.eq(h.shell("versionPick", "2"), "tam-pane 0.9.24")
+                T.eq(h.shell("versionPick", "2"), "libtam 0.57.0")
+                T.eq(h.shell("versionPick", "3"), "tam-pane 0.9.24")
                 -- More programs listed individually and sorted alphabetically: tam-clam before tam-view
-                T.eq(h.shell("versionPick", "3"), "tam-clam 0.5.3")
-                T.eq(h.shell("versionPick", "4"), "tam-view 0.4.24")
+                T.eq(h.shell("versionPick", "4"), "tam-clam 0.5.3")
+                T.eq(h.shell("versionPick", "5"), "tam-view 0.4.24")
                 T.eq(h.shell("versionPick", "9"), "")
             end)
             with_dock({ size = "1280x720", components = dir .. "/none.json" }, function(h)

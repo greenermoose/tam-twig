@@ -1,8 +1,11 @@
 WHATNOW
 
-Updated: 2026-12-30, with W156
+Updated: 2026-12-30, with W157
 
 STATE
+
+  W157 on dev (0.4.111). The version panel includes the User Guide and
+  searches it alongside programs. See W157 for the tests still failing.
 
   0.4.110 on dev (W156)
   The dock takes the product version and notes from one delivery.

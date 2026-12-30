@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../src/components-panel.c"
 #include "version-widget.h"
 
 #include <atom/atom.h>
@@ -21,6 +22,59 @@ static void noop_cb(atom_widget *w, void *data)
 static void write_file(const char *path, const char *body)
 {
 	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+}
+
+static void unexpected_close(void)
+{
+	g_error("the component panel closed unexpectedly");
+}
+
+static void check_components(const char *dir)
+{
+	g_autofree char *path = g_build_filename(dir, "components.json", NULL);
+	write_file(path, "{\"version\":\"0.9.4\",\"components\":["
+		"{\"name\":\"Tamlinux\",\"version\":\"0.9.4\"},"
+		"{\"name\":\"tam-pane\",\"version\":\"0.9.35\","
+		"\"about\":\"The desktop: windows, workspaces, displays and keys.\"},"
+		"{\"name\":\"tam knowledge\",\"version\":\"0.191.3\"}]}");
+	g_setenv("TAM_DOCK_COMPONENTS", path, true);
+	for (int pass = 0; pass < 2; pass++) {
+		atom_widget *win = atom_win_offscreen(800, 600, 120);
+		atom_widget *col = atom_box_add(win, ATOM_VERTICAL);
+		atom_expand(col, 1, 1);
+		g_assert_true(components_panel(col, win, "0.9.4", 500, unexpected_close, NULL, NULL));
+		g_assert_nonnull(atom_win_render(win));
+		g_assert_false(ui.reading);
+		g_assert_nonnull(guide.toggle);
+		g_assert_cmpint(guide.split, >, 0);
+		struct atom_canvas_input click = { .type = ATOM_CANVAS_PRESS,
+			.button = ATOM_POINTER_LEFT, .x = guide.split + 2, .inside = true };
+		g_assert_true(toggle_input(guide.toggle, &click, NULL));
+		click.type = ATOM_CANVAS_RELEASE;
+		g_assert_true(toggle_input(guide.toggle, &click, NULL));
+		g_assert_true(ui.reading);
+		char text[80];
+		components_panel_point(1, text, sizeof(text));
+		g_assert_cmpstr(text, ==, "User Guide 0.191.3");
+		g_assert_null(guide.toggle);
+		components_panel_point(2, text, sizeof(text));
+		g_assert_true(ui.reading);
+		g_assert_nonnull(guide.toggle);
+		g_assert_true(guide_key(ATOM_KEY_G, ATOM_MOD_CTRL));
+		g_assert_false(ui.reading);
+		atom_entry_text_set(ui.find, "Wayland compositor");
+		g_assert_true(guide.searching);
+		g_assert_cmpuint(guide.hits, ==, 1);
+		g_assert_cmpuint(guide.first, ==, 2);
+		atom_entry_text_set(ui.find, "wifi");
+		g_assert_cmpuint(guide.hits, ==, 0);
+		g_assert_nonnull(atom_win_render(win));
+		atom_del(win);
+		g_assert_cmpint(guide.delay, ==, 0);
+		g_assert_null(guide.job);
+	}
+	g_unsetenv("TAM_DOCK_COMPONENTS");
+	g_unlink(path);
 }
 
 int main(void)
@@ -61,6 +115,7 @@ int main(void)
 
 	g_autofree char *tmp = g_dir_make_tmp("tam-version-test-XXXXXX", NULL);
 	g_assert_nonnull(tmp);
+	check_components(tmp);
 	g_autofree char *cfg = g_build_filename(tmp, "config", NULL);
 	g_autofree char *tam_cfg = g_build_filename(cfg, "tamlinux", NULL);
 	g_assert_cmpint(g_mkdir_with_parents(tam_cfg, 0700), ==, 0);

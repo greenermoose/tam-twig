@@ -176,9 +176,9 @@ build/test-quicklaunch: tests/quicklaunch.c $(addprefix build/dock/,go-menu.o go
 
 WIDGET_COMMON = build/dock/dock-util.o build/dock/dock-data.o
 
-build/test-version: tests/version-widget.c src/version-widget.c src/version-widget.h $(WIDGET_COMMON) src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB)
+build/test-version: tests/version-widget.c src/components-panel.h src/components-panel.c src/version-widget.c src/version-widget.h $(WIDGET_COMMON) src/dock-util.h src/dock-data.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/version-widget.c src/version-widget.c $(WIDGET_COMMON) $(LDLIBS)
 
 build/test-clock: tests/clock-widget.c src/clock-widget.c $(WIDGET_COMMON) src/dock-data.h src/clock-widget.h src/clock-private.h src/dock-util.h $(ATOM_LIBS) $(LIBTAM_LIB)
 	mkdir -p build

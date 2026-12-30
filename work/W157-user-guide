@@ -1,0 +1,38 @@
+W157 USER GUIDE IN THE VERSION PANEL
+
+Date: 2026-12-30
+AI harness: Codex 0.180.0
+AI model: gpt-6.3-astra
+Commits: this one
+
+GUIDANCE
+
+  Fred: "Instead of a button that says \"Guide\" when you are showing
+  release notes and \"Release Notes\" when you are showing Guide sections,
+  how about a toggle? That way it will be more obvious what you're
+  showing and that the user can change it."
+
+  Fred: "This is good. Implement it. One minor note: change the
+  description of tam-pane to be a Wayland compositor. You can embellish
+  (e.g., a fast tiling windows Wayland compositor), but for sure
+  tam-pane needs to be described as a Wayland compositor. You can
+  decide exactly how to describe it. Ask if you have any questions."
+
+DONE
+
+  Adopted the Unified design. Find searches the program list and the
+  installed Guide. The Release Notes and Guide selection stays put as
+  you browse programs. Older component lists get the new tam-pane text.
+  Native version tests, headless panel tests, a search and reader trial
+  and live panel checks passed on Tamlinux 0.9.4.
+
+FAILED
+
+  The Go base and height proofs and workshop sample window count failed
+  on both this build and its parent. Two DNS fixtures in test-session
+  expected an old Lua command. These are separate from the version panel.
+
+HANDOFF
+
+  The local development dock is 0.4.111. Review the menu and fixture
+  failures separately. Grow 0.124.7 supplies the new description.
