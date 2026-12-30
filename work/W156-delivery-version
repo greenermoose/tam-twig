@@ -1,0 +1,31 @@
+W156 KEEP THE PRODUCT VERSION WITH ITS DELIVERY
+
+Date: 2026-12-30
+AI harness: Codex 0.180.0
+AI model: gpt-6.3-astra
+Commits: this one
+
+GUIDANCE
+
+  Fred: "Fix the Tamlinux version applet. It has gotten corrupted again
+  and shows Tamlinux 0.3.45 in widget and No version notes in the applet
+  panel. Find the root cause of this bug and eliminate, so we can do
+  workshops without messing up dock."
+
+DONE
+
+  The dock takes the product version and notes from one delivery.
+  It ignores stray component metadata from old development installs.
+
+  The host suite passed. The live dock loaded the 0.9.4 panel before
+  and after the Guide workshop check. Guide designs remain local.
+
+FAILED
+
+  A local tam-stem install wrote 0.3.45 as the Tamlinux version. The
+  dock paired it with 0.9.4 notes and correctly rejected the mismatch.
+
+HANDOFF
+
+  Keep the component install separate from product identity. The other
+  half of this repair is in tam-stem 0.3.46 and tam-twig 0.4.110.

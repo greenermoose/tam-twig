@@ -215,36 +215,41 @@ local function read_version_in_share(share_tam)
     return read_trimmed_version(source)
 end
 
-function M.shell_version(shell, system_roots)
-    shell = shell or SHELL
-    local share_tam = dirname(shell)
-    local ver = read_version_in_share(share_tam)
-    if ver then return ver end
-    if is_installed_share(share_tam) then
-        for _, root in ipairs(system_roots or M.SYSTEM_SHARE_ROOTS) do
-            if root ~= share_tam then
-                ver = read_version_in_share(root)
-                if ver then return ver end
+-- Select a delivery once. Older component installs put the stem version
+-- in the local share with cultivar Development and no delivery notes.
+local function delivery(shell, system_roots)
+    local share = dirname(shell or SHELL)
+    local function metadata(root)
+        local version = read_version_in_share(root)
+        if not version then return end
+        local notes = root .. "/version-notes.txt"
+        return version, is_file(notes) and notes or ""
+    end
+    local version, notes = metadata(share)
+    if is_installed_share(share) then
+        if notes == "" and read_trimmed_version(share .. "/cultivar") == "Development"
+            and not is_file(dirname(dirname(share)) .. "/BUNDLE") then
+            version = nil
+        end
+        if not version then
+            for _, root in ipairs(system_roots or M.SYSTEM_SHARE_ROOTS) do
+                if root ~= share then
+                    local v, n = metadata(root)
+                    if v then return v, n end
+                end
             end
         end
     end
-    return "unknown"
+    return version or "unknown", notes or ""
+end
+
+function M.shell_version(shell, system_roots)
+    return (delivery(shell, system_roots))
 end
 
 function M.shell_version_notes(shell, system_roots)
-    shell = shell or SHELL
-    local share_tam = dirname(shell)
-    local packaged = share_tam .. "/version-notes.txt"
-    if is_file(packaged) then return packaged end
-    if is_installed_share(share_tam) then
-        for _, root in ipairs(system_roots or M.SYSTEM_SHARE_ROOTS) do
-            if root ~= share_tam then
-                local cand = root .. "/version-notes.txt"
-                if is_file(cand) then return cand end
-            end
-        end
-    end
-    return ""
+    local _, notes = delivery(shell, system_roots)
+    return notes
 end
 
 function M.default_layout(env)
@@ -554,9 +559,9 @@ function M.dock_environment(environ)
     for k, v in pairs(environ) do
         if k:sub(1, 8) ~= "OMARCHY_" then env[k] = v end
     end
-    env.TAMLINUX_VERSION = M.shell_version()
-    local notes = M.shell_version_notes()
-    if notes ~= "" then env.TAMLINUX_VERSION_NOTES = notes end
+    local version, notes = delivery()
+    env.TAMLINUX_VERSION = version
+    env.TAMLINUX_VERSION_NOTES = notes ~= "" and notes or nil
     local config = M.config_home(env)
     if not env.TAMLINUX_BAR_LAYOUT or env.TAMLINUX_BAR_LAYOUT == "" then
         env.TAMLINUX_BAR_LAYOUT = config .. "/tamlinux/shell/layout.json"

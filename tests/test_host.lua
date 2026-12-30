@@ -273,9 +273,16 @@ T("local dev install falls back to system delivery version and notes", function(
   H.eq(dock_start.shell_version(local_shell, { sys_share }), "unknown")
   H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), "")
 
+  -- A component installation and an older local override must not shadow the product.
+  H.write(tmp .. "/local/share/tamlinux/version", "0.3.45\n")
+  H.write(tmp .. "/local/share/tamlinux/cultivar", "Development\n")
+  H.eq(dock_start.shell_version(local_shell, { sys_share }), "unknown")
+
+  H.write(sys_share .. "/version-notes.txt", "Tamlinux 0.9.4 version notes\n")
+  H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), "")
+
   -- System delivery VERSION (at <prefix>/VERSION) and version-notes.txt are resolved.
   H.write(tmp .. "/sys/VERSION", "0.9.4\n")
-  H.write(sys_share .. "/version-notes.txt", "Tamlinux 0.9.4 version notes\n")
   H.eq(dock_start.shell_version(local_shell, { sys_share }), "0.9.4")
   H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), sys_share .. "/version-notes.txt")
 

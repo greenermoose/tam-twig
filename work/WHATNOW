@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-30, with W154
+Updated: 2026-12-30, with W156
 
 STATE
+
+  0.4.110 on dev (W156)
+  The dock takes the product version and notes from one delivery.
+  It ignores stray component metadata from old development installs.
 
   W154 on dev (0.4.108): in a tam-balm terminal the lock and sleep commands
   cover tam-balm's displays, and both modes read their idle times from
