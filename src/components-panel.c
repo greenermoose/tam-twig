@@ -84,7 +84,8 @@ static void components_text(atom_widget *parent, const char *text, const char *s
 }
 
 /* The notes, newest first, under the version that each came with. */
-static void components_notes(atom_widget *page, tam_jtree *component, bool newest_only)
+static void components_notes(atom_widget *page, tam_jtree *component, bool is_tamlinux,
+	bool newest_only)
 {
 	tam_jtree *notes = tam_jtree_object_get(component, "notes");
 	const size_t count = tam_jtree_is_type(notes, TAM_JTREE_ARRAY) ?
@@ -96,10 +97,12 @@ static void components_notes(atom_widget *page, tam_jtree *component, bool newes
 		if (strcmp(before, release) != 0) {
 			if (newest_only && i)
 				return;
-			g_autofree char *heading = *number && !newest_only ?
-				g_strdup_printf("%s, in Tamlinux %s", number, release) :
-				g_strdup_printf("Tamlinux %s", release);
-			components_text(page, heading, newest_only ? "small" : "accent");
+			g_autofree char *heading = is_tamlinux ?
+				g_strdup(release) :
+				(*number && !newest_only ?
+					g_strdup_printf("%s, in Tamlinux %s", number, release) :
+					g_strdup_printf("Tamlinux %s", release));
+			components_text(page, heading, newest_only ? "small" : NULL);
 			before = release;
 		}
 		components_text(page, tam_jtree_str(note, "text", ""), NULL);
@@ -120,8 +123,8 @@ static void components_about(atom_widget *page, tam_jtree *component)
 	const bool known = uname(&kernel) == 0;
 	if (known)
 		kernel.release[strcspn(kernel.release, "-")] = '\0';
-	g_autofree char *text = g_strdup_printf("On %s with Linux %s. A version in color "
-		"changed in Tamlinux %s.", system ? system : "this computer",
+	g_autofree char *text = g_strdup_printf("On %s with Linux %s. A version on the left "
+		"in color changed in Tamlinux %s.", system ? system : "this computer",
 		known ? kernel.release : "", tam_jtree_str(component, "version", ""));
 	components_text(page, text, "small");
 }
@@ -151,12 +154,13 @@ static void components_show(size_t index)
 	atom_align(page, ATOM_FILL, ATOM_START);
 	if (!components_is_more(index)) {
 		tam_jtree *component = component_at(index);
-		g_autofree char *title = g_strdup_printf("%s %s", tam_jtree_str(component, "name", ""),
+		const char *name = tam_jtree_str(component, "name", "");
+		g_autofree char *title = g_strdup_printf("%s %s", name,
 			tam_jtree_str(component, "version", ""));
 		components_text(page, title, "title");
 		components_about(page, component);
 		atom_separator_add(page);
-		components_notes(page, component, false);
+		components_notes(page, component, strcmp(name, "Tamlinux") == 0, false);
 		return;
 	}
 	components_text(page, "More programs", "title");
@@ -167,7 +171,7 @@ static void components_show(size_t index)
 			tam_jtree_str(component, "version", ""));
 		atom_separator_add(page);
 		components_text(page, title, components_flag(component, "changed") ? "accent" : NULL);
-		components_notes(page, component, true);
+		components_notes(page, component, false, true);
 	}
 }
 
