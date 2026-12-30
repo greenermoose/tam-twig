@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "go-private.h"
 #include "about-panel.h"
+#include "quicklaunch-panel.h"
+
+static const char go_keys[] = "Up, Down, Left and Right move.  Enter opens.  Esc closes.";
+static void go_repeat_stop(void);
 
 struct go_menu_host go_host;
 struct go_state go = {
@@ -306,9 +310,11 @@ static void go_fill_section(const char *route)
 {
 	if (strcmp(route, "about") == 0)
 		go_add_about(go.rows);
-	else if (strcmp(route, "quicklaunch") == 0)
+	else if (strcmp(route, "quicklaunch") == 0) {
 		go_add_children(go.rows, route);
-	else if (*go_jstr(go_member(go_catalog_rows(), route), "provider") || strcmp(route, "apps") == 0)
+		if (!go.rows->len)
+			go_add(go.rows, GO_NOTE, "", "Click Quick Launch to add a shortcut.", "");
+	} else if (*go_jstr(go_member(go_catalog_rows(), route), "provider") || strcmp(route, "apps") == 0)
 		go_add_provider(go.rows, route);
 	else
 		go_add_flat(go.rows, route, "", 0);
@@ -414,12 +420,25 @@ static const char *go_section_of(const char *route)
 	return route;
 }
 
+static void go_end_management(void)
+{
+	quicklaunch_close();
+	atom_visible_set(*go.target.scroller, true);
+	atom_disabled_set(*go.target.search, false);
+	atom_label_text_set(go.help, go_keys);
+	atom_focus(*go.target.search);
+	go.pointed = false;
+	go.from = GO_UNSET;
+}
+
 static void go_navigate(const char *route)
 {
 	if (!go.open)
 		return;
 	/* The caller's string may be the section or route replaced below. */
 	g_autofree char *asked = g_strdup(route ? route : "");
+	if (quicklaunch_active())
+		go_end_management();
 	route = asked;
 	tam_jtree *menu_data = go_catalog_rows();
 	const char *target = go_jstr(go_member(menu_data, route), "target");
@@ -443,6 +462,20 @@ static void go_navigate(const char *route)
 		atom_focus(*go.target.search);
 }
 
+static void go_manage_quicklaunch(void)
+{
+	if (quicklaunch_active())
+		return;
+	go.on_side = false;
+	go_repeat_stop();
+	go_navigate("quicklaunch");
+	if (quicklaunch_open(go.right, go_end_management)) {
+		atom_visible_set(*go.target.scroller, false);
+		atom_disabled_set(*go.target.search, true);
+		atom_label_text_set(go.help, "Tab moves between controls. Esc goes back.");
+	}
+}
+
 /* ------------------------------------------------------ picking and keys */
 
 static bool go_is_capture(const char *id)
@@ -450,16 +483,22 @@ static bool go_is_capture(const char *id)
 	return tam_jtree_get_boolean(go_member(go_member(go_catalog_rows(), id), "capture"));
 }
 
+static void go_launch_desktop(const char *id)
+{
+	if (!app_launch(id, g_getenv("TAM_PANE_SOCKET") != NULL))
+		g_printerr("tam-dock: launch: cannot start %s\n", id);
+	go_host.close_menu();
+}
+
 static void go_pick(const struct go_row *row)
 {
 	if (!go_can_pick(row))
 		return;
 	g_autofree char *id = g_strdup(row->id);
+	tam_jtree *item = go_member(go_catalog_rows(), id);
 	switch (row->kind) {
 	case GO_PROGRAM:
-		if (!app_launch(id, g_getenv("TAM_PANE_SOCKET") != NULL))
-			g_printerr("tam-dock: launch: cannot start %s\n", id);
-		go_host.close_menu();
+		go_launch_desktop(id);
 		break;
 	case GO_COMMAND:
 		go_host.run_action(id, false);
@@ -467,6 +506,8 @@ static void go_pick(const struct go_row *row)
 	case GO_ACTION:
 		if (strcmp(id, "about") == 0) { /* found by a search: a section here */
 			go_navigate(id);
+		} else if (*go_jstr(item, "desktop")) {
+			go_launch_desktop(go_jstr(item, "desktop"));
 		} else if (go_needs_answer(id)) {
 			go_clear_query();
 			g_free(go.confirm);
@@ -475,7 +516,7 @@ static void go_pick(const struct go_row *row)
 			if (go.target.search && *go.target.search)
 				atom_focus(*go.target.search);
 		} else {
-			go_host.run_action(go_jstr(go_member(go_catalog_rows(), id), "action"),
+			go_host.run_action(go_jstr(item, "action"),
 				go_is_capture(id));
 		}
 		break;
@@ -614,6 +655,8 @@ static bool go_key_filter(atom_widget *window, uint32_t code, unsigned mods,
 		go_repeat_stop();
 	if (!pressed)
 		return false;
+	if (quicklaunch_active())
+		return quicklaunch_key(code, mods);
 	bool typed = go.query && *go.query;
 	if (code == ATOM_KEY_TAB && (mods & ~(unsigned)ATOM_MOD_SHIFT) == 0) {
 		bool back = mods & ATOM_MOD_SHIFT;
@@ -641,8 +684,12 @@ static bool go_key_filter(atom_widget *window, uint32_t code, unsigned mods,
 	case ATOM_KEY_ENTER:
 	case ATOM_KEY_KPENTER:
 		if (go.on_side) {
-			go.on_side = false;
-			go_move_list(1);
+			if (g_strcmp0(go.section, "quicklaunch") == 0)
+				go_manage_quicklaunch();
+			else {
+				go.on_side = false;
+				go_move_list(1);
+			}
 		} else {
 			go_pick(row);
 		}
@@ -714,7 +761,7 @@ static void go_point_rail(const struct atom_canvas_input *in, size_t at)
 	go.pointed = true;
 	go.x = in->x;
 	go.y = in->y;
-	if (at == GO_UNSET || go.confirm || (go.query && *go.query))
+	if (at == GO_UNSET || quicklaunch_active() || go.confirm || (go.query && *go.query))
 		return;
 	const char *id = go_at(go.side_rows, at)->id;
 	if (!go.section || strcmp(go.section, id)) {
@@ -756,13 +803,16 @@ static bool go_input(atom_widget *w, const struct atom_canvas_input *in, void *d
 		bool click = pressed == w && at == pressed_at && at != GO_UNSET && in->inside;
 		pressed = NULL;
 		/* Typing goes on after a click. */
-		if (go.target.search && *go.target.search)
+		if (!quicklaunch_active() && go.target.search && *go.target.search)
 			atom_focus(*go.target.search);
 		if (!click)
 			return true;
 		if (w == go.side) {
 			g_autofree char *section = g_strdup(go_at(go.side_rows, at)->id);
-			go_navigate(section);
+			if (!strcmp(section, "quicklaunch"))
+				go_manage_quicklaunch();
+			else
+				go_navigate(section);
 		} else {
 			go_pick(go_at(go.rows, at));
 		}
@@ -793,6 +843,11 @@ bool go_menu_active(void *owner)
 	return go.open && (!owner || go.target.owner == owner);
 }
 
+bool go_menu_editing(void)
+{
+	return quicklaunch_active();
+}
+
 void go_menu_closed(void *owner)
 {
 	if (!go.open || (owner && go.target.owner != owner))
@@ -801,6 +856,7 @@ void go_menu_closed(void *owner)
 	go.open = false;
 	go.target = (struct go_menu_target){0};
 	go.col = go.list = go.side = go.side_scroller = NULL;
+	go.right = go.help = NULL;
 	g_clear_pointer(&go.section, g_free);
 	g_clear_pointer(&go.confirm, g_free);
 	g_clear_pointer(&go.query, g_free);
@@ -866,14 +922,18 @@ void go_menu_open(const struct go_menu_target *target, const char *route)
 	atom_align(go.side, ATOM_FILL, ATOM_START);
 	atom_separator_add(beside);
 
-	*target->scroller = atom_scroller_add(beside);
+	go.right = atom_box_add(beside, ATOM_VERTICAL);
+	atom_box_padding_set(go.right, 0);
+	atom_box_spacing_set(go.right, 0);
+	atom_expand(go.right, 1, 1);
+	*target->scroller = atom_scroller_add(go.right);
 	atom_expand(*target->scroller, 1, 1);
 	go.list = go_canvas(*target->scroller, go_draw_list, &go.hover);
 	atom_expand(go.list, 1, 0);
 	atom_align(go.list, ATOM_FILL, ATOM_START);
 
-	atom_style(atom_label_add(col,
-		"Up, Down, Left and Right move.  Enter opens.  Esc closes."), "small");
+	go.help = atom_label_add(col, go_keys);
+	atom_style(go.help, "small");
 	atom_win_key_filter_set(target->window, go_key_filter, target->owner);
 	go_navigate(route);
 	go_show_section();

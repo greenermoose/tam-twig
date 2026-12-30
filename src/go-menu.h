@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <tam_jtree.h>
 
+struct menu_shortcut_edit;
+
 enum {
 	GO_MENU_WIDTH = 680,
 	GO_MENU_HEIGHT = 580, /* at least, where the display has it */
@@ -14,6 +16,8 @@ enum {
 
 struct go_menu_host {
 	tam_jtree *(*catalog)(void);
+	unsigned (*catalog_revision)(void);
+	const char *(*save_shortcut)(unsigned revision, const struct menu_shortcut_edit *edit);
 	void (*run_action)(const char *action, bool capture);
 	void (*close_menu)(void);
 	void (*search_changed)(atom_widget *entry, void *owner);
@@ -36,5 +40,6 @@ void go_menu_open(const struct go_menu_target *target, const char *route);
 void go_menu_rebuild(void *owner, const char *text);
 void go_menu_closed(void *owner);
 bool go_menu_active(void *owner);
+bool go_menu_editing(void);
 
 #endif

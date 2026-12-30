@@ -84,6 +84,11 @@ static bool go_power_copy(const char *id)
 	return g_str_has_prefix(id, "quicklaunch.") && g_strv_contains(names, go_leaf(id));
 }
 
+bool go_quicklaunch_shown(const char *id)
+{
+	return go_shown(id) && !go_power_copy(id);
+}
+
 /* Ask first: these end the session. */
 bool go_needs_answer(const char *id)
 {
@@ -126,13 +131,19 @@ char *go_path(const char *id)
 struct go_row *go_add_menu(GPtrArray *rows, const char *id, const char *where)
 {
 	tam_jtree *item = go_member(go_catalog_rows(), id);
-	bool action = *go_jstr(item, "action") != 0;
+	const char *desktop = go_jstr(item, "desktop");
+	bool action = *go_jstr(item, "action") || *desktop;
 	struct go_row *row = go_add(rows, action ? GO_ACTION : GO_ROUTE, id,
 		go_jstr(item, "label"), where);
 	row->checked = menu_runtime_checked(id);
 	/* A glyph of a font the dock does not load would be an empty box. */
 	if (!*go_jstr(item, "iconFont"))
 		row->glyph = g_strdup(go_jstr(item, "icon"));
+	if (*desktop && (!row->glyph || !*row->glyph)) {
+		const struct go_app *app = go_app_by_id(desktop);
+		if (app)
+			row->icon = g_strdup(app->icon);
+	}
 	return row;
 }
 
@@ -233,6 +244,16 @@ static struct go_row *go_add_app(GPtrArray *rows, const struct go_app *app, cons
 	return row;
 }
 
+const struct go_app *go_app_by_id(const char *id)
+{
+	for (size_t i = 0; go.apps && i < go.apps->len; i++) {
+		const struct go_app *app = g_ptr_array_index(go.apps, i);
+		if (!strcmp(app->id, id))
+			return app;
+	}
+	return NULL;
+}
+
 static void go_add_apps(GPtrArray *rows)
 {
 	for (size_t c = 0; c < G_N_ELEMENTS(go_categories); c++) {
@@ -282,7 +303,7 @@ void go_add_flat(GPtrArray *rows, const char *route, const char *heading, int de
 	bool headed = !*heading;
 	tam_jtree_object_foreach(menu_data, id, item) {
 		if (strcmp(go_jstr(item, "parent"), route) || !go_shown(id) || go_power_copy(id) ||
-		    (!*go_jstr(item, "action") && !*go_jstr(item, "provider")))
+		    (!*go_jstr(item, "action") && !*go_jstr(item, "desktop") && !*go_jstr(item, "provider")))
 			continue;
 		if (!headed)
 			go_add(rows, GO_HEADING, "", heading, "");
@@ -293,7 +314,7 @@ void go_add_flat(GPtrArray *rows, const char *route, const char *heading, int de
 		return;
 	tam_jtree_object_foreach(menu_data, id, item) {
 		if (strcmp(go_jstr(item, "parent"), route) || !go_shown(id) ||
-		    *go_jstr(item, "action") || *go_jstr(item, "provider"))
+		    *go_jstr(item, "action") || *go_jstr(item, "desktop") || *go_jstr(item, "provider"))
 			continue;
 		g_autofree char *name = *heading ?
 			g_strdup_printf("%s › %s", heading, go_jstr(item, "label")) :
@@ -308,7 +329,7 @@ void go_add_children(GPtrArray *rows, const char *route)
 	if (!menu_data)
 		return;
 	tam_jtree_object_foreach(menu_data, id, item) {
-		if (strcmp(go_jstr(item, "parent"), route) || !go_shown(id) || go_power_copy(id))
+		if (strcmp(go_jstr(item, "parent"), route) || !go_quicklaunch_shown(id))
 			continue;
 		go_add_menu(rows, id, "");
 	}
@@ -379,7 +400,7 @@ void go_add_found(GPtrArray *rows, const char *query)
 			if (!strcmp(id, "root") || !strcmp(id, "start") || !go_shown(id) ||
 			    go_power_copy(id) || !strcmp(go_jstr(item, "provider"), "apps"))
 				continue;
-			bool route = !*go_jstr(item, "action");
+			bool route = !*go_jstr(item, "action") && !*go_jstr(item, "desktop");
 			g_autofree char *path = go_path(id);
 			g_autofree char *words = go_words(item, id, path);
 			int score = go_score(go_jstr(item, "label"), words, query);

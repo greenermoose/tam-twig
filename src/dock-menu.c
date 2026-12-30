@@ -155,6 +155,19 @@ tam_jtree *go_menu_catalog(void)
 	return menu_data;
 }
 
+unsigned go_menu_catalog_revision(void)
+{
+	return menu_model_revision(catalog);
+}
+
+const char *go_menu_save_shortcut(unsigned revision, const struct menu_shortcut_edit *edit)
+{
+	const char *error = menu_model_save_shortcut(catalog, revision, edit);
+	if (!error)
+		refresh_catalog();
+	return error;
+}
+
 void menu_results_changed(void)
 {
 	struct dock *dock = open_menu;
@@ -162,7 +175,8 @@ void menu_results_changed(void)
 		return;
 	if (dock->menu_search) {
 		go_menu_rebuild(dock, atom_entry_text_get(dock->menu_search));
-		atom_focus(dock->menu_search);
+		if (!go_menu_editing())
+			atom_focus(dock->menu_search);
 	}
 	about_panel_refresh();
 }
@@ -506,6 +520,9 @@ static bool open_menu_route_mode(const char *input, const char *focused,
 	const char *route = menu_resolve(menu_data, pointer_mode ? "root" : input);
 	const char *target = string(member(menu_data, route), "target");
 	const char *action = string(member(menu_data, route), "action");
+	const char *desktop = string(member(menu_data, route), "desktop");
+	if (*desktop)
+		return app_launch(desktop, g_getenv("TAM_PANE_SOCKET") != NULL);
 	if (*action) {
 		run_menu_action(action, tam_jtree_get_boolean(
 			member(member(menu_data, route), "capture")));

@@ -556,6 +556,8 @@ int main(int argc, char **argv)
 			atom_theme_set(&theme);
 			static const struct go_menu_host go_host = {
 				.catalog = go_menu_catalog,
+				.catalog_revision = go_menu_catalog_revision,
+				.save_shortcut = go_menu_save_shortcut,
 				.run_action = run_menu_action,
 				.close_menu = close_menu,
 				.search_changed = search_changed,

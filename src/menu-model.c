@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "menu-model.h"
+#include <tam.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -12,16 +13,20 @@
 
 enum { FILE_BYTES = 262144, MAX_ROWS = 2048, MAX_DEPTH = 32 };
 
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(tam_jtree, tam_jtree_put)
+
 struct source {
 	char *path;
 	struct stat stamp;
-	bool seen, missing;
-	tam_jtree *rows;
+	bool seen, missing, valid;
+	tam_jtree *document;
 };
 
 struct menu_model {
 	struct source defaults, extension;
 	tam_jtree *rows;
+	unsigned revision;
+	bool sources_merged;
 };
 
 tam_jtree *menu_member(tam_jtree *object, const char *key)
@@ -35,13 +40,6 @@ const char *menu_string(tam_jtree *object, const char *key)
 {
 	tam_jtree *value = menu_member(object, key);
 	return tam_jtree_is_type(value, TAM_JTREE_STRING) ? tam_jtree_get_string(value) : "";
-}
-
-static bool same_stamp(const struct stat *a, const struct stat *b)
-{
-	return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-		a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-		a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 
 /* Remove comments and trailing commas outside quoted strings before strict JSON parsing. */
@@ -117,11 +115,17 @@ static bool valid_string(tam_jtree *value, size_t limit)
 		strlen(tam_jtree_get_string(value)) == (size_t)tam_jtree_get_string_len(value);
 }
 
+bool menu_desktop_id(const char *id)
+{
+	return id && *id && *id != '-' && !strpbrk(id, "/\r\n\t") &&
+		g_str_has_suffix(id, ".desktop") && strlen(id) > strlen(".desktop");
+}
+
 static bool valid_row(const char *id, tam_jtree *row)
 {
 	static const char *const fields[] = {
 		"parent", "icon", "iconFont", "label", "title", "target", "description",
-		"action", "provider", "when", "checked", NULL
+		"action", "desktop", "provider", "when", "checked", NULL
 	};
 	if (!valid_id(id) || !tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 		return false;
@@ -144,21 +148,26 @@ static bool valid_row(const char *id, tam_jtree *row)
 		}
 	}
 	const char *parent = menu_string(row, "parent"), *target = menu_string(row, "target");
+	const char *desktop = menu_string(row, "desktop");
 	return (!*parent || valid_id(parent)) && (!*target || valid_id(target)) &&
+		(!*desktop || menu_desktop_id(desktop)) &&
 		(*target != 0) + (*menu_string(row, "action") != 0) +
-		(*menu_string(row, "provider") != 0) <= 1;
+		(*menu_string(row, "provider") != 0) + (*desktop != 0) <= 1;
 }
 
-static tam_jtree *parse_rows(char *bytes, size_t len)
+static tam_jtree *document_rows(tam_jtree *document)
+{
+	tam_jtree *rows;
+	return tam_jtree_object_get_ex(document, "items", &rows) ? rows : document;
+}
+
+static tam_jtree *parse_source(char *bytes, size_t len)
 {
 	if (memchr(bytes, 0, len) || !strip_jsonc(bytes))
 		return NULL;
 	tam_jtree *doc = tam_jtree_parse_n(bytes, len, MAX_DEPTH + 1);
-	bool valid = doc != NULL;
-	tam_jtree *rows;
-	if (!tam_jtree_object_get_ex(doc, "items", &rows))
-		rows = doc;
-	valid = valid && tam_jtree_is_type(rows, TAM_JTREE_OBJECT) &&
+	tam_jtree *rows = document_rows(doc);
+	bool valid = tam_jtree_is_type(rows, TAM_JTREE_OBJECT) &&
 		tam_jtree_object_length(rows) <= MAX_ROWS;
 	if (valid) {
 		tam_jtree_object_foreach(rows, id, row) {
@@ -169,9 +178,9 @@ static tam_jtree *parse_rows(char *bytes, size_t len)
 		}
 	}
 	if (valid)
-		tam_jtree_get(rows);
+		return doc;
 	tam_jtree_put(doc);
-	return valid ? rows : NULL;
+	return NULL;
 }
 
 static bool refresh_source(struct source *source)
@@ -188,7 +197,7 @@ static bool refresh_source(struct source *source)
 	}
 	struct stat stamp, after;
 	if (fstat(fd, &stamp) != 0 ||
-	    (source->seen && !source->missing && same_stamp(&stamp, &source->stamp))) {
+	    (source->seen && !source->missing && tam_fs_unchanged(&stamp, &source->stamp))) {
 		close(fd);
 		return false;
 	}
@@ -208,18 +217,38 @@ static bool refresh_source(struct source *source)
 		}
 		len += (size_t)n;
 	}
-	valid = valid && len <= FILE_BYTES && fstat(fd, &after) == 0 && same_stamp(&stamp, &after);
+	valid = valid && len <= FILE_BYTES && fstat(fd, &after) == 0 && tam_fs_unchanged(&stamp, &after);
 	close(fd);
 	bytes[len] = 0;
-	tam_jtree *rows = valid ? parse_rows(bytes, len) : NULL;
-	if (!rows) {
+	tam_jtree *doc = valid ? parse_source(bytes, len) : NULL;
+	source->valid = doc != NULL;
+	if (!doc) {
 		fprintf(stderr, "tam-dock: retaining last valid menu source after invalid read of %s\n",
 			source->path);
 		return false;
 	}
-	tam_jtree_put(source->rows);
-	source->rows = rows;
+	tam_jtree_put(source->document);
+	source->document = doc;
 	return true;
+}
+
+static char *source_parent(const char *id, tam_jtree *row)
+{
+	if (!strcmp(id, "root"))
+		return g_strdup("");
+	if (menu_member(row, "parent"))
+		return g_strdup(menu_string(row, "parent"));
+	const char *dot = strrchr(id, '.');
+	return dot ? g_strndup(id, (size_t)(dot - id)) : g_strdup("root");
+}
+
+static bool source_quicklaunch_child(tam_jtree *rows, const char *id, int depth)
+{
+	tam_jtree *row = menu_member(rows, id);
+	if (!row || depth >= MAX_DEPTH)
+		return false;
+	g_autofree char *parent = source_parent(id, row);
+	return !strcmp(parent, "quicklaunch") || source_quicklaunch_child(rows, parent, depth + 1);
 }
 
 static void copy_rows(tam_jtree *dst, tam_jtree *src, bool skip_quicklaunch)
@@ -227,7 +256,7 @@ static void copy_rows(tam_jtree *dst, tam_jtree *src, bool skip_quicklaunch)
 	if (!src)
 		return;
 	tam_jtree_object_foreach(src, id, row) {
-		if (skip_quicklaunch && g_str_has_prefix(id, "quicklaunch."))
+		if (skip_quicklaunch && source_quicklaunch_child(src, id, 0))
 			continue;
 		tam_jtree *entry = menu_member(dst, id);
 		if (!entry) {
@@ -242,7 +271,8 @@ static void copy_rows(tam_jtree *dst, tam_jtree *src, bool skip_quicklaunch)
 
 static bool is_menu(tam_jtree *row)
 {
-	return row && !*menu_string(row, "action") && !*menu_string(row, "target");
+	return row && !*menu_string(row, "action") && !*menu_string(row, "target") &&
+		!*menu_string(row, "desktop");
 }
 
 static bool valid_tree(tam_jtree *rows)
@@ -286,47 +316,175 @@ void menu_model_free(struct menu_model *model)
 	if (!model)
 		return;
 	tam_jtree_put(model->rows);
-	tam_jtree_put(model->defaults.rows);
-	tam_jtree_put(model->extension.rows);
+	tam_jtree_put(model->defaults.document);
+	tam_jtree_put(model->extension.document);
 	g_free(model->defaults.path);
 	g_free(model->extension.path);
 	g_free(model);
+}
+
+static tam_jtree *merge_rows(tam_jtree *defaults, tam_jtree *extension)
+{
+	tam_jtree *next = tam_jtree_new_object();
+	copy_rows(next, defaults, menu_member(extension, "quicklaunch") != NULL);
+	copy_rows(next, extension, false);
+	if (!menu_member(next, "root"))
+		tam_jtree_object_add(next, "root", tam_jtree_new_object());
+	tam_jtree_object_foreach(next, id, row) {
+		bool root = strcmp(id, "root") == 0;
+		if (root || !menu_member(row, "parent")) {
+			g_autofree char *parent = source_parent(id, row);
+			tam_jtree_object_add(row, "parent", tam_jtree_new_string(parent));
+		}
+		if (!*menu_string(row, "label"))
+			tam_jtree_object_add(row, "label", tam_jtree_new_string(root ? "Go" : id));
+	}
+	if (!valid_tree(next)) {
+		tam_jtree_put(next);
+		return NULL;
+	}
+	return next;
 }
 
 bool menu_model_refresh(struct menu_model *model)
 {
 	bool changed = refresh_source(&model->defaults);
 	changed |= refresh_source(&model->extension);
-	if (!changed || !model->defaults.rows)
+	if (!changed || !model->defaults.document)
 		return false;
-	tam_jtree *next = tam_jtree_new_object();
-	copy_rows(next, model->defaults.rows, menu_member(model->extension.rows, "quicklaunch") != NULL);
-	copy_rows(next, model->extension.rows, false);
-	if (!menu_member(next, "root"))
-		tam_jtree_object_add(next, "root", tam_jtree_new_object());
-	tam_jtree_object_foreach(next, id, row) {
-		bool root = strcmp(id, "root") == 0;
-		if (root || !menu_member(row, "parent")) {
-			const char *dot = strrchr(id, '.');
-			g_autofree char *parent = dot ? g_strndup(id, (size_t)(dot - id)) : NULL;
-			tam_jtree_object_add(row, "parent", tam_jtree_new_string(root ? "" : parent ? parent : "root"));
-		}
-		if (!*menu_string(row, "label"))
-			tam_jtree_object_add(row, "label", tam_jtree_new_string(root ? "Go" : id));
-	}
-	if (!valid_tree(next)) {
+	tam_jtree *next = merge_rows(document_rows(model->defaults.document),
+		document_rows(model->extension.document));
+	model->sources_merged = next != NULL;
+	if (!next) {
 		fputs("tam-dock: retaining last valid merged menu after invalid edit\n", stderr);
-		tam_jtree_put(next);
 		return false;
 	}
 	tam_jtree_put(model->rows);
 	model->rows = next;
+	model->revision++;
 	return true;
 }
 
 tam_jtree *menu_model_rows(const struct menu_model *model)
 {
 	return model->rows;
+}
+
+unsigned menu_model_revision(const struct menu_model *model)
+{
+	return model->revision;
+}
+
+static bool source_current(const struct source *source)
+{
+	struct stat stamp;
+	if (stat(source->path, &stamp) == 0)
+		return source->valid && !source->missing && tam_fs_unchanged(&stamp, &source->stamp);
+	return errno == ENOENT && !source->seen;
+}
+
+/* Owning the Quick Launch tree in the extension also lets it be empty. */
+static void materialize_shortcuts(tam_jtree *extension, tam_jtree *catalog)
+{
+	if (menu_member(extension, "quicklaunch"))
+		return;
+	tam_jtree_object_foreach(catalog, id, row) {
+		if (menu_descendant(catalog, id, "quicklaunch"))
+			tam_jtree_object_del(extension, id);
+	}
+	tam_jtree_object_add(extension, "quicklaunch", tam_jtree_new_object());
+	tam_jtree_object_foreach(catalog, id, row) {
+		if (menu_descendant(catalog, id, "quicklaunch"))
+			tam_jtree_object_add(extension, id, tam_jtree_clone(row));
+	}
+}
+
+const char *menu_model_save_shortcut(struct menu_model *model, unsigned revision,
+	const struct menu_shortcut_edit *edit)
+{
+	if (!model->extension.path)
+		return "Quick Launch has no writable menu extension.";
+	if (revision != model->revision || !model->sources_merged ||
+	    !source_current(&model->defaults) || !source_current(&model->extension))
+		return "The menu configuration changed or is invalid. Reopen the editor to try again.";
+	tam_jtree *catalog = model->rows;
+	if (!is_menu(menu_member(catalog, "quicklaunch")))
+		return "Quick Launch is unavailable in this menu configuration.";
+	if (edit->id && !menu_descendant(catalog, edit->id, "quicklaunch"))
+		return "This item is no longer in Quick Launch.";
+	if (!edit->id && (!edit->label || !edit->field))
+		return "Choose what the new shortcut should open.";
+	g_autofree char *label = edit->label ? g_strstrip(g_strdup(edit->label)) : NULL;
+	if (label && (!*label || !g_utf8_validate(label, -1, NULL) || strlen(label) > 16384))
+		return "Enter a valid name for the shortcut.";
+	if (edit->field) {
+		const char *value = edit->destination;
+		if (!value || !*value || !g_utf8_validate(value, -1, NULL) || strlen(value) > 16384)
+			return "Enter a valid shortcut destination.";
+		if (!strcmp(edit->field, "action")) {
+			if (value[strspn(value, " \t\r\n")] == '\0')
+				return "Enter a command for the shortcut.";
+		} else if (!strcmp(edit->field, "desktop")) {
+			if (!menu_desktop_id(value))
+				return "Choose an installed app for the shortcut.";
+		} else if (strcmp(edit->field, "target") || !valid_id(value) ||
+		           !is_menu(menu_member(catalog, value))) {
+			return "Enter the ID of an existing menu.";
+		}
+	}
+
+	g_autoptr(tam_jtree) doc = model->extension.document ?
+		tam_jtree_clone(model->extension.document) : tam_jtree_new_object();
+	tam_jtree *extension = document_rows(doc);
+	materialize_shortcuts(extension, catalog);
+	if (!label) {
+		tam_jtree_object_foreach(catalog, id, row) {
+			if (!strcmp(id, edit->id) || menu_descendant(catalog, id, edit->id))
+				tam_jtree_object_del(extension, id);
+		}
+	} else {
+		g_autofree char *new_id = NULL;
+		tam_jtree *item;
+		if (edit->id) {
+			item = menu_member(extension, edit->id);
+			if (!item)
+				return "This item could not be copied into the menu extension.";
+		} else {
+			g_autofree char *uuid = g_uuid_string_random();
+			new_id = g_strconcat("quicklaunch.", uuid, NULL);
+			item = tam_jtree_new_object();
+			tam_jtree_object_add(extension, new_id, item);
+		}
+		tam_jtree_object_add(item, "label", tam_jtree_new_string(label));
+		if (edit->field)
+			tam_jtree_object_add(item, edit->field, tam_jtree_new_string(edit->destination));
+	}
+	g_autoptr(tam_jtree) merged = merge_rows(document_rows(model->defaults.document), extension);
+	if (!merged)
+		return "This change would break a menu link. Check which shortcuts use this menu.";
+	const char *json = tam_jtree_format(doc, TAM_JTREE_PRETTY);
+	if (!json || strlen(json) >= FILE_BYTES)
+		return "The menu extension is too large to save.";
+	g_autofree char *directory = g_path_get_dirname(model->extension.path);
+	if (!tam_fs_mkdir_p(directory, 0700))
+		return "Could not create the menu configuration folder.";
+	g_autofree char *lock_path = g_strconcat(model->extension.path, ".lock", NULL);
+	int lock = tam_fs_lock(lock_path, 0);
+	if (lock < 0)
+		return "Could not lock the menu extension. Check its permissions or try again.";
+	if (!source_current(&model->defaults) || !source_current(&model->extension)) {
+		tam_fs_unlock(lock);
+		return "The menu configuration changed during the save. Reopen the editor to try again.";
+	}
+	g_autofree char *content = g_strconcat(json, "\n", NULL);
+	int result = tam_fs_write_atomic(model->extension.path, content, strlen(content),
+		TAM_FS_KEEP_MODE, 0600);
+	if (result > 0)
+		g_printerr("tam-dock: could not sync menu extension directory: %s\n", g_strerror(errno));
+	tam_fs_unlock(lock);
+	if (result < 0)
+		return "Could not write the menu extension. Check its permissions and try again.";
+	return NULL;
 }
 
 static char *route_key(const char *value)
@@ -434,7 +592,8 @@ static bool visible(tam_jtree *rows, tam_jtree *guards, const char *id, int dept
 	tam_jtree *result = menu_member(guards, id);
 	if (!row || (result && !tam_jtree_get_boolean(result)))
 		return false;
-	if (*menu_string(row, "action") || *menu_string(row, "provider") || !strcmp(id, "start"))
+	if (*menu_string(row, "action") || *menu_string(row, "desktop") ||
+	    *menu_string(row, "provider") || !strcmp(id, "start") || !strcmp(id, "quicklaunch"))
 		return true;
 	if (depth >= MAX_DEPTH || !g_hash_table_add(seen, (void *)id))
 		return false;

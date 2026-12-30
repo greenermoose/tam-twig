@@ -176,6 +176,8 @@ void desktop_launch(atom_widget *widget, void *data);
 atom_widget *add_app(atom_widget *parent, const char *id, const char *label);
 void run_menu_action(const char *action, bool capture);
 tam_jtree *go_menu_catalog(void);
+unsigned go_menu_catalog_revision(void);
+const char *go_menu_save_shortcut(unsigned revision, const struct menu_shortcut_edit *edit);
 void menu_results_changed(void);
 void search_changed(atom_widget *entry, void *data);
 void set_menu_route(struct dock *dock, const char *route);

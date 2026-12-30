@@ -6,6 +6,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <tam.h>
 
 static void write_file(const char *path, const char *content)
 {
@@ -70,6 +71,106 @@ static void assert_catalog(const char *path, const char *route)
 	g_assert_cmpstr(menu_resolve(rows, "quick"), ==, route);
 	g_assert_true(menu_visible(rows, NULL, route));
 	menu_model_free(model);
+}
+
+static void test_quicklaunch_edits(void)
+{
+	g_autofree char *dir = g_dir_make_tmp("dock-shortcuts.XXXXXX", NULL);
+	g_assert_nonnull(dir);
+	g_autofree char *defaults = g_build_filename(dir, "default", NULL);
+	g_autofree char *extension = g_build_filename(dir, "extension", NULL);
+	g_autofree char *lock_path = g_strconcat(extension, ".lock", NULL);
+	write_file(defaults, "{\"quicklaunch\":{\"label\":\"Quick Launch\"},"
+		"\"quicklaunch.stock\":{\"label\":\"Starter\",\"action\":\"true\"},"
+		"\"shortcut\":{\"parent\":\"quicklaunch\",\"action\":\"true\","
+		"\"when\":\"false\",\"capture\":true},"
+		"\"somewhere\":{\"label\":\"Somewhere\",\"action\":\"true\"}}");
+	struct menu_model *model = menu_model_new(defaults, extension);
+	g_assert_true(menu_model_refresh(model));
+	unsigned old_revision = menu_model_revision(model);
+	struct menu_shortcut_edit add = { .label = "Test app", .field = "desktop", .destination = "test.desktop" };
+	int lock = tam_fs_lock(lock_path, 0);
+	g_assert_cmpint(lock, >=, 0);
+	g_assert_nonnull(menu_model_save_shortcut(model, old_revision, &add));
+	g_assert_false(g_file_test(extension, G_FILE_TEST_EXISTS));
+	tam_fs_unlock(lock);
+	g_assert_null(menu_model_save_shortcut(model, old_revision, &add));
+	g_assert_true(menu_model_refresh(model));
+	tam_jtree *rows = menu_model_rows(model);
+	g_assert_nonnull(menu_member(rows, "quicklaunch.stock"));
+	g_assert_nonnull(menu_member(rows, "shortcut"));
+	g_autofree char *app_id = NULL;
+	tam_jtree_object_foreach(rows, id, row) {
+		if (!strcmp(menu_string(row, "desktop"), "test.desktop"))
+			app_id = g_strdup(id);
+	}
+	g_assert_nonnull(app_id);
+	g_assert_true(menu_visible(rows, NULL, app_id));
+	g_assert_true(menu_descendant(rows, app_id, "quicklaunch"));
+
+	/* Rename and edit a guarded item while preserving its other fields. */
+	struct menu_shortcut_edit edit = {
+		.id = "shortcut", .label = "Renamed", .field = "action", .destination = "printf '%s' '// literal'",
+	};
+	g_assert_nonnull(menu_model_save_shortcut(model, old_revision, &edit));
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &edit));
+	g_assert_true(menu_model_refresh(model));
+	tam_jtree *row = menu_member(menu_model_rows(model), "shortcut");
+	g_assert_cmpstr(menu_string(row, "label"), ==, "Renamed");
+	g_assert_cmpstr(menu_string(row, "action"), ==, edit.destination);
+	g_assert_cmpstr(menu_string(row, "when"), ==, "false");
+	g_assert_true(tam_jtree_get_boolean(menu_member(row, "capture")));
+
+	const char *ids[] = { "quicklaunch.stock", "shortcut", app_id };
+	for (size_t i = 0; i < G_N_ELEMENTS(ids); i++) {
+		struct menu_shortcut_edit remove = { .id = ids[i] };
+		g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &remove));
+		g_assert_true(menu_model_refresh(model));
+		g_assert_null(menu_member(menu_model_rows(model), ids[i]));
+	}
+	menu_model_free(model);
+	model = menu_model_new(defaults, extension);
+	g_assert_true(menu_model_refresh(model));
+	rows = menu_model_rows(model);
+	g_assert_true(menu_visible(rows, NULL, "quicklaunch"));
+	g_assert_null(menu_member(rows, "quicklaunch.stock"));
+	g_assert_null(menu_member(rows, "shortcut"));
+	g_assert_nonnull(menu_member(rows, "somewhere"));
+
+	/* A personal tree and unrelated extension settings survive the edit. */
+	const char *personal = "{\"description\":\"wrapper metadata\",\"items\":{\"quicklaunch\":{},"
+		"\"quicklaunch.first\":{\"action\":\"true\",\"aliases\":[\"first\"]},"
+		"\"quicklaunch.second\":{\"action\":\"true\"},\"somewhere\":{\"label\":\"Personal\"}}}";
+	write_file(extension, personal);
+	g_assert_true(menu_model_refresh(model));
+	edit = (struct menu_shortcut_edit){ .id = "quicklaunch.first", .label = "Custom" };
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &edit));
+	g_assert_true(menu_model_refresh(model));
+	rows = menu_model_rows(model);
+	g_assert_cmpstr(menu_resolve(rows, "first"), ==, "quicklaunch.first");
+	g_assert_cmpstr(menu_string(menu_member(rows, "somewhere"), "label"), ==, "Personal");
+	tam_jtree *doc = tam_jtree_from_file(extension);
+	g_assert_cmpstr(menu_string(doc, "description"), ==, "wrapper metadata");
+	const char *key = NULL;
+	g_assert_true(tam_jtree_member_at(menu_member(doc, "items"), 1, &key, &row));
+	g_assert_cmpstr(key, ==, "quicklaunch.first");
+	tam_jtree_put(doc);
+
+	/* An outside edit is detected both before and after the periodic refresh. */
+	const char *invalid = "{\"items\":{\"quicklaunch\":2}}";
+	write_file(extension, invalid);
+	g_assert_nonnull(menu_model_save_shortcut(model, menu_model_revision(model), &add));
+	g_assert_false(menu_model_refresh(model));
+	g_assert_nonnull(menu_model_save_shortcut(model, menu_model_revision(model), &add));
+	g_autofree char *contents = NULL;
+	g_assert_true(g_file_get_contents(extension, &contents, NULL, NULL));
+	g_assert_cmpstr(contents, ==, invalid);
+
+	menu_model_free(model);
+	g_assert_cmpint(g_unlink(defaults), ==, 0);
+	g_assert_cmpint(g_unlink(extension), ==, 0);
+	g_assert_cmpint(g_unlink(lock_path), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 static int changes;
@@ -200,6 +301,7 @@ static void test_runtime(void)
 int main(int argc, char **argv)
 {
 	test_catalog();
+	test_quicklaunch_edits();
 	assert_catalog("tests/menu.jsonc", "quicklaunch");
 	if (argc > 1)
 		assert_catalog(argv[1], "quicklaunch");

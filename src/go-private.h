@@ -65,7 +65,7 @@ extern struct go_menu_host go_host;
 struct go_state {
 	struct go_menu_target target;
 	bool open;
-	atom_widget *col, *list, *side, *side_scroller;
+	atom_widget *col, *list, *side, *side_scroller, *right, *help;
 	GPtrArray *rows, *side_rows, *apps;
 	size_t selected, hover, side_hover;
 	int read; /* how far the keys scrolled rows that cannot be picked */
@@ -93,6 +93,8 @@ struct go_row *go_at(GPtrArray *rows, size_t i);
 bool go_can_pick(const struct go_row *row);
 int go_row_height(const struct go_row *row);
 bool go_shown(const char *id);
+bool go_quicklaunch_shown(const char *id);
+const struct go_app *go_app_by_id(const char *id);
 bool go_needs_answer(const char *id);
 char *go_path(const char *id);
 struct go_row *go_add_menu(GPtrArray *rows, const char *id, const char *where);

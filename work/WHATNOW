@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-29, with W149
+Updated: 2026-12-29, with W150
 
 STATE
+
+  W150 on dev (0.4.104): hovering over Quick Launch browses shortcuts.
+  Clicking its rail item opens an editor for installed apps and custom
+  commands. The editor also changes and removes existing entries. Saves
+  update the user menu extension. Offscreen input and persistence tests,
+  the Go headless test, and make test passed. Desktop trial is pending.
 
   W149 on dev (0.4.103, NB66b): when fred.monitor is omitted from the
   bar layout, closing its panel now ends the on-demand tam-monitor

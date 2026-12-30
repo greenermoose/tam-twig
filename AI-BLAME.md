@@ -21,6 +21,7 @@ describes:
 
 | Milestone | Tool | Model | Record |
 | --- | --- | --- | --- |
+| Quick Launch editor (0.4.104) | Codex 0.180.0 | gpt-6.2-sol | [W150](work/W150-quick-launch-editor) |
 | One key repeat setting (0.4.99) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W146](work/W146-key-repeat) |
 | Selected bar item for the open panel (0.4.84) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W132](work/W132-selected-dock-item) |
 | Go menu shows a section on hover (0.4.85) | Claude Code 2.1.358 | claude-sonnet-5-6 | [W133](work/W133-go-menu-rail-hover) |

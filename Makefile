@@ -101,7 +101,7 @@ _test-clipboard:
 
 SOURCES = src/about-text.c src/about-panel.c src/app-launch.c src/launch-notice.c src/dock-data.c \
   src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c \
-  src/go-menu.c src/menu-control.c src/menu-model.c src/menu-runtime.c \
+  src/go-menu.c src/quicklaunch-panel.c src/menu-control.c src/menu-model.c src/menu-runtime.c \
   src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c \
   src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c \
   src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c \
@@ -167,6 +167,10 @@ build/test-menu: tests/menu-model.c src/menu-model.c src/menu-runtime.c src/abou
 
 build/test-go-catalog: tests/go-catalog.c src/go-private.h build/dock/go-catalog.o \
   build/dock/menu-model.o build/dock/menu-runtime.o build/dock/about-text.o $(ATOM_LIBS) $(LIBTAM_LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
+
+build/test-quicklaunch: tests/quicklaunch.c $(addprefix build/dock/,go-menu.o go-catalog.o quicklaunch-panel.o \
+  menu-model.o menu-runtime.o about-panel.o about-text.o) $(ATOM_LIBS) $(LIBTAM_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 
 WIDGET_COMMON = build/dock/dock-util.o build/dock/dock-data.o
@@ -265,7 +269,7 @@ build/test-native-device-bus: tests/native-device-bus.c $(NATIVE_OBJECTS) $(ATOM
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NATIVE_OBJECTS) \
 		$(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs dbus-1) -lm
 
-UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-go-catalog build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
+UNIT_TEST_BINS = build/test-about-text build/test-app-launch build/test-json build/test-menu build/test-go-catalog build/test-quicklaunch build/test-version build/test-clock build/test-keyboard build/test-keyboard-board build/test-network build/test-bluetooth build/test-audio build/test-display build/test-tray build/test-power build/test-bar-widgets build/test-disk-speedtest build/test-clipboard-history build/test-notify build/test-osd
 
 test:
 	+@$(RUN_SESSION) "tam-twig: test" $(MAKE) --no-print-directory _test

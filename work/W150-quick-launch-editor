@@ -1,0 +1,38 @@
+W150 QUICK LAUNCH EDITOR (0.4.104)
+
+Date: 2026-12-29
+AI harness: Codex 0.180.0
+AI model: gpt-6.2-sol
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "Make it so when you click on Quick Launch in the left rail you
+  get a management panel that lets you add or remove items from the
+  quick launch sub-menu. Mouse over displays the quick launch items so
+  you can click and launch them in the right panel. But click on the
+  Quick Launch menu item in the left rail and you can change the Quick
+  Launch sub-menu. You should be able to edit the existing sub-menu
+  items, remove sub-menu items, and add new ones."
+
+  Fred chose "Choose an installed app or enter a custom command
+  (Recommended)" and then said "Implement the plan."
+
+DONE
+
+  - Click or press Enter on the Quick Launch rail item to manage its
+    shortcuts. Hover shows the launcher. The editor stays open while the
+    pointer moves over the rail.
+  - The configuration writer checks for outside changes, validates the
+    whole catalog, and atomically saves the user menu extension as JSON.
+  - Offscreen pointer and keyboard tests cover add, edit, remove, app
+    dispatch and reload. The Go headless test and make test passed.
+
+FAILED
+
+  Nothing.
+
+HANDOFF
+
+  - Try the editor from the desktop when 0.4.104 is used in Develop or a
+    recorded candidate. Saving rewrites extension.jsonc without comments.
