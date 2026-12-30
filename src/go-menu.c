@@ -855,7 +855,7 @@ void go_menu_closed(void *owner)
 	go_repeat_stop();
 	go.open = false;
 	go.target = (struct go_menu_target){0};
-	go.col = go.list = go.side = go.side_scroller = NULL;
+	go.col = go.close_btn = go.list = go.side = go.side_scroller = NULL;
 	go.right = go.help = NULL;
 	g_clear_pointer(&go.section, g_free);
 	g_clear_pointer(&go.confirm, g_free);
@@ -880,6 +880,13 @@ void go_menu_rebuild(void *owner, const char *text)
 	}
 }
 
+static void go_close_clicked(atom_widget *button, void *data)
+{
+	(void)button;
+	(void)data;
+	go_host.close_menu();
+}
+
 void go_menu_open(const struct go_menu_target *target, const char *route)
 {
 	if (go.open && go.target.owner == target->owner &&
@@ -902,6 +909,16 @@ void go_menu_open(const struct go_menu_target *target, const char *route)
 	atom_expand(col, 1, 1);
 	atom_box_padding_set(col, 8);
 	atom_box_spacing_set(col, 6);
+
+	atom_widget *hdr = atom_panel_header_add(col, go_close_clicked, NULL);
+	if (hdr) {
+		atom_widget *title = atom_label_add(hdr, "Program Launcher");
+		if (title) {
+			atom_style(title, "title");
+			atom_expand(title, 1, 0);
+		}
+		go.close_btn = atom_panel_header_close_get(hdr);
+	}
 
 	*target->search = atom_entry_add(col);
 	atom_style(*target->search, "search");

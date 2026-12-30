@@ -137,6 +137,10 @@ int main(void)
 	};
 	go_menu_open(&target, "apps");
 	atom_win_render(win);
+	g_assert_nonnull(go.close_btn);
+	struct atom_rect close_r = atom_geometry(go.close_btn);
+	g_assert_cmpint(close_r.w, >, 0);
+	g_assert_cmpint(close_r.h, >, 0);
 	point(go.side, 1);
 	point(go.side, 0);
 	g_assert_cmpstr(route, ==, "quicklaunch");
@@ -201,6 +205,15 @@ int main(void)
 	click(go.side, 1);
 	g_assert_false(go_menu_editing());
 	g_assert_cmpstr(route, ==, "apps");
+
+	/* Clicking the header close X dismisses the menu. */
+	close_r = atom_geometry(go.close_btn);
+	atom__test_pointer(win, close_r.x + close_r.w / 2.0, close_r.y + close_r.h / 2.0);
+	atom__test_button(win, true);
+	atom__test_button(win, false);
+	atom_win_render(win);
+	g_assert_cmpint(closes, ==, 2);
+
 	atom_del(win);
 	go_menu_closed(win);
 	atom_loop_iterate(atom_main_loop(), 0);

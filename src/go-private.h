@@ -65,7 +65,7 @@ extern struct go_menu_host go_host;
 struct go_state {
 	struct go_menu_target target;
 	bool open;
-	atom_widget *col, *list, *side, *side_scroller, *right, *help;
+	atom_widget *col, *close_btn, *list, *side, *side_scroller, *right, *help;
 	GPtrArray *rows, *side_rows, *apps;
 	size_t selected, hover, side_hover;
 	int read; /* how far the keys scrolled rows that cannot be picked */
