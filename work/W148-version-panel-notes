@@ -3,7 +3,7 @@ W148 VERSION PANEL RELEASE HEADINGS
 Date: 2026-12-29
 AI harness: agy 1.6.5
 AI model: gemini-helium-high
-Commits: 05c289b
+Commits: 05c289b, af19256
 
 GUIDANCE
 
@@ -20,6 +20,13 @@ GUIDANCE
 
   Fred: "install to local. Do a VERSION bump and a work session record."
 
+  Fred: "Restart tam-dock"
+
+  Fred: "Nope, that's not what I want. What happened to the full list of
+  versions?"
+
+  Fred: "yes, do both"
+
 DONE
 
   - src/components-panel.c: components_notes() takes bool is_tamlinux so
@@ -35,13 +42,24 @@ DONE
     headless tam-pane screenshots of all three views.
   - Bumped VERSION to 0.4.101 and installed tam-dock to ~/.local via
     make install-dock PREFIX=$HOME/.local.
+  - src/components-panel.c: load_components() now falls back to
+    /usr/share/tamlinux/components.json and
+    /usr/lib/tamlinux/current/share/tamlinux/components.json when the
+    first matched file (such as a stale local copy) has another version.
+  - Moved stale local 0.9.3 components.json aside as
+    components.json.0.9.3, bumped VERSION to 0.4.102, rebuilt,
+    installed locally, and restarted tamlinux-dock.service.
 
 FAILED
 
   - First headless screenshot helper tried multiple tam-shot calls under
     one tp.capture grant; only the first succeeded. Captured one view per
     private compositor run instead.
+  - After restarting tam-dock from ~/.local/bin, dock_share_file()
+    returned a stale local 0.9.3 components.json and load_components()
+    rejected it without checking the packaged 0.9.4 file, falling back
+    to plain version-notes.txt.
 
 HANDOFF
 
-  - Fred's live trial of tam-dock 0.4.101 from ~/.local/bin.
+  - Fred's live trial of tam-dock 0.4.102 from ~/.local/bin.

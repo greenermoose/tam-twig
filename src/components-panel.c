@@ -202,19 +202,40 @@ static bool components_input(atom_widget *canvas, const struct atom_canvas_input
 	return true;
 }
 
-static tam_jtree *load_components(const char *installed)
+static tam_jtree *read_components_file(const char *path, const char *installed, bool any_version)
 {
-	const char *named = getenv("TAM_DOCK_COMPONENTS");
-	DOCK_OWNED(char) *path = named && *named ? dock_duplicate(named) : dock_share_file("components.json");
 	tam_jtree *file = path ?
 		tam_jtree_read_file(path, FILE_LIMIT, TAM_JTREE_OBJECT, NULL) : NULL;
 	tam_jtree *components = tam_jtree_object_get(file, "components");
 	/* The file of another version would name the wrong numbers. */
 	if (tam_jtree_is_type(components, TAM_JTREE_ARRAY) &&
 	    tam_jtree_array_length(components) &&
-	    ((named && *named) || !strcmp(tam_jtree_str(file, "version", ""), installed)))
+	    (any_version || !strcmp(tam_jtree_str(file, "version", ""), installed)))
 		return file;
 	tam_jtree_put(file);
+	return NULL;
+}
+
+static tam_jtree *load_components(const char *installed)
+{
+	const char *named = getenv("TAM_DOCK_COMPONENTS");
+	if (named && *named)
+		return read_components_file(named, installed, true);
+	static const char *const system_paths[] = {
+		"/usr/share/tamlinux/components.json",
+		"/usr/lib/tamlinux/current/share/tamlinux/components.json",
+	};
+	DOCK_OWNED(char) *path = dock_share_file("components.json");
+	tam_jtree *file = read_components_file(path, installed, false);
+	if (file)
+		return file;
+	for (size_t i = 0; i < G_N_ELEMENTS(system_paths); i++) {
+		if (path && !strcmp(path, system_paths[i]))
+			continue;
+		file = read_components_file(system_paths[i], installed, false);
+		if (file)
+			return file;
+	}
 	return NULL;
 }
 
