@@ -116,12 +116,23 @@ static atom_widget *replace_popup_body(struct dock *dock)
 	return col;
 }
 
+static void close_panel_clicked(atom_widget *button, void *data)
+{
+	(void)button;
+	(void)data;
+	close_menu();
+}
+
 static void show_timezone_page(struct dock *dock)
 {
 	atom_widget *col = replace_popup_body(dock);
 	if (col)
 		atom_expand(col, 1, 1);
-	atom_widget *page = col ? atom_box_add(col, ATOM_VERTICAL) : NULL;
+	if (!col || !panel_page_header(col, dock, false, "Time zone")) {
+		close_menu();
+		return;
+	}
+	atom_widget *page = atom_box_add(col, ATOM_VERTICAL);
 	if (page)
 		atom_expand(page, 1, 1);
 	if (!page || !clock_timezone(page))
@@ -172,13 +183,14 @@ void size_card(struct dock *dock, int width, int height)
 		atom_min_size(dock->menu_parent, width, height);
 }
 
-static void back_to_system(atom_widget *button, void *data)
+void back_to_system_cb(atom_widget *button, void *data)
 {
 	(void)button;
 	show_system(data);
 }
 
-/* A new page in the open panel. from_system puts the way back on top. */
+/* A new page in the open panel. Callers add a shared header via
+ * panel_page_header() or their own atom_panel_header_add(). */
 atom_widget *panel_page(struct dock *dock, bool from_system)
 {
 	atom_widget *col = replace_popup_body(dock);
@@ -186,12 +198,29 @@ atom_widget *panel_page(struct dock *dock, bool from_system)
 		return NULL;
 	atom_expand(col, 1, 1);
 	dock->from_system = from_system;
-	if (from_system) {
-		atom_widget *back = dock_button_add(col, "Back to System", back_to_system, dock);
-		size_card(dock, MENU_WIDTH, MENU_HEIGHT);
-		atom_focus(back);
-	}
 	return col;
+}
+
+atom_widget *panel_page_header(atom_widget *col, struct dock *dock,
+	bool from_system, const char *title)
+{
+	atom_widget *hdr = atom_panel_header_add(col, close_panel_clicked, NULL);
+	if (!hdr)
+		return NULL;
+	if (from_system) {
+		atom_widget *back = dock_button_add(hdr, "Back to System", back_to_system_cb, dock);
+		size_card(dock, MENU_WIDTH, MENU_HEIGHT);
+		if (back)
+			atom_focus(back);
+	}
+	if (title && *title) {
+		atom_widget *lbl = atom_label_add(hdr, title);
+		if (lbl) {
+			atom_style(lbl, "title");
+			atom_expand(lbl, 1, 0);
+		}
+	}
+	return hdr;
 }
 
 static void arrange_displays(atom_widget *button, void *data)
@@ -219,10 +248,26 @@ static bool fill_panel(struct dock *dock, atom_widget *col, enum panel_kind kind
 	}
 }
 
+static const char *panel_kind_title(enum panel_kind kind)
+{
+	switch (kind) {
+	case PANEL_NETWORK: return "Network";
+	case PANEL_BLUETOOTH: return "Bluetooth";
+	case PANEL_AUDIO: return "Sound";
+	case PANEL_DISPLAY: return "Display";
+	case PANEL_TRAY: return "System tray";
+	case PANEL_POWER: return "Power";
+	case PANEL_NOTIFY: return "Notifications";
+	case PANEL_KEYBOARD_BOARD: return "Keyboard";
+	default: return NULL;
+	}
+}
+
 void show_panel(struct dock *dock, enum panel_kind kind, bool from_system)
 {
 	atom_widget *col = panel_page(dock, from_system);
-	if (!col || !fill_panel(dock, col, kind))
+	if (!col || !panel_page_header(col, dock, from_system, panel_kind_title(kind)) ||
+	    !fill_panel(dock, col, kind))
 		close_menu();
 	else
 		fit_popup(dock, kind == PANEL_KEYBOARD_BOARD ? 0 : MENU_WIDTH);
@@ -230,8 +275,10 @@ void show_panel(struct dock *dock, enum panel_kind kind, bool from_system)
 
 static void show_tray_menu(struct dock *dock, size_t index)
 {
-	atom_widget *col = panel_page(dock, dock->from_system || system_panel_open());
-	if (!col || !tray_menu_panel(col, close_menu, index))
+	bool from_sys = dock->from_system || system_panel_open();
+	atom_widget *col = panel_page(dock, from_sys);
+	if (!col || !panel_page_header(col, dock, from_sys, "System tray") ||
+	    !tray_menu_panel(col, close_menu, index))
 		close_menu();
 	else
 		fit_popup(dock, MENU_WIDTH);
@@ -346,7 +393,8 @@ void pick_system_item(enum system_item item, void *data)
 	if (system_panel_select(item))
 		return;
 	atom_widget *col = panel_page(dock, true);
-	if (!col || !fill_system_item(dock, col, item))
+	if (!col || !panel_page_header(col, dock, true, system_item_name(item)) ||
+	    !fill_system_item(dock, col, item))
 		close_menu();
 	else
 		fit_popup(dock, MENU_WIDTH);
@@ -450,10 +498,13 @@ void show_system(struct dock *dock)
 	const int height = (int)CLAMP(room, 240, SYSTEM_HEIGHT);
 	size_card(dock, width, height);
 
+	atom_widget *hdr = panel_page_header(col, dock, false, "Settings");
+	atom_widget *close_btn = atom_panel_header_close_get(hdr);
 	atom_widget *footer = NULL;
-	bool ok = system_panel(col, width, height, extra,
+	bool ok = hdr && system_panel(col, width, height, extra,
 		(const struct system_extra *)displaced->data, displaced->len,
-		dock->picked, fill_system_rail_item, pick_system_item, &footer, dock);
+		dock->picked, fill_system_rail_item, pick_system_item,
+		close_btn, &footer, dock);
 	g_array_free(displaced, TRUE);
 	g_ptr_array_free(owned_names, TRUE);
 	if (!ok) {

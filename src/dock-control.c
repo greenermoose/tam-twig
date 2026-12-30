@@ -65,12 +65,14 @@ void show_version_notes_panel(struct dock *dock, bool from_system)
 	atom_widget *col = panel_page(dock, from_system);
 	const int width = dock->menu_output.width / MAX(1, dock->menu_output.scale);
 	if (col && width >= COMPONENTS_WIDTH + 16 &&
-	    components_panel(col, dock->menu, version_installed(), MENU_HEIGHT - 20, close_menu)) {
+	    components_panel(col, dock->menu, version_installed(), MENU_HEIGHT - 20,
+		close_menu, from_system ? back_to_system_cb : NULL, dock)) {
 		size_card(dock, COMPONENTS_WIDTH, MENU_HEIGHT);
 		fit_popup(dock, COMPONENTS_WIDTH);
 		return;
 	}
-	if (!col || !version_notes_panel(col)) {
+	if (!col || !panel_page_header(col, dock, from_system, "Version") ||
+	    !version_notes_panel(col)) {
 		close_menu();
 		return;
 	}

@@ -207,6 +207,9 @@ bool open_applet(struct dock *dock, enum applet applet, int x,
 bool open_calendar(struct dock *dock, int x, bool ephemeral);
 void size_card(struct dock *dock, int width, int height);
 atom_widget *panel_page(struct dock *dock, bool from_system);
+atom_widget *panel_page_header(atom_widget *col, struct dock *dock,
+	bool from_system, const char *title);
+void back_to_system_cb(atom_widget *button, void *data);
 void show_panel(struct dock *dock, enum panel_kind kind, bool from_system);
 bool tray_open_popup(void *data, atom_widget *anchor, int x);
 void tray_ui_show(void *data);

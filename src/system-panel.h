@@ -58,7 +58,8 @@ typedef void (*system_pick_cb)(enum system_item item, void *data);
 bool system_panel(atom_widget *page, int width, int height,
 	const bool extra[SYSTEM_ITEMS], const struct system_extra *displaced,
 	size_t displaced_count, enum system_item from, system_fill_cb fill,
-	system_pick_cb pick, atom_widget **footer_out, void *data);
+	system_pick_cb pick, atom_widget *close_btn,
+	atom_widget **footer_out, void *data);
 bool system_panel_open(void);
 /* Select an item inline in the open left rail. Returns false if unavailable. */
 bool system_panel_select(enum system_item item);

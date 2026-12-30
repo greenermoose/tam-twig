@@ -43,6 +43,7 @@ struct rail_row {
 /* The open page. All widgets go when root does. */
 static struct {
 	atom_widget *root, *rail_scroller, *rail, *right_host, *right_content;
+	atom_widget *close_btn;
 	atom_widget *footer;
 	GPtrArray *rows;
 	GPtrArray *names;
@@ -538,15 +539,20 @@ bool system_panel_key(uint32_t code, unsigned mods, bool pressed)
 	if (code == ATOM_KEY_TAB && (mods & ~(unsigned)ATOM_MOD_SHIFT) == 0) {
 		bool back = (mods & ATOM_MOD_SHIFT) != 0;
 		if (back && !ui.on_rail) {
-			ui.on_rail = true;
-			atom_canvas_redraw(ui.rail);
-			return true;
+			if (!ui.close_btn || atom_focused(ui.close_btn)) {
+				ui.on_rail = true;
+				atom_canvas_redraw(ui.rail);
+				return true;
+			}
+			return false;
 		}
 		if (!back && ui.on_rail) {
 			ui.on_rail = false;
 			atom_canvas_redraw(ui.rail);
 			if (ui.right_content)
 				atom_focus(ui.right_content);
+			if (ui.close_btn && (!ui.right_content || !atom_focused(ui.right_content)))
+				atom_focus(ui.close_btn);
 			return true;
 		}
 		return false;
@@ -604,7 +610,8 @@ static void page_gone(atom_widget *root, void *data)
 bool system_panel(atom_widget *page, int width, int height,
 	const bool extra[SYSTEM_ITEMS], const struct system_extra *displaced,
 	size_t displaced_count, enum system_item from, system_fill_cb fill,
-	system_pick_cb pick, atom_widget **footer_out, void *data)
+	system_pick_cb pick, atom_widget *close_btn,
+	atom_widget **footer_out, void *data)
 {
 	atom_widget *root = atom_box_add(page, ATOM_HORIZONTAL);
 	if (!root || atom_on(root, ATOM_DESTROY, page_gone, NULL) != 0)
@@ -612,12 +619,13 @@ bool system_panel(atom_widget *page, int width, int height,
 	atom_box_padding_set(root, 0);
 	atom_box_spacing_set(root, 8);
 	atom_expand(root, 1, 1);
-	atom_min_size(root, MAX(0, width - 16), MAX(0, height - 16));
+	atom_min_size(root, MAX(0, width - 16), MAX(0, height - 48));
 
 	memset(&ui, 0, sizeof(ui));
 	ui.selected = ui.hover = ui.from = RAIL_UNSET;
 	ui.on_rail = true;
 	ui.root = root;
+	ui.close_btn = close_btn;
 	ui.rows = g_ptr_array_new_with_free_func(rail_row_free);
 	ui.names = g_ptr_array_new_with_free_func(g_free);
 	ui.fill = fill;

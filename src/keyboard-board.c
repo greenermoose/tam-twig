@@ -726,8 +726,6 @@ bool keyboard_board_panel(atom_widget *parent, atom_widget *win,
 	atom_widget *title = atom_label_add(hdr, title_s);
 	atom_style(title, "title");
 	atom_expand(title, 1, 0);
-	atom_widget *esc = atom_label_add(hdr, "Press Esc to close");
-	atom_style(esc, "small");
 
 	g_autofree char *sub_s = g_strdup_printf(
 		"Layout: %s - %s. Tinted keys have keybindings - hover a key to see them.",

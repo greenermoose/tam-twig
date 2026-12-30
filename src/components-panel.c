@@ -510,7 +510,7 @@ static tam_jtree *load_components(const char *installed)
 }
 
 bool components_panel(atom_widget *page, atom_widget *window, const char *installed,
-	int height, void (*close)(void))
+	int height, void (*close)(void), atom_cb back_cb, void *back_data)
 {
 	tam_jtree *file = load_components(installed);
 	if (!file)
@@ -557,17 +557,19 @@ bool components_panel(atom_widget *page, atom_widget *window, const char *instal
 	/* One size, so that pointing down the rail or toggling sections never moves it. */
 	atom_min_size(root, COMPONENTS_RAIL + COMPONENTS_NOTES, height);
 
-	/* Top bar spanning the panel: Find box + close button. */
-	atom_widget *top = atom_box_add(root, ATOM_HORIZONTAL);
+	/* Top bar spanning the panel: optional Back to System, Find box, and shared close X. */
+	atom_widget *top = atom_panel_header_add(root, components_close_clicked, NULL);
 	if (!top) {
 		close();
 		return true;
 	}
-	atom_box_padding_set(top, 0);
 	atom_box_spacing_set(top, 8);
+	if (back_cb && !dock_button_add(top, "Back to System", back_cb, back_data)) {
+		close();
+		return true;
+	}
 	ui.find = atom_entry_add(top);
-	atom_widget *close_btn = dock_button_add(top, "×", components_close_clicked, NULL);
-	if (!ui.find || !close_btn ||
+	if (!ui.find ||
 	    atom_on(ui.find, ATOM_CHANGED, components_filter_changed, NULL) != 0) {
 		close();
 		return true;
@@ -575,7 +577,6 @@ bool components_panel(atom_widget *page, atom_widget *window, const char *instal
 	atom_style(ui.find, "search");
 	atom_entry_placeholder_set(ui.find, "Find a program");
 	atom_expand(ui.find, 1, 0);
-	atom_style(close_btn, "flat");
 
 	atom_widget *row = atom_box_add(root, ATOM_HORIZONTAL);
 	if (!row) {
