@@ -8,6 +8,7 @@
   "quicklaunch.terminal": {"icon":"","label":"Terminal","action":"tam-launch-terminal"},
   "quicklaunch.editor": {"icon":"","label":"Editor","action":"tam-launch-editor"},
   "quicklaunch.files": {"icon":"","label":"Files","action":"tam-app -- nautilus --new-window"},
+  "quicklaunch.viewer": {"icon":"","label":"Viewer","when":"tam-cmd-present tam-view","action":"tam-app -- tam-view --gui"},
   "quicklaunch.calculator": {"icon":"","label":"Calculator","action":"tam-app -- tam-math"},
   "quicklaunch.note": {"label":"Quick note","action":"tam-launch-journal add"},
   "quicklaunch.journal": {"label":"Today’s journal","action":"tam-launch-journal"},

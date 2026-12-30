@@ -1,0 +1,29 @@
+W153 VIEWER IN QUICK LAUNCH (0.4.107)
+
+Date: 2026-12-30
+AI harness: Claude Code 2.1.358
+AI model: claude-opus-5-6
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred wants programs launched "from a Go menu in tam-balm or tam-dock", as
+  windows in tam-dock. He approved the plan (Tamlinux D368, slice NB85).
+
+DONE
+
+  - quicklaunch.viewer runs tam-view --gui. Menus always pass the option, so
+    nothing started from one has to guess. Hidden without tam-view.
+
+CHECKED
+
+  - make test.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Files still opens Nautilus. It changes to tam-file --gui only after the
+    tam-file window exists and Fred accepts it.

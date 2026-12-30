@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2026-12-30, with W152
+Updated: 2026-12-30, with W153
 
 STATE
+
+  W153 on dev (0.4.107): Viewer in Quick Launch opens tam-view in a window
+  and asks for a file. Needs tam-view 0.5.1. A personal Quick Launch list
+  replaces the built-in one, so it does not show there by itself.
 
   W152 on dev (0.4.105): Settings, Version (full and compact), the clock
   timezone picker, and standalone bar control panels use tam-atom 0.6.31's
