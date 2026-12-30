@@ -405,10 +405,8 @@ void applets_update(const bool shown[APPLET_COUNT])
 {
 	for (int i = 0; i < APPLET_COUNT; i++) {
 		struct running *it = &running[i];
-		/* The calendar and the monitor, once started, stay: a helper one runs
-		 * outlives its panel, and so does a staged or previewed layout. */
-		it->shown = shown[i] ||
-			((i == APPLET_CALENDAR || i == APPLET_MONITOR) && it->link);
+		/* The calendar, once started, stays: a helper it runs outlives its panel. */
+		it->shown = shown[i] || (i == APPLET_CALENDAR && it->link);
 		kill_leaving(it);
 		if (shown[i])
 			(void)start_applet(it);

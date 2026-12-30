@@ -1,0 +1,43 @@
+W149 END ON-DEMAND MONITOR APPLET ON PANEL CLOSE (NB66b, 0.4.103)
+
+Date: 2026-12-29
+AI harness: agy 1.6.5
+AI model: gemini-neon-medium
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice for Tamlinux." then approved
+  implementation_plan.md (Option A: match Plan 71 NB66b and P15).
+
+DONE
+
+  - src/applet.c: removed APPLET_MONITOR from the post-open keep-alive in
+    applets_update() so that when fred.monitor is omitted from the bar
+    layout, opening its panel (e.g. Meta+Ctrl+D or Arrange displays)
+    starts tam-monitor on demand and closing the panel ends the process.
+    APPLET_CALENDAR keeps its post-open keep-alive.
+  - tests/applet-headless.lua: extended the on-demand panel test to
+    verify fred.monitor is not started before open, starts on toggle, and
+    exits cleanly on close when omitted from the layout.
+  - Bumped VERSION to 0.4.103.
+
+CHECKED
+
+  - tam-lets 0.4.3: make test and make sanitize pass (test_monitor,
+    test_applet, and all seven monitor helper Lua suites).
+  - tam-twig 0.4.103: make test passes across all 12 stages, including
+    applet-contract.lua, applet-headless.lua, and smoke.lua monitor.
+  - Headless verification on HEADLESS-1 (1.0, top) and HEADLESS-1 (1.25,
+    bottom): on the stock layout tam-monitor is absent at rest (0 KiB),
+    opens on demand (3,932 KiB at 1.0 top; 4,012 KiB at 1.25 bottom),
+    and exits on close; when included in a bar layout, pre-open private
+    memory is 860 KiB (< 3 MiB budget).
+  - tests/idle-cost.lua (3 x 45 s on bosgame-tamlinux, stock layout,
+    panels closed): 1.87 to 2.05 ms/s CPU, 8.93 to 9.56 wakeups/s, with
+    tam-monitor absent at rest.
+
+HANDOFF
+
+  - NB66c (all six applets together, failure and idle measurements) is
+    next; Fred's desktop trial of all six applets is NB46.

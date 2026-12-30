@@ -110,6 +110,14 @@ S.test("a panel opens without a bar item, and its applet ends with it", function
         h.wait("no open", function() return h.log():find("\nopen\t") end)
         T.eq(h.shell("toggle", "fred.tides"), "ok")
         h.wait("it did not end again", function() return select(2, h.log():gsub("\nend\n", "")) == 2 end)
+        -- Monitor also ends on close when omitted from the layout (NB66b).
+        T.ok(not h.log():find("start monitor", 1, true), "monitor started before its panel opened")
+        T.eq(h.shell("toggle", "fred.monitor"), "ok")
+        h.wait("no monitor open", function()
+            return h.log():find("start monitor", 1, true) and select(2, h.log():gsub("\nopen\t", "")) == 2
+        end)
+        T.eq(h.shell("toggle", "fred.monitor"), "ok")
+        h.wait("monitor did not end on close", function() return select(2, h.log():gsub("\nend\n", "")) == 3 end)
         h.alive()
     end)
 end)

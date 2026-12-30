@@ -176,8 +176,8 @@ programs of their own in a new repository, `tam-lets`. Planned for Tamlinux
 | **WS12** | 0.4.92 | Glance becomes the dock itself. [Work record](work/W140-glance-dock) | Built; Fred has not tried it |
 | **NB45c** | 0.2.2 | System information, and the power profile code to `libtam` (0.4.73). [Work record](work/W123-sysinfo-applet) | Built; Fred has not tried it |
 | **NB66a** | 0.3.0 | The calendar applet (0.4.74). [Work record](work/W124-calendar-applet) | Built; Fred has not tried it |
-| **NB66b** | 0.3.1 | The Monitors applet (0.4.78). [Work record](work/W128-monitor-applet) | Built; Fred has not tried it |
-| **NB66b** | 0.3.x | Monitor; all six measured together | Planned |
+| **NB66b** | 0.3.1 | The Monitors applet (0.4.78, verified and on-demand exit in 0.4.103). [Work record](work/W149-monitor-on-demand-exit) | Done (2026-12-29); Fred has not tried it |
+| **NB66c** | 0.4.x | All six applets together, including failure and idle measurements | Planned |
 | **NB46** | — | Fred uses the applets daily | Planned |
 
 ## Keyboard slices · [P13](plans/P13-keyboard-input.md)

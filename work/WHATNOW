@@ -1,8 +1,16 @@
 WHATNOW
 
-Updated: 2026-12-29, with W148
+Updated: 2026-12-29, with W149
 
 STATE
+
+  W149 on dev (0.4.103, NB66b): when fred.monitor is omitted from the
+  bar layout, closing its panel now ends the on-demand tam-monitor
+  process (matching Plan 71 NB66b and P15). Verified with tam-lets 0.4.3
+  make test/sanitize, tam-twig make test (including applet-contract.lua,
+  applet-headless.lua and smoke.lua monitor), headless top/bottom and
+  1.0/1.25 scale checks, and 3x45 s idle-cost.lua. Fred has not tried
+  0.4.103 live.
 
   W148 on dev (0.4.102): in the Tamlinux view of the version panel,
   release headings drop the "Tamlinux " prefix and use plain regular fg
