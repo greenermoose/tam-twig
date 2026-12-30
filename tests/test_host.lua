@@ -262,6 +262,34 @@ T("source version and missing metadata", function()
   H.eq(after, "0.4.4-a")
 end)
 
+T("local dev install falls back to system delivery version and notes", function()
+  local tmp = H.tmpdir("host-dev-fallback")
+  local local_shell = tmp .. "/local/share/tamlinux/shell"
+  local sys_share = tmp .. "/sys/share/tamlinux"
+  H.mkdirp(local_shell)
+  H.mkdirp(sys_share)
+
+  -- Without any system delivery metadata, local dev install returns unknown / empty.
+  H.eq(dock_start.shell_version(local_shell, { sys_share }), "unknown")
+  H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), "")
+
+  -- System delivery VERSION (at <prefix>/VERSION) and version-notes.txt are resolved.
+  H.write(tmp .. "/sys/VERSION", "0.9.4\n")
+  H.write(sys_share .. "/version-notes.txt", "Tamlinux 0.9.4 version notes\n")
+  H.eq(dock_start.shell_version(local_shell, { sys_share }), "0.9.4")
+  H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), sys_share .. "/version-notes.txt")
+
+  -- System delivery share/tamlinux/version takes precedence over prefix VERSION.
+  H.write(sys_share .. "/version", "0.9.5\n")
+  H.eq(dock_start.shell_version(local_shell, { sys_share }), "0.9.5")
+
+  -- Local prefix metadata still wins over system fallback when present.
+  H.write(tmp .. "/local/share/tamlinux/version", "0.9.6-dev\n")
+  H.write(tmp .. "/local/share/tamlinux/version-notes.txt", "Tamlinux 0.9.6-dev version notes\n")
+  H.eq(dock_start.shell_version(local_shell, { sys_share }), "0.9.6-dev")
+  H.eq(dock_start.shell_version_notes(local_shell, { sys_share }), tmp .. "/local/share/tamlinux/version-notes.txt")
+end)
+
 T("initialize_defaults upgrades unmodified stock layouts and preserves customizations", function()
   local pre_glance = [[{
   "centerAnchor": "fred.clock",

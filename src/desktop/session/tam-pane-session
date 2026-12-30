@@ -32,7 +32,13 @@ export XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM='wayland;xcb' GDK_BACKEND='wayla
 export MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=wayland
 export TERMINAL="${TERMINAL:-tam-launch-terminal}"
 export EDITOR="${EDITOR:-tam-launch-editor --inline}"
-export TAMLINUX_VERSION_NOTES="$session_dir/../version-notes.txt"
+if [ -f "$session_dir/../version-notes.txt" ]; then
+  export TAMLINUX_VERSION_NOTES="$session_dir/../version-notes.txt"
+elif [ -f /usr/share/tamlinux/version-notes.txt ]; then
+  export TAMLINUX_VERSION_NOTES=/usr/share/tamlinux/version-notes.txt
+elif [ -f /usr/lib/tamlinux/current/share/tamlinux/version-notes.txt ]; then
+  export TAMLINUX_VERSION_NOTES=/usr/lib/tamlinux/current/share/tamlinux/version-notes.txt
+fi
 export TAMLINUX_STAY_AWAKE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/tamlinux/stay-awake"
 unset WAYLAND_SOCKET WAYLAND_DISPLAY DISPLAY TAM_PANE_SOCKET HYPRLAND_INSTANCE_SIGNATURE
 # OpenRC and runit have no systemd user manager, so the owner supervises the

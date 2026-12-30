@@ -165,12 +165,25 @@ function M.state_home(env)
     return nil
 end
 
-function M.shell_version(shell)
-    shell = shell or SHELL
-    local share_tam = dirname(shell)
-    local share = dirname(share_tam)
-    if basename(share_tam) == "tamlinux" and basename(share) == "share" then
-        local bundle_path = dirname(share) .. "/BUNDLE"
+M.SYSTEM_SHARE_ROOTS = {
+    "/usr/share/tamlinux",
+    "/usr/lib/tamlinux/current/share/tamlinux",
+}
+
+local function is_installed_share(share_tam)
+    return basename(share_tam) == "tamlinux" and basename(dirname(share_tam)) == "share"
+end
+
+local function read_trimmed_version(path)
+    local data = read_file(path)
+    if not data then return nil end
+    local trimmed = (data:gsub("^%s+", ""):gsub("%s+$", ""))
+    return trimmed ~= "" and trimmed or nil
+end
+
+local function read_version_in_share(share_tam)
+    if is_installed_share(share_tam) then
+        local bundle_path = dirname(dirname(share_tam)) .. "/BUNDLE"
         local text = read_file(bundle_path)
         if text then
             local values = {}
@@ -191,20 +204,47 @@ function M.shell_version(shell)
         end
     end
     local packaged = share_tam .. "/version"
+    if exists_or_symlink(packaged) then
+        local ver = read_trimmed_version(packaged)
+        if ver then return ver end
+    end
     local source = dirname(share_tam) .. "/VERSION"
     if not is_file(source) then
         source = dirname(dirname(share_tam)) .. "/VERSION"
     end
-    local target = exists_or_symlink(packaged) and packaged or source
-    local data = read_file(target)
-    if not data then return "unknown" end
-    return (data:gsub("^%s+", ""):gsub("%s+$", ""))
+    return read_trimmed_version(source)
 end
 
-function M.shell_version_notes(shell)
+function M.shell_version(shell, system_roots)
     shell = shell or SHELL
-    local packaged = dirname(shell) .. "/version-notes.txt"
-    return is_file(packaged) and packaged or ""
+    local share_tam = dirname(shell)
+    local ver = read_version_in_share(share_tam)
+    if ver then return ver end
+    if is_installed_share(share_tam) then
+        for _, root in ipairs(system_roots or M.SYSTEM_SHARE_ROOTS) do
+            if root ~= share_tam then
+                ver = read_version_in_share(root)
+                if ver then return ver end
+            end
+        end
+    end
+    return "unknown"
+end
+
+function M.shell_version_notes(shell, system_roots)
+    shell = shell or SHELL
+    local share_tam = dirname(shell)
+    local packaged = share_tam .. "/version-notes.txt"
+    if is_file(packaged) then return packaged end
+    if is_installed_share(share_tam) then
+        for _, root in ipairs(system_roots or M.SYSTEM_SHARE_ROOTS) do
+            if root ~= share_tam then
+                local cand = root .. "/version-notes.txt"
+                if is_file(cand) then return cand end
+            end
+        end
+    end
+    return ""
 end
 
 function M.default_layout(env)
