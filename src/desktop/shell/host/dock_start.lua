@@ -24,6 +24,7 @@ ssize_t write(int fd, const void *buf, size_t count);
 int fsync(int fd);
 int close(int fd);
 int link(const char *oldpath, const char *newpath);
+int rename(const char *oldpath, const char *newpath);
 int unlink(const char *pathname);
 int execve(const char *pathname, char *const argv[], char *const envp[]);
 char *strerror(int errnum);
@@ -157,6 +158,13 @@ function M.config_home(env)
     return (env.HOME or "") .. "/.config"
 end
 
+function M.state_home(env)
+    local xdg = env.XDG_STATE_HOME
+    if xdg and xdg ~= "" then return xdg end
+    if env.HOME and env.HOME ~= "" then return env.HOME .. "/.local/state" end
+    return nil
+end
+
 function M.shell_version(shell)
     shell = shell or SHELL
     local share_tam = dirname(shell)
@@ -216,6 +224,232 @@ function M.default_layout(env)
     return installed
 end
 
+local KNOWN_STOCK_SIGNATURES = {
+    -- Pre-Glance stock layouts (tam-twig 0.4.x before W140 / 0.4.92).
+    ["fred.clock|fred.workspaces|tamlinux.indicators,fred.tamversion,fred.clock,tamlinux.keyboard-layout,fred.weather,fred.tides|tamlinux.tray,fred.agents,tamlinux.bluetooth,tamlinux.network,tamlinux.audio,fred.keyboard,fred.monitor,fred.sysinfo"] = true,
+    ["fred.clock|fred.workspaces|tamlinux.indicators,fred.tamversion,fred.clock,tamlinux.keyboard-layout,fred.weather,fred.tides|tamlinux.tray,tamlinux.notifications,fred.agents,tamlinux.bluetooth,tamlinux.network,tamlinux.audio,fred.keyboard,fred.monitor,fred.sysinfo"] = true,
+}
+
+local JSON_NULL = {}
+
+local function parse_json(text)
+    if type(text) ~= "string" then return nil end
+    local i, n = 1, #text
+    local function skip()
+        while i <= n do
+            local b = text:byte(i)
+            if b == 32 or b == 9 or b == 10 or b == 13 then i = i + 1 else break end
+        end
+    end
+    local parse_value
+    local function parse_string()
+        i = i + 1
+        local out = {}
+        while i <= n do
+            local c = text:sub(i, i)
+            if c == '"' then i = i + 1; return table.concat(out) end
+            if c == "\\" then
+                i = i + 1
+                if i > n then return nil end
+                local e = text:sub(i, i)
+                if e == '"' or e == "\\" or e == "/" then out[#out + 1] = e; i = i + 1
+                elseif e == "b" then out[#out + 1] = "\b"; i = i + 1
+                elseif e == "f" then out[#out + 1] = "\f"; i = i + 1
+                elseif e == "n" then out[#out + 1] = "\n"; i = i + 1
+                elseif e == "r" then out[#out + 1] = "\r"; i = i + 1
+                elseif e == "t" then out[#out + 1] = "\t"; i = i + 1
+                elseif e == "u" then
+                    local hex = text:sub(i + 1, i + 4)
+                    if not hex:match("^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$") then return nil end
+                    out[#out + 1] = utf8.char(tonumber(hex, 16))
+                    i = i + 5
+                else return nil end
+            else
+                if text:byte(i) < 32 then return nil end
+                out[#out + 1] = c
+                i = i + 1
+            end
+        end
+        return nil
+    end
+    local function parse_array()
+        i = i + 1
+        local arr = {}
+        skip()
+        if text:sub(i, i) == "]" then i = i + 1; return arr end
+        while true do
+            local v = parse_value()
+            if v == nil then return nil end
+            arr[#arr + 1] = v
+            skip()
+            local c = text:sub(i, i)
+            if c == "]" then i = i + 1; return arr end
+            if c ~= "," then return nil end
+            i = i + 1
+        end
+    end
+    local function parse_object()
+        i = i + 1
+        local obj = {}
+        skip()
+        if text:sub(i, i) == "}" then i = i + 1; return obj end
+        while true do
+            skip()
+            if text:sub(i, i) ~= '"' then return nil end
+            local k = parse_string()
+            if k == nil then return nil end
+            skip()
+            if text:sub(i, i) ~= ":" then return nil end
+            i = i + 1
+            local v = parse_value()
+            if v == nil then return nil end
+            obj[k] = v
+            skip()
+            local c = text:sub(i, i)
+            if c == "}" then i = i + 1; return obj end
+            if c ~= "," then return nil end
+            i = i + 1
+        end
+    end
+    parse_value = function()
+        skip()
+        local c = text:sub(i, i)
+        if c == '"' then return parse_string()
+        elseif c == "{" then return parse_object()
+        elseif c == "[" then return parse_array()
+        elseif text:sub(i, i + 3) == "true" then i = i + 4; return true
+        elseif text:sub(i, i + 4) == "false" then i = i + 5; return false
+        elseif text:sub(i, i + 3) == "null" then i = i + 4; return JSON_NULL
+        else
+            local num = text:match("^-?%d+%.?%d*[eE]?[+-]?%d*", i)
+            if not num or num == "" then return nil end
+            local v = tonumber(num)
+            if not v then return nil end
+            i = i + #num
+            return v
+        end
+    end
+    local val = parse_value()
+    if val == nil then return nil end
+    skip()
+    if i <= n then return nil end
+    return val
+end
+
+local function layout_signature(doc)
+    if type(doc) ~= "table" or type(doc.layout) ~= "table" then return nil end
+    for k in pairs(doc) do
+        if k ~= "centerAnchor" and k ~= "layout" and k ~= "position" and k ~= "transparent" then
+            return nil
+        end
+    end
+    if doc.centerAnchor ~= nil and type(doc.centerAnchor) ~= "string" then return nil end
+    if doc.position ~= nil and type(doc.position) ~= "string" then return nil end
+    if doc.transparent ~= nil and type(doc.transparent) ~= "boolean" then return nil end
+    for k in pairs(doc.layout) do
+        if k ~= "left" and k ~= "center" and k ~= "right" then return nil end
+    end
+    local groups = {}
+    for _, name in ipairs({ "left", "center", "right" }) do
+        local entries = doc.layout[name]
+        if entries == nil then
+            groups[#groups + 1] = ""
+        elseif type(entries) ~= "table" then
+            return nil
+        else
+            local ids = {}
+            for idx, entry in ipairs(entries) do
+                if type(entry) ~= "table" or type(entry.id) ~= "string" then return nil end
+                for ek in pairs(entry) do
+                    if ek ~= "id" then return nil end
+                end
+                ids[idx] = entry.id
+            end
+            for ek in pairs(entries) do
+                if type(ek) ~= "number" or ek < 1 or ek > #ids then return nil end
+            end
+            groups[#groups + 1] = table.concat(ids, ",")
+        end
+    end
+    return (doc.centerAnchor or "") .. "|" .. table.concat(groups, "|")
+end
+
+local function json_string(s)
+    return '"' .. s:gsub('[\\"\b\f\n\r\t]', {
+        ["\\"] = "\\\\", ['"'] = '\\"', ["\b"] = "\\b",
+        ["\f"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
+    }) .. '"'
+end
+
+local function merge_user_layout_fields(stock_text, cur_doc)
+    local extras = {}
+    if type(cur_doc.position) == "string" then
+        extras[#extras + 1] = '"position": ' .. json_string(cur_doc.position)
+    end
+    if type(cur_doc.transparent) == "boolean" then
+        extras[#extras + 1] = '"transparent": ' .. (cur_doc.transparent and "true" or "false")
+    end
+    if #extras == 0 then return stock_text end
+    local head, rest = stock_text:match("^(%s*{%s*\n)(.*)$")
+    if head then
+        local indent = rest:match("^([ \t]+)") or "  "
+        local lines = {}
+        for _, field in ipairs(extras) do
+            lines[#lines + 1] = indent .. field .. ",\n"
+        end
+        return head .. table.concat(lines) .. rest
+    end
+    local chead, crest = stock_text:match("^(%s*{)(.*)$")
+    if chead then
+        return chead .. table.concat(extras, ", ") .. ", " .. crest
+    end
+    return stock_text
+end
+
+local function write_atomic(target, contents, replace)
+    local parent = dirname(target)
+    local ok, err = mkdirp(parent, tonumber("700", 8))
+    if not ok then error(err, 0) end
+    local tmpl_str = parent .. "/.tamlinux-default-XXXXXX"
+    local tmpl = ffi.new("char[?]", #tmpl_str + 1, tmpl_str)
+    local fd = C.mkstemp(tmpl)
+    if fd < 0 then
+        error("mkstemp failed: " .. ffi.string(C.strerror(ffi.errno())), 0)
+    end
+    local temp_path = ffi.string(tmpl)
+    local moved = false
+    local w_ok, w_err = pcall(function()
+        local wrote, err2 = write_all(fd, contents)
+        if not wrote then error("write failed: " .. err2, 0) end
+        if C.fsync(fd) ~= 0 then
+            error("fsync failed: " .. ffi.string(C.strerror(ffi.errno())), 0)
+        end
+        C.close(fd)
+        fd = -1
+        if replace then
+            if C.rename(temp_path, target) ~= 0 then
+                error("rename failed: " .. ffi.string(C.strerror(ffi.errno())), 0)
+            end
+            moved = true
+        elseif C.link(temp_path, target) ~= 0 then
+            local lerr = ffi.errno()
+            if lerr ~= EEXIST then
+                error("link failed: " .. ffi.string(C.strerror(lerr)), 0)
+            end
+        end
+    end)
+    if fd >= 0 then C.close(fd) end
+    if not moved then C.unlink(temp_path) end
+    if not w_ok then error(w_err, 0) end
+end
+
+local function record_stock_signature(sig_path, sig)
+    if not sig_path or not sig then return end
+    local existing = read_file(sig_path)
+    if existing and existing:gsub("%s+$", "") == sig then return end
+    pcall(write_atomic, sig_path, sig .. "\n", true)
+end
+
 function M.initialize_defaults(env)
     if (not env.HOME or env.HOME == "") and (not env.XDG_CONFIG_HOME or env.XDG_CONFIG_HOME == "") then
         error("HOME or XDG_CONFIG_HOME is required for mutable defaults", 0)
@@ -223,54 +457,42 @@ function M.initialize_defaults(env)
     local config = M.config_home(env) .. "/tamlinux/shell"
     local layout = (env.TAMLINUX_BAR_LAYOUT and env.TAMLINUX_BAR_LAYOUT ~= "")
         and env.TAMLINUX_BAR_LAYOUT or (config .. "/layout.json")
-    local defaults = {
-        { config .. "/settings.json", '{"version": 1, "entries": {}}\n' },
-        { layout, nil },
-    }
-    for _, item in ipairs(defaults) do
-        if item[1]:sub(1, 1) ~= "/" then
+    local settings = config .. "/settings.json"
+    for _, target in ipairs({ settings, layout }) do
+        if target:sub(1, 1) ~= "/" then
             error("Mutable default destinations must be absolute", 0)
         end
     end
-    for _, item in ipairs(defaults) do
-        local target, contents = item[1], item[2]
-        if not exists_or_symlink(target) then
-            if contents == nil then
-                local src = M.default_layout(env)
-                local data, err = read_file(src)
-                if not data then
-                    error("unable to read default dock layout " .. src .. ": " .. tostring(err), 0)
+    if not exists_or_symlink(settings) then
+        write_atomic(settings, '{"version": 1, "entries": {}}\n', false)
+    end
+    local state = M.state_home(env)
+    local sig_path = state and (state .. "/tamlinux/shell/stock-layout.sig") or nil
+    if not exists_or_symlink(layout) then
+        local src = M.default_layout(env)
+        local data, err = read_file(src)
+        if not data then
+            error("unable to read default dock layout " .. src .. ": " .. tostring(err), 0)
+        end
+        write_atomic(layout, data, false)
+        record_stock_signature(sig_path, layout_signature(parse_json(data)))
+    elseif not is_symlink(layout) then
+        local stock_text = read_file(M.default_layout(env))
+        local stock_sig = stock_text and layout_signature(parse_json(stock_text)) or nil
+        local cur_text = read_file(layout)
+        local cur_doc = cur_text and parse_json(cur_text) or nil
+        local cur_sig = cur_doc and layout_signature(cur_doc) or nil
+        if stock_sig and cur_sig then
+            if cur_sig == stock_sig then
+                record_stock_signature(sig_path, stock_sig)
+            else
+                local saved = sig_path and read_file(sig_path) or nil
+                local saved_sig = saved and saved:gsub("%s+$", "") or nil
+                if KNOWN_STOCK_SIGNATURES[cur_sig] or (saved_sig and saved_sig == cur_sig) then
+                    write_atomic(layout, merge_user_layout_fields(stock_text, cur_doc), true)
+                    record_stock_signature(sig_path, stock_sig)
                 end
-                contents = data
             end
-            local parent = dirname(target)
-            local ok, err = mkdirp(parent, tonumber("700", 8))
-            if not ok then error(err, 0) end
-            local tmpl_str = parent .. "/.tamlinux-default-XXXXXX"
-            local tmpl = ffi.new("char[?]", #tmpl_str + 1, tmpl_str)
-            local fd = C.mkstemp(tmpl)
-            if fd < 0 then
-                error("mkstemp failed: " .. ffi.string(C.strerror(ffi.errno())), 0)
-            end
-            local temp_path = ffi.string(tmpl)
-            local w_ok, w_err = pcall(function()
-                local wrote, err2 = write_all(fd, contents)
-                if not wrote then error("write failed: " .. err2, 0) end
-                if C.fsync(fd) ~= 0 then
-                    error("fsync failed: " .. ffi.string(C.strerror(ffi.errno())), 0)
-                end
-                C.close(fd)
-                fd = -1
-                if C.link(temp_path, target) ~= 0 then
-                    local lerr = ffi.errno()
-                    if lerr ~= EEXIST then
-                        error("link failed: " .. ffi.string(C.strerror(lerr)), 0)
-                    end
-                end
-            end)
-            if fd >= 0 then C.close(fd) end
-            C.unlink(temp_path)
-            if not w_ok then error(w_err, 0) end
         end
     end
 end

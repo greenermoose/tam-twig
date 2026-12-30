@@ -261,3 +261,85 @@ T("source version and missing metadata", function()
   H.eq(before, "unknown")
   H.eq(after, "0.4.4-a")
 end)
+
+T("initialize_defaults upgrades unmodified stock layouts and preserves customizations", function()
+  local pre_glance = [[{
+  "centerAnchor": "fred.clock",
+  "layout": {
+    "left": [
+      { "id": "fred.workspaces" }
+    ],
+    "center": [
+      { "id": "tamlinux.indicators" },
+      { "id": "fred.tamversion" },
+      { "id": "fred.clock" },
+      { "id": "tamlinux.keyboard-layout" },
+      { "id": "fred.weather" },
+      { "id": "fred.tides" }
+    ],
+    "right": [
+      { "id": "tamlinux.tray" },
+      { "id": "tamlinux.notifications" },
+      { "id": "fred.agents" },
+      { "id": "tamlinux.bluetooth" },
+      { "id": "tamlinux.network" },
+      { "id": "tamlinux.audio" },
+      { "id": "fred.keyboard" },
+      { "id": "fred.monitor" },
+      { "id": "fred.sysinfo" }
+    ]
+  }
+}
+]]
+  local stock = H.read(ROOT .. "/data/dock-layout.json")
+
+  -- 1. Pre-Glance stock layout is upgraded to current stock layout.
+  local tmp = H.tmpdir("host-upgrade-stock")
+  local layout = tmp .. "/.config/tamlinux/shell/layout.json"
+  H.mkdirp(tmp .. "/.config/tamlinux/shell")
+  H.write(layout, pre_glance)
+  dock_start.initialize_defaults({ HOME = tmp })
+  H.eq(H.read(layout), stock)
+
+  -- 2. Pre-Glance stock layout with dragged edge / transparency keeps those fields.
+  local tmp_edge = H.tmpdir("host-upgrade-edge")
+  local layout_edge = tmp_edge .. "/.config/tamlinux/shell/layout.json"
+  H.mkdirp(tmp_edge .. "/.config/tamlinux/shell")
+  H.write(layout_edge, pre_glance:gsub("^{", '{\n  "position": "bottom",\n  "transparent": true,'))
+  dock_start.initialize_defaults({ HOME = tmp_edge })
+  local upgraded = H.json_decode(H.read(layout_edge))
+  H.eq(upgraded.position, "bottom")
+  H.eq(upgraded.transparent, true)
+  H.eq(upgraded.layout, H.json_decode(stock).layout)
+
+  -- 3. Future stock layout changes upgrade via the recorded stock signature.
+  local tmp_future = H.tmpdir("host-upgrade-future")
+  local v1 = tmp_future .. "/stock-v1.json"
+  local v2 = tmp_future .. "/stock-v2.json"
+  H.write(v1, '{"centerAnchor":"fred.clock","layout":{"left":[{"id":"fred.workspaces"}],"center":[{"id":"fred.clock"}],"right":[{"id":"tamlinux.system"}]}}\n')
+  H.write(v2, '{"centerAnchor":"fred.clock","layout":{"left":[{"id":"fred.workspaces"}],"center":[{"id":"fred.clock"},{"id":"fred.weather"}],"right":[{"id":"tamlinux.system"}]}}\n')
+  dock_start.initialize_defaults({ HOME = tmp_future, TAMLINUX_DEFAULT_BAR_LAYOUT = v1 })
+  local layout_future = tmp_future .. "/.config/tamlinux/shell/layout.json"
+  H.eq(H.read(layout_future), H.read(v1))
+  dock_start.initialize_defaults({ HOME = tmp_future, TAMLINUX_DEFAULT_BAR_LAYOUT = v2 })
+  H.eq(H.read(layout_future), H.read(v2))
+
+  -- 4. Custom widget layouts are never overwritten.
+  local tmp_custom = H.tmpdir("host-upgrade-custom")
+  local layout_custom = tmp_custom .. "/.config/tamlinux/shell/layout.json"
+  H.mkdirp(tmp_custom .. "/.config/tamlinux/shell")
+  local custom = '{"centerAnchor":"fred.clock","layout":{"left":[],"center":[{"id":"fred.clock"}],"right":[{"id":"fred.agents"}]}}\n'
+  H.write(layout_custom, custom)
+  dock_start.initialize_defaults({ HOME = tmp_custom })
+  H.eq(H.read(layout_custom), custom)
+
+  -- 5. Symlinked layouts are never overwritten.
+  local tmp_link = H.tmpdir("host-upgrade-link")
+  local target_file = tmp_link .. "/dotfiles-layout.json"
+  local layout_link = tmp_link .. "/.config/tamlinux/shell/layout.json"
+  H.mkdirp(tmp_link .. "/.config/tamlinux/shell")
+  H.write(target_file, pre_glance)
+  H.symlink(target_file, layout_link)
+  dock_start.initialize_defaults({ HOME = tmp_link })
+  H.eq(H.read(target_file), pre_glance)
+end)
