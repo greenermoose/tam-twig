@@ -103,6 +103,7 @@ SOURCES = src/about-text.c src/about-panel.c src/app-launch.c src/launch-notice.
   src/dock-bus.c src/network-bus.c src/main.c src/dock-util.c src/bar-widgets.c \
   src/go-menu.c src/quicklaunch-panel.c src/menu-control.c src/menu-model.c src/menu-runtime.c \
   src/menu-prompt.c src/version-widget.c src/components-panel.c src/system-panel.c \
+  src/sysinfo-summary.c \
   src/clock-widget.c src/keyboard-widget.c src/keyboard-board.c src/applet.c \
   src/network-widget.c src/bluetooth-widget.c src/audio-widget.c src/display-widget.c \
   src/tray-widget.c src/power-widget.c src/disk-speedtest-panel.c \
@@ -188,7 +189,7 @@ build/test-keyboard: tests/keyboard-widget.c src/keyboard-widget.c src/keyboard-
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(WIDGET_COMMON) $(LDLIBS)
 
 build/test-keyboard-board: tests/keyboard-board.c build/dock/keyboard-board.o build/dock/keyboard-layout.o \
-  src/kb-private.h $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
+  build/dock/keyboard-widget.o src/kb-private.h $(WIDGET_COMMON) $(ATOM_LIBS) $(LIBTAM_LIB)
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(LDLIBS)
 

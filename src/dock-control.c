@@ -406,6 +406,17 @@ bool handle_shell_cmd(const char *focused, int argc,
 		g_strlcpy(reply, out->str, reply_size);
 		return true;
 	}
+	if (strcmp(method, "systemFilter") == 0 && (argc == 1 || argc == 2)) {
+		if (!system_panel_open()) {
+			g_strlcpy(reply, "closed", reply_size);
+			return true;
+		}
+		system_panel_filter(argc == 2 ? argv[1] : "");
+		g_autoptr(GString) out = g_string_new(NULL);
+		system_panel_report(out);
+		g_strlcpy(reply, out->str, reply_size);
+		return true;
+	}
 	if (strcmp(method, "systemPick") == 0 && argc == 2) {
 		if (system_panel_open() && !system_panel_lists(argv[1])) {
 			g_strlcpy(reply, "absent", reply_size);

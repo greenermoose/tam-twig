@@ -17,6 +17,7 @@
 #include "tray-widget.h"
 #include "notify-panel.h"
 #include "notify-server.h"
+#include "sysinfo-summary.h"
 #include "version-widget.h"
 
 static const char recording_route[] = "trigger.capture.screenrecord";
@@ -313,11 +314,7 @@ static void show_keys(atom_widget *button, void *data)
 
 static bool keyboard_page(struct dock *dock, atom_widget *col)
 {
-	atom_style(atom_label_add(col, "Keyboard"), "title");
-	if (!keyboard_layout_visible())
-		atom_style(atom_label_add(col, "One layout is set up."), "muted");
-	return keyboard_layout_add(col, true) &&
-		dock_button_add(col, "Show the keys and their shortcuts", show_keys, dock);
+	return keyboard_summary_panel(col, show_keys, dock);
 }
 
 /* The panel of an item on the gear's page, unless an applet draws it. */
@@ -348,6 +345,10 @@ static bool fill_system_rail_item(atom_widget *col, enum system_item item, void 
 {
 	struct dock *dock = data;
 	dock->picked = item;
+	if (item == SYSTEM_SYSINFO) {
+		size_t packed = (size_t)(dock - docks) * SYSTEM_ITEMS + (size_t)item;
+		return sysinfo_summary_panel(col, open_applet_button, GSIZE_TO_POINTER(packed));
+	}
 	const int applet = system_item_applet(item);
 	if (applet < 0)
 		return fill_system_item(dock, col, item);
@@ -442,7 +443,7 @@ void show_system(struct dock *dock)
 		return;
 	}
 	bool extra[SYSTEM_ITEMS] = {0};
-	for (size_t i = SYSTEM_WEATHER; i < SYSTEM_ABOUT; i++)
+	for (size_t i = SYSTEM_WEATHER; i < SYSTEM_ITEMS; i++)
 		extra[i] = left_the_bar(dock, applet_id(system_item_applet(i)));
 
 	GArray *displaced = g_array_new(FALSE, FALSE, sizeof(struct system_extra));
@@ -498,7 +499,11 @@ void show_system(struct dock *dock)
 	const int height = (int)CLAMP(room, 240, SYSTEM_HEIGHT);
 	size_card(dock, width, height);
 
-	atom_widget *hdr = panel_page_header(col, dock, false, "Settings");
+	const char *host = dock_hostname();
+	g_autofree char *title = *host
+		? g_strdup_printf("Settings for %s", host)
+		: g_strdup("Settings");
+	atom_widget *hdr = panel_page_header(col, dock, false, title);
 	atom_widget *close_btn = atom_panel_header_close_get(hdr);
 	atom_widget *footer = NULL;
 	bool ok = hdr && system_panel(col, width, height, extra,

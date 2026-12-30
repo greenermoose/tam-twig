@@ -8,8 +8,8 @@ local S = T.suite("bar-fit")
 
 local STOCK = P.read(here .. "/../data/dock-layout.json")
 local NEVER_LEAVES = { "workspaces", "go", "clock", "version", "system" }
-local CONTROLS = { "Network", "Bluetooth", "Sound", "Keyboard", "Display", "Notifications",
-    "Tray icons", "Battery", "About" }
+local CONTROLS = { "About this computer", "Network", "Bluetooth", "Sound", "Display",
+    "Battery", "Keyboard", "Notifications", "Tray icons" }
 local WIDGETS = { "weather", "tides", "agents", "sysinfo", "network", "bluetooth", "audio",
     "display", "tray", "power" }
 
@@ -92,7 +92,9 @@ for _, size in ipairs(sizes) do
                 local page = h.page()
                 h.wait("the gear is not marked", function() return h.shell("selected") == "HEADLESS-1=system" end)
                 for _, name in ipairs(CONTROLS) do T.contains(page, ", " .. name .. ", ") end
-                T.ok(page:find(", About, $") ~= nil, "About must be last in" .. page)
+                T.ok(page:find("^, About this computer, ") ~= nil, "About this computer must be first in" .. page)
+                T.ok(page:find("^, About this computer, System information, ") ~= nil,
+                    "System information follows About this computer in" .. page)
                 for name, id in pairs(applets) do
                     T.eq(page:find(", " .. name .. ", ", 1, true) ~= nil, not h.has(id), name .. " in" .. page)
                 end
@@ -170,10 +172,17 @@ if not arg[2] then
             T.ok(not h.has("fred.weather"))
             local page = h.page()
             T.contains(page, ", Network, ")
-            T.contains(page, ", About, ")
+            T.contains(page, ", About this computer, ")
+            T.ok(page:find("^, About this computer, ") ~= nil, "About this computer must be first in" .. page)
             T.eq(page:find("System information", 1, true), nil)
             T.eq(h.shell("systemPick", "Display"), "page")
-            T.eq(h.shell("systemPick", "About"), "page")
+            T.eq(h.shell("systemPick", "About this computer"), "page")
+            -- Find input filters by section name and keywords, and clears cleanly.
+            T.eq(h.shell("systemFilter", "volume"), "Sound")
+            T.eq(h.shell("systemFilter", "wifi"), "Network")
+            T.eq(h.shell("systemFilter", "hostname"), "About this computer")
+            T.eq(h.shell("systemFilter", "zzz-no-match"), "")
+            T.contains(", " .. h.shell("systemFilter") .. ", ", ", About this computer, ")
         end)
     end)
 

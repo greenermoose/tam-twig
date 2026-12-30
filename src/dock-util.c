@@ -118,3 +118,22 @@ char *dock_tam_pane(void)
 		return strdup(pane);
 	return dock_tam_helper("tam-pane");
 }
+
+const char *dock_hostname(void)
+{
+	static char host[256];
+	static bool loaded;
+	if (!loaded) {
+		loaded = true;
+		if (gethostname(host, sizeof(host) - 1) != 0)
+			host[0] = '\0';
+		host[sizeof(host) - 1] = '\0';
+		size_t n = strlen(host);
+		while (n > 0 && (host[n - 1] == '\n' || host[n - 1] == '\r' ||
+		    host[n - 1] == ' ' || host[n - 1] == '\t'))
+			host[--n] = '\0';
+		if (strcmp(host, "(none)") == 0)
+			host[0] = '\0';
+	}
+	return host;
+}

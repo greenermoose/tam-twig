@@ -36,5 +36,7 @@ char *dock_tam_helper(const char *command);
 char *dock_applet_program(void);
 /* The tam-pane binary matching the running compositor (TAM_PANE_BIN first). */
 char *dock_tam_pane(void);
+/* Host name from gethostname(2), or "" if unavailable. */
+const char *dock_hostname(void);
 
 #endif

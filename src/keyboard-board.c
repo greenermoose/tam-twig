@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kb-private.h"
+#include "keyboard-widget.h"
 
 struct kb_state kb;
 
 static void update_results(void);
 static void update_orphans(void);
+static void update_summary_shortcuts(void);
 
 static void binds_done(tam_exec_result_t *res, void *data)
 {
@@ -20,6 +22,7 @@ static void binds_done(tam_exec_result_t *res, void *data)
 		if (kb.open_panel->canvas)
 			atom_canvas_redraw(kb.open_panel->canvas);
 	}
+	update_summary_shortcuts();
 }
 
 static void fetch_binds(void)
@@ -807,5 +810,172 @@ bool keyboard_board_panel(atom_widget *parent, atom_widget *win,
 
 	if (atom_main_loop())
 		view->led_timer = atom_loop_timer(atom_main_loop(), KB_LED_POLL_MS, led_tick, NULL);
+	return true;
+}
+
+/* ---------- Settings right-pane summary ---------- */
+
+static struct {
+	atom_widget *root;
+	atom_widget *count_label;
+	atom_widget *shortcuts_host;
+	atom_widget *shortcuts_box;
+} kb_summary;
+
+static void kb_summary_destroyed(atom_widget *w, void *data)
+{
+	(void)data;
+	if (kb_summary.root == w)
+		memset(&kb_summary, 0, sizeof(kb_summary));
+}
+
+static void kb_summary_row(atom_widget *parent, const char *key, const char *value)
+{
+	atom_widget *row = atom_box_add(parent, ATOM_HORIZONTAL);
+	if (!row)
+		return;
+	atom_box_padding_set(row, 0);
+	atom_box_spacing_set(row, 8);
+	atom_widget *k = atom_label_add(row, key);
+	if (k) {
+		atom_style(k, "muted");
+		atom_min_size(k, 110, 0);
+	}
+	atom_widget *v = atom_label_add(row, value ? value : "");
+	if (v) {
+		atom_style(v, "small");
+		atom_expand(v, 1, 0);
+	}
+}
+
+static void update_summary_shortcuts(void)
+{
+	if (!kb_summary.root || !kb_summary.shortcuts_host)
+		return;
+	if (kb_summary.count_label) {
+		g_autofree char *text = kb.binds_loaded
+			? g_strdup_printf("%zu shortcuts bound", kb.bind_count)
+			: g_strdup("Loading shortcuts...");
+		atom_label_text_set(kb_summary.count_label, text);
+	}
+	atom_del(kb_summary.shortcuts_box);
+	kb_summary.shortcuts_box = NULL;
+
+	atom_widget *box = atom_box_add(kb_summary.shortcuts_host, ATOM_VERTICAL);
+	if (!box)
+		return;
+	atom_box_padding_set(box, 0);
+	atom_box_spacing_set(box, 3);
+	kb_summary.shortcuts_box = box;
+
+	if (!kb.binds_loaded) {
+		atom_widget *wait = atom_label_add(box, "Reading compositor keybindings...");
+		if (wait)
+			atom_style(wait, "muted");
+		return;
+	}
+	if (kb.bind_count == 0) {
+		atom_widget *none = atom_label_add(box, "No compositor shortcuts reported.");
+		if (none)
+			atom_style(none, "muted");
+		return;
+	}
+
+	/* Prefer Meta+ shortcuts with descriptions so the preview is immediately useful. */
+	size_t shown = 0;
+	for (int pass = 0; pass < 2 && shown < 8; pass++) {
+		for (size_t i = 0; i < kb.bind_count && shown < 8; i++) {
+			const struct kb_bind *b = &kb.binds[i];
+			bool preferred = b->desc[0] && g_str_has_prefix(b->chord, "Meta+");
+			if ((pass == 0) != preferred)
+				continue;
+			const char *what = b->desc[0] ? b->desc : b->action;
+			kb_summary_row(box, b->chord, what);
+			shown++;
+		}
+	}
+}
+
+bool keyboard_summary_panel(atom_widget *col, atom_cb open_explorer_cb,
+	void *cb_data)
+{
+	if (!col)
+		return false;
+	kb_detect_device();
+	if (kb.cur_board.cell_count == 0)
+		kb_resolve_and_load_board(&kb.cur_board);
+	if (!kb.binds_loaded)
+		fetch_binds();
+
+	atom_widget *root = atom_box_add(col, ATOM_VERTICAL);
+	if (!root || atom_on(root, ATOM_DESTROY, kb_summary_destroyed, NULL) != 0) {
+		atom_del(root);
+		return false;
+	}
+	atom_box_padding_set(root, 0);
+	atom_box_spacing_set(root, 8);
+	atom_expand(root, 1, 0);
+
+	memset(&kb_summary, 0, sizeof(kb_summary));
+	kb_summary.root = root;
+
+	g_autofree char *title_s = kb.has_dev
+		? g_strdup_printf("%s \xc2\xb7 %s", kb.cur_dev.short_name, kb.cur_dev.bus_label)
+		: g_strdup("Keyboard");
+	atom_style(atom_label_add(root, title_s), "title");
+
+	const char *board_name = kb.cur_board.layout_name[0]
+		? kb.cur_board.layout_name
+		: (kb.cur_board.layout_id[0] ? kb.cur_board.layout_id : "pc104");
+	g_autofree char *sub_s = g_strdup_printf("Board profile: %s%s", board_name,
+		kb.cur_board.exact ? " (exact)" : "");
+	atom_style(atom_label_add(root, sub_s), "small");
+
+	/* Status & layout card */
+	atom_widget *card = atom_box_add(root, ATOM_VERTICAL);
+	if (card) {
+		atom_style(card, "card");
+		atom_box_padding_set(card, 8);
+		atom_box_spacing_set(card, 4);
+		if (keyboard_layout_visible()) {
+			keyboard_layout_add(card, true);
+		} else {
+			kb_summary_row(card, "Layout", "Single layout configured");
+		}
+		if (kb.has_dev && kb.cur_dev.has_leds) {
+			bool caps = kb_read_led(kb.cur_dev.event_idx, "capslock");
+			bool num = kb_read_led(kb.cur_dev.event_idx, "numlock");
+			g_autofree char *leds = g_strdup_printf("Caps Lock %s \xc2\xb7 Num Lock %s",
+				caps ? "on" : "off", num ? "on" : "off");
+			kb_summary_row(card, "Indicators", leds);
+		}
+		atom_widget *cnt_row = atom_box_add(card, ATOM_HORIZONTAL);
+		if (cnt_row) {
+			atom_box_padding_set(cnt_row, 0);
+			atom_box_spacing_set(cnt_row, 8);
+			atom_widget *k = atom_label_add(cnt_row, "Shortcuts");
+			if (k) {
+				atom_style(k, "muted");
+				atom_min_size(k, 110, 0);
+			}
+			kb_summary.count_label = atom_label_add(cnt_row, "");
+			if (kb_summary.count_label)
+				atom_style(kb_summary.count_label, "small");
+		}
+	}
+
+	/* Common shortcuts preview */
+	atom_widget *sh_hdr = atom_label_add(root, "COMMON SHORTCUTS");
+	if (sh_hdr)
+		atom_style(sh_hdr, "heading");
+	kb_summary.shortcuts_host = atom_box_add(root, ATOM_VERTICAL);
+	if (kb_summary.shortcuts_host) {
+		atom_box_padding_set(kb_summary.shortcuts_host, 0);
+		atom_box_spacing_set(kb_summary.shortcuts_host, 0);
+	}
+	update_summary_shortcuts();
+
+	if (open_explorer_cb)
+		dock_button_add(root, "Open Keyboard Explorer", open_explorer_cb, cb_data);
 	return true;
 }
