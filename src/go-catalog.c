@@ -77,16 +77,41 @@ static const char *go_leaf(const char *id)
 	return dot ? dot + 1 : id;
 }
 
-/* Quick Launch lists some power actions a second time; here they live in System. */
+/* Quick Launch lists some power actions a second time; by default they live in System,
+ * unless the user explicitly sets "hidden": false on the entry. */
 static bool go_power_copy(const char *id)
 {
-	static const char *const names[] = { "lock", "suspend", "logout", "reboot", "shutdown", NULL };
-	return g_str_has_prefix(id, "quicklaunch.") && g_strv_contains(names, go_leaf(id));
+	return menu_quicklaunch_power_copy(id);
 }
 
 bool go_quicklaunch_shown(const char *id)
 {
+	tam_jtree *row = go_member(go_catalog_rows(), id);
+	tam_jtree *hidden = go_member(row, "hidden");
+	if (tam_jtree_is_type(hidden, TAM_JTREE_BOOL))
+		return !tam_jtree_get_boolean(hidden) && go_shown(id);
 	return go_shown(id) && !go_power_copy(id);
+}
+
+char *go_quicklaunch_hidden_reason(const char *id)
+{
+	tam_jtree *row = go_member(go_catalog_rows(), id);
+	if (!row)
+		return NULL;
+	tam_jtree *hidden = go_member(row, "hidden");
+	if (tam_jtree_is_type(hidden, TAM_JTREE_BOOL) && tam_jtree_get_boolean(hidden))
+		return g_strdup("Hidden manually.");
+	bool explicitly_shown = tam_jtree_is_type(hidden, TAM_JTREE_BOOL) &&
+		!tam_jtree_get_boolean(hidden);
+	if (!explicitly_shown && go_power_copy(id))
+		return g_strdup("Hidden automatically: duplicate of System menu item.");
+	if (!go_shown(id)) {
+		const char *when = go_jstr(row, "when");
+		if (*when)
+			return g_strdup_printf("Hidden by rule: when check failed (%s).", when);
+		return g_strdup("Hidden by menu rule.");
+	}
+	return NULL;
 }
 
 /* Ask first: these end the session. */
@@ -132,9 +157,17 @@ struct go_row *go_add_menu(GPtrArray *rows, const char *id, const char *where)
 {
 	tam_jtree *item = go_member(go_catalog_rows(), id);
 	const char *desktop = go_jstr(item, "desktop");
-	bool action = *go_jstr(item, "action") || *desktop;
+	const char *program = go_jstr(item, "program");
+	bool action = *go_jstr(item, "action") || *desktop || *program;
+	g_autofree char *ws_hint = NULL;
+	tam_jtree *ws = go_member(item, "workspace");
+	if ((!where || !*where) && tam_jtree_is_type(ws, TAM_JTREE_INT)) {
+		int64_t tag = tam_jtree_get_int64(ws);
+		if (tag >= 1 && tag <= 9)
+			ws_hint = g_strdup_printf("WS %" G_GINT64_FORMAT, tag);
+	}
 	struct go_row *row = go_add(rows, action ? GO_ACTION : GO_ROUTE, id,
-		go_jstr(item, "label"), where);
+		go_jstr(item, "label"), ws_hint ? ws_hint : where);
 	row->checked = menu_runtime_checked(id);
 	/* A glyph of a font the dock does not load would be an empty box. */
 	if (!*go_jstr(item, "iconFont"))
@@ -303,7 +336,8 @@ void go_add_flat(GPtrArray *rows, const char *route, const char *heading, int de
 	bool headed = !*heading;
 	tam_jtree_object_foreach(menu_data, id, item) {
 		if (strcmp(go_jstr(item, "parent"), route) || !go_shown(id) || go_power_copy(id) ||
-		    (!*go_jstr(item, "action") && !*go_jstr(item, "desktop") && !*go_jstr(item, "provider")))
+		    (!*go_jstr(item, "action") && !*go_jstr(item, "desktop") &&
+		     !*go_jstr(item, "program") && !*go_jstr(item, "provider")))
 			continue;
 		if (!headed)
 			go_add(rows, GO_HEADING, "", heading, "");
@@ -314,7 +348,8 @@ void go_add_flat(GPtrArray *rows, const char *route, const char *heading, int de
 		return;
 	tam_jtree_object_foreach(menu_data, id, item) {
 		if (strcmp(go_jstr(item, "parent"), route) || !go_shown(id) ||
-		    *go_jstr(item, "action") || *go_jstr(item, "desktop") || *go_jstr(item, "provider"))
+		    *go_jstr(item, "action") || *go_jstr(item, "desktop") ||
+		    *go_jstr(item, "program") || *go_jstr(item, "provider"))
 			continue;
 		g_autofree char *name = *heading ?
 			g_strdup_printf("%s › %s", heading, go_jstr(item, "label")) :
@@ -393,20 +428,22 @@ void go_add_found(GPtrArray *rows, const char *query)
 		struct go_app *app = g_ptr_array_index(go.apps, i);
 		int score = go_score(app->label, app->words, query);
 		if (score >= 0)
-			go_add_app(rows, app, "Program")->score = score * 4;
+			go_add_app(rows, app, "Program")->score = score * 4 + 1;
 	}
 	if (menu_data) {
 		tam_jtree_object_foreach(menu_data, id, item) {
-			if (!strcmp(id, "root") || !strcmp(id, "start") || !go_shown(id) ||
-			    go_power_copy(id) || !strcmp(go_jstr(item, "provider"), "apps"))
+			if (!strcmp(id, "root") || !strcmp(id, "start") ||
+			    !(g_str_has_prefix(id, "quicklaunch.") ? go_quicklaunch_shown(id) : go_shown(id)) ||
+			    !strcmp(go_jstr(item, "provider"), "apps"))
 				continue;
-			bool route = !*go_jstr(item, "action") && !*go_jstr(item, "desktop");
+			bool route = !*go_jstr(item, "action") && !*go_jstr(item, "desktop") &&
+				!*go_jstr(item, "program");
 			g_autofree char *path = go_path(id);
 			g_autofree char *words = go_words(item, id, path);
 			int score = go_score(go_jstr(item, "label"), words, query);
 			if (score >= 0)
 				go_add_menu(rows, id, *path ? path : go_hint(id))->score =
-					score * 4 + (g_str_has_prefix(id, "quicklaunch.") ? 1 : route ? 3 : 2);
+					score * 4 + (g_str_has_prefix(id, "quicklaunch.") ? 0 : route ? 3 : 2);
 		}
 	}
 	g_ptr_array_sort(rows, go_compare); /* stable: equals keep their order */

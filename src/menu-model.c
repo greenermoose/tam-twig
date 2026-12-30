@@ -11,7 +11,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { FILE_BYTES = 262144, MAX_ROWS = 2048, MAX_DEPTH = 32 };
+enum {
+	FILE_BYTES = 262144,
+	MAX_ROWS = 2048,
+	MAX_DEPTH = 32,
+	MAX_FLAGS = 128,
+	MAX_ENV = 64,
+	FIELD_LIMIT = 4096,
+};
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(tam_jtree, tam_jtree_put)
 
@@ -121,11 +128,43 @@ bool menu_desktop_id(const char *id)
 		g_str_has_suffix(id, ".desktop") && strlen(id) > strlen(".desktop");
 }
 
+bool menu_quicklaunch_power_copy(const char *id)
+{
+	static const char *const names[] = { "lock", "suspend", "logout", "reboot", "shutdown", NULL };
+	if (!id || !g_str_has_prefix(id, "quicklaunch."))
+		return false;
+	const char *dot = strrchr(id, '.');
+	return g_strv_contains(names, dot ? dot + 1 : id);
+}
+
+bool menu_valid_env_name(const char *name, size_t len)
+{
+	if (!name || !len || len > 256)
+		return false;
+	if (!(g_ascii_isalpha(name[0]) || name[0] == '_'))
+		return false;
+	for (size_t i = 1; i < len; i++)
+		if (!(g_ascii_isalnum(name[i]) || name[i] == '_'))
+			return false;
+	return true;
+}
+
+bool menu_valid_program(const char *path)
+{
+	if (!path || path[0] != '/' || strlen(path) > FIELD_LIMIT ||
+	    !g_utf8_validate(path, -1, NULL))
+		return false;
+	for (const unsigned char *p = (const unsigned char *)path; *p; p++)
+		if (*p < 0x20 || *p == 0x7f)
+			return false;
+	return true;
+}
+
 static bool valid_row(const char *id, tam_jtree *row)
 {
 	static const char *const fields[] = {
 		"parent", "icon", "iconFont", "label", "title", "target", "description",
-		"action", "desktop", "provider", "when", "checked", NULL
+		"action", "desktop", "program", "provider", "when", "checked", NULL
 	};
 	if (!valid_id(id) || !tam_jtree_is_type(row, TAM_JTREE_OBJECT))
 		return false;
@@ -140,7 +179,33 @@ static bool valid_row(const char *id, tam_jtree *row)
 		} else if (strcmp(field, "aliases") == 0) {
 			if (!valid_string(value, 256))
 				return false;
-		} else if (strcmp(field, "capture") == 0) {
+		} else if (strcmp(field, "flags") == 0) {
+			if (!tam_jtree_is_type(value, TAM_JTREE_ARRAY))
+				return false;
+			size_t count = tam_jtree_array_length(value);
+			if (count > MAX_FLAGS)
+				return false;
+			for (size_t i = 0; i < count; i++)
+				if (!valid_string(tam_jtree_array_get_idx(value, i), FIELD_LIMIT))
+					return false;
+		} else if (strcmp(field, "env") == 0) {
+			if (!tam_jtree_is_type(value, TAM_JTREE_OBJECT) ||
+			    tam_jtree_object_length(value) > MAX_ENV)
+				return false;
+			tam_jtree_object_foreach(value, ek, ev) {
+				if (!menu_valid_env_name(ek, strlen(ek)) || !valid_string(ev, FIELD_LIMIT))
+					return false;
+			}
+		} else if (strcmp(field, "workspace") == 0) {
+			if (!tam_jtree_is_type(value, TAM_JTREE_INT))
+				return false;
+			int64_t tag = tam_jtree_get_int64(value);
+			if (tag < 1 || tag > 9)
+				return false;
+		} else if (strcmp(field, "followWorkspace") == 0) {
+			if (strcmp(id, "quicklaunch") != 0 || !tam_jtree_is_type(value, TAM_JTREE_BOOL))
+				return false;
+		} else if (strcmp(field, "capture") == 0 || strcmp(field, "hidden") == 0) {
 			if (!tam_jtree_is_type(value, TAM_JTREE_BOOL))
 				return false;
 		} else if (!g_strv_contains(fields, field) || !valid_string(value, 16384)) {
@@ -149,10 +214,12 @@ static bool valid_row(const char *id, tam_jtree *row)
 	}
 	const char *parent = menu_string(row, "parent"), *target = menu_string(row, "target");
 	const char *desktop = menu_string(row, "desktop");
+	const char *program = menu_string(row, "program");
 	return (!*parent || valid_id(parent)) && (!*target || valid_id(target)) &&
 		(!*desktop || menu_desktop_id(desktop)) &&
+		(!*program || menu_valid_program(program)) &&
 		(*target != 0) + (*menu_string(row, "action") != 0) +
-		(*menu_string(row, "provider") != 0) + (*desktop != 0) <= 1;
+		(*menu_string(row, "provider") != 0) + (*desktop != 0) + (*program != 0) <= 1;
 }
 
 static tam_jtree *document_rows(tam_jtree *document)
@@ -272,7 +339,7 @@ static void copy_rows(tam_jtree *dst, tam_jtree *src, bool skip_quicklaunch)
 static bool is_menu(tam_jtree *row)
 {
 	return row && !*menu_string(row, "action") && !*menu_string(row, "target") &&
-		!*menu_string(row, "desktop");
+		!*menu_string(row, "desktop") && !*menu_string(row, "program");
 }
 
 static bool valid_tree(tam_jtree *rows)
@@ -399,17 +466,56 @@ static void materialize_shortcuts(tam_jtree *extension, tam_jtree *catalog)
 	}
 }
 
-const char *menu_model_save_shortcut(struct menu_model *model, unsigned revision,
-	const struct menu_shortcut_edit *edit)
+static const char *write_extension(struct menu_model *model, tam_jtree *doc,
+	tam_jtree *extension)
+{
+	g_autoptr(tam_jtree) merged = merge_rows(document_rows(model->defaults.document), extension);
+	if (!merged)
+		return "This change would break a menu link. Check which shortcuts use this menu.";
+	const char *json = tam_jtree_format(doc, TAM_JTREE_PRETTY);
+	if (!json || strlen(json) >= FILE_BYTES)
+		return "The menu extension is too large to save.";
+	g_autofree char *directory = g_path_get_dirname(model->extension.path);
+	if (!tam_fs_mkdir_p(directory, 0700))
+		return "Could not create the menu configuration folder.";
+	g_autofree char *lock_path = g_strconcat(model->extension.path, ".lock", NULL);
+	int lock = tam_fs_lock(lock_path, 0);
+	if (lock < 0)
+		return "Could not lock the menu extension. Check its permissions or try again.";
+	if (!source_current(&model->defaults) || !source_current(&model->extension)) {
+		tam_fs_unlock(lock);
+		return "The menu configuration changed during the save. Reopen the editor to try again.";
+	}
+	g_autofree char *content = g_strconcat(json, "\n", NULL);
+	int result = tam_fs_write_atomic(model->extension.path, content, strlen(content),
+		TAM_FS_KEEP_MODE, 0600);
+	if (result > 0)
+		g_printerr("tam-dock: could not sync menu extension directory: %s\n", g_strerror(errno));
+	tam_fs_unlock(lock);
+	if (result < 0)
+		return "Could not write the menu extension. Check its permissions and try again.";
+	return NULL;
+}
+
+static const char *check_writable(struct menu_model *model, unsigned revision)
 {
 	if (!model->extension.path)
 		return "Quick Launch has no writable menu extension.";
 	if (revision != model->revision || !model->sources_merged ||
 	    !source_current(&model->defaults) || !source_current(&model->extension))
 		return "The menu configuration changed or is invalid. Reopen the editor to try again.";
-	tam_jtree *catalog = model->rows;
-	if (!is_menu(menu_member(catalog, "quicklaunch")))
+	if (!is_menu(menu_member(model->rows, "quicklaunch")))
 		return "Quick Launch is unavailable in this menu configuration.";
+	return NULL;
+}
+
+const char *menu_model_save_shortcut(struct menu_model *model, unsigned revision,
+	const struct menu_shortcut_edit *edit)
+{
+	const char *err = check_writable(model, revision);
+	if (err)
+		return err;
+	tam_jtree *catalog = model->rows;
 	if (edit->id && !menu_descendant(catalog, edit->id, "quicklaunch"))
 		return "This item is no longer in Quick Launch.";
 	if (!edit->id && (!edit->label || !edit->field))
@@ -417,11 +523,32 @@ const char *menu_model_save_shortcut(struct menu_model *model, unsigned revision
 	g_autofree char *label = edit->label ? g_strstrip(g_strdup(edit->label)) : NULL;
 	if (label && (!*label || !g_utf8_validate(label, -1, NULL) || strlen(label) > 16384))
 		return "Enter a valid name for the shortcut.";
+	bool is_program = edit->field && strcmp(edit->field, "program") == 0;
 	if (edit->field) {
 		const char *value = edit->destination;
 		if (!value || !*value || !g_utf8_validate(value, -1, NULL) || strlen(value) > 16384)
 			return "Enter a valid shortcut destination.";
-		if (!strcmp(edit->field, "action")) {
+		if (is_program) {
+			if (!menu_valid_program(value))
+				return "Enter a full program path starting with /.";
+			if (edit->workspace > 9)
+				return "Enter a workspace tag from 1 to 9, or leave blank.";
+			for (size_t i = 0; edit->flags && edit->flags[i]; i++) {
+				if (i >= MAX_FLAGS)
+					return "Too many flags (maximum 128).";
+				if (!g_utf8_validate(edit->flags[i], -1, NULL) ||
+				    strlen(edit->flags[i]) > FIELD_LIMIT)
+					return "Enter valid UTF-8 flags.";
+			}
+			for (size_t i = 0; edit->env && edit->env[i]; i++) {
+				if (i >= MAX_ENV)
+					return "Too many environment variables (maximum 64).";
+				const char *eq = strchr(edit->env[i], '=');
+				if (!eq || !menu_valid_env_name(edit->env[i], (size_t)(eq - edit->env[i])) ||
+				    !g_utf8_validate(eq + 1, -1, NULL) || strlen(eq + 1) > FIELD_LIMIT)
+					return "Environment variables must be KEY=VALUE with a valid variable name.";
+			}
+		} else if (!strcmp(edit->field, "action")) {
 			if (value[strspn(value, " \t\r\n")] == '\0')
 				return "Enter a command for the shortcut.";
 		} else if (!strcmp(edit->field, "desktop")) {
@@ -456,35 +583,138 @@ const char *menu_model_save_shortcut(struct menu_model *model, unsigned revision
 			tam_jtree_object_add(extension, new_id, item);
 		}
 		tam_jtree_object_add(item, "label", tam_jtree_new_string(label));
-		if (edit->field)
+		const char *item_id = edit->id ? edit->id : new_id;
+		if (edit->hidden == MENU_HIDDEN_HIDE) {
+			tam_jtree_object_add(item, "hidden", tam_jtree_new_boolean(true));
+		} else if (edit->hidden == MENU_HIDDEN_SHOW) {
+			if (menu_quicklaunch_power_copy(item_id))
+				tam_jtree_object_add(item, "hidden", tam_jtree_new_boolean(false));
+			else
+				tam_jtree_object_del(item, "hidden");
+		}
+		if (edit->field) {
+			static const char *const dest_keys[] = { "action", "desktop", "target", "program" };
+			for (size_t i = 0; i < G_N_ELEMENTS(dest_keys); i++)
+				if (strcmp(dest_keys[i], edit->field) != 0)
+					tam_jtree_object_del(item, dest_keys[i]);
 			tam_jtree_object_add(item, edit->field, tam_jtree_new_string(edit->destination));
+			if (is_program) {
+				tam_jtree *flags = tam_jtree_new_array();
+				for (size_t i = 0; edit->flags && edit->flags[i]; i++)
+					tam_jtree_array_add(flags, tam_jtree_new_string(edit->flags[i]));
+				tam_jtree_object_add(item, "flags", flags);
+				tam_jtree *env = tam_jtree_new_object();
+				for (size_t i = 0; edit->env && edit->env[i]; i++) {
+					const char *eq = strchr(edit->env[i], '=');
+					g_autofree char *key = g_strndup(edit->env[i], (size_t)(eq - edit->env[i]));
+					tam_jtree_object_add(env, key, tam_jtree_new_string(eq + 1));
+				}
+				tam_jtree_object_add(item, "env", env);
+				if (edit->workspace >= 1 && edit->workspace <= 9)
+					tam_jtree_object_add(item, "workspace", tam_jtree_new_int64((int64_t)edit->workspace));
+				else
+					tam_jtree_object_del(item, "workspace");
+			} else {
+				tam_jtree_object_del(item, "flags");
+				tam_jtree_object_del(item, "env");
+				tam_jtree_object_del(item, "workspace");
+			}
+		}
 	}
-	g_autoptr(tam_jtree) merged = merge_rows(document_rows(model->defaults.document), extension);
-	if (!merged)
-		return "This change would break a menu link. Check which shortcuts use this menu.";
-	const char *json = tam_jtree_format(doc, TAM_JTREE_PRETTY);
-	if (!json || strlen(json) >= FILE_BYTES)
-		return "The menu extension is too large to save.";
-	g_autofree char *directory = g_path_get_dirname(model->extension.path);
-	if (!tam_fs_mkdir_p(directory, 0700))
-		return "Could not create the menu configuration folder.";
-	g_autofree char *lock_path = g_strconcat(model->extension.path, ".lock", NULL);
-	int lock = tam_fs_lock(lock_path, 0);
-	if (lock < 0)
-		return "Could not lock the menu extension. Check its permissions or try again.";
-	if (!source_current(&model->defaults) || !source_current(&model->extension)) {
-		tam_fs_unlock(lock);
-		return "The menu configuration changed during the save. Reopen the editor to try again.";
+	return write_extension(model, doc, extension);
+}
+
+const char *menu_model_move_shortcut(struct menu_model *model, unsigned revision,
+	const char *id, int delta)
+{
+	const char *err = check_writable(model, revision);
+	if (err)
+		return err;
+	if (!id || !menu_descendant(model->rows, id, "quicklaunch"))
+		return "This item is no longer in Quick Launch.";
+	if (delta == 0)
+		return NULL;
+	g_autoptr(tam_jtree) doc = model->extension.document ?
+		tam_jtree_clone(model->extension.document) : tam_jtree_new_object();
+	tam_jtree *extension = document_rows(doc);
+	materialize_shortcuts(extension, model->rows);
+	if (!menu_member(extension, id))
+		return "This item could not be found in the menu extension.";
+	const char *parent = menu_string(menu_member(model->rows, id), "parent");
+	size_t n = tam_jtree_object_length(extension);
+	g_autofree char **keys = g_new0(char *, n);
+	g_autofree tam_jtree **vals = g_new0(tam_jtree *, n);
+	g_autoptr(GArray) siblings = g_array_new(FALSE, FALSE, sizeof(size_t));
+	size_t pos_in_sib = SIZE_MAX;
+	for (size_t i = 0; i < n; i++) {
+		const char *k = NULL;
+		tam_jtree *v = NULL;
+		tam_jtree_member_at(extension, i, &k, &v);
+		keys[i] = g_strdup(k);
+		vals[i] = tam_jtree_clone(v);
+		if (menu_descendant(model->rows, k, "quicklaunch") &&
+		    strcmp(menu_string(menu_member(model->rows, k), "parent"), parent) == 0) {
+			if (strcmp(k, id) == 0)
+				pos_in_sib = siblings->len;
+			g_array_append_val(siblings, i);
+		}
 	}
-	g_autofree char *content = g_strconcat(json, "\n", NULL);
-	int result = tam_fs_write_atomic(model->extension.path, content, strlen(content),
-		TAM_FS_KEEP_MODE, 0600);
-	if (result > 0)
-		g_printerr("tam-dock: could not sync menu extension directory: %s\n", g_strerror(errno));
-	tam_fs_unlock(lock);
-	if (result < 0)
-		return "Could not write the menu extension. Check its permissions and try again.";
-	return NULL;
+	bool moved = false;
+	if (pos_in_sib != SIZE_MAX) {
+		if (delta < 0 && pos_in_sib > 0) {
+			size_t a = g_array_index(siblings, size_t, pos_in_sib);
+			size_t b = g_array_index(siblings, size_t, pos_in_sib - 1);
+			char *tk = keys[a]; keys[a] = keys[b]; keys[b] = tk;
+			tam_jtree *tv = vals[a]; vals[a] = vals[b]; vals[b] = tv;
+			moved = true;
+		} else if (delta > 0 && pos_in_sib + 1 < siblings->len) {
+			size_t a = g_array_index(siblings, size_t, pos_in_sib);
+			size_t b = g_array_index(siblings, size_t, pos_in_sib + 1);
+			char *tk = keys[a]; keys[a] = keys[b]; keys[b] = tk;
+			tam_jtree *tv = vals[a]; vals[a] = vals[b]; vals[b] = tv;
+			moved = true;
+		}
+	}
+	const char *result = NULL;
+	if (moved) {
+		tam_jtree *rebuilt = tam_jtree_new_object();
+		for (size_t i = 0; i < n; i++) {
+			tam_jtree_object_add(rebuilt, keys[i], vals[i]);
+			vals[i] = NULL;
+		}
+		tam_jtree *target_doc = doc;
+		if (tam_jtree_object_get_ex(doc, "items", &extension)) {
+			tam_jtree_object_add(doc, "items", rebuilt);
+			extension = rebuilt;
+		} else {
+			tam_jtree_put(doc);
+			doc = target_doc = rebuilt;
+			extension = rebuilt;
+		}
+		result = write_extension(model, target_doc, extension);
+	}
+	for (size_t i = 0; i < n; i++) {
+		g_free(keys[i]);
+		tam_jtree_put(vals[i]);
+	}
+	return result;
+}
+
+const char *menu_model_set_follow_workspace(struct menu_model *model, unsigned revision,
+	bool follow)
+{
+	const char *err = check_writable(model, revision);
+	if (err)
+		return err;
+	g_autoptr(tam_jtree) doc = model->extension.document ?
+		tam_jtree_clone(model->extension.document) : tam_jtree_new_object();
+	tam_jtree *extension = document_rows(doc);
+	materialize_shortcuts(extension, model->rows);
+	tam_jtree *ql = menu_member(extension, "quicklaunch");
+	if (!ql)
+		return "Quick Launch is unavailable in this menu configuration.";
+	tam_jtree_object_add(ql, "followWorkspace", tam_jtree_new_boolean(follow));
+	return write_extension(model, doc, extension);
 }
 
 static char *route_key(const char *value)
@@ -590,10 +820,13 @@ static bool visible(tam_jtree *rows, tam_jtree *guards, const char *id, int dept
 {
 	tam_jtree *row = menu_member(rows, id);
 	tam_jtree *result = menu_member(guards, id);
-	if (!row || (result && !tam_jtree_get_boolean(result)))
+	tam_jtree *hidden = row ? menu_member(row, "hidden") : NULL;
+	if (!row || (result && !tam_jtree_get_boolean(result)) ||
+	    (tam_jtree_is_type(hidden, TAM_JTREE_BOOL) && tam_jtree_get_boolean(hidden)))
 		return false;
 	if (*menu_string(row, "action") || *menu_string(row, "desktop") ||
-	    *menu_string(row, "provider") || !strcmp(id, "start") || !strcmp(id, "quicklaunch"))
+	    *menu_string(row, "program") || *menu_string(row, "provider") ||
+	    !strcmp(id, "start") || !strcmp(id, "quicklaunch"))
 		return true;
 	if (depth >= MAX_DEPTH || !g_hash_table_add(seen, (void *)id))
 		return false;

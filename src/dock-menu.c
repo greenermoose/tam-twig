@@ -150,6 +150,76 @@ void run_menu_action(const char *action, bool capture)
 		spawn_menu_action(copy);
 }
 
+static bool start_program_item(tam_jtree *item)
+{
+	const char *program = string(item, "program");
+	if (!program || !*program)
+		return false;
+	bool in_session = g_getenv("TAM_PANE_SOCKET") != NULL;
+	unsigned tag = 0;
+	tam_jtree *ws = member(item, "workspace");
+	if (tam_jtree_is_type(ws, TAM_JTREE_INT)) {
+		int64_t val = tam_jtree_get_int64(ws);
+		if (val >= 1 && val <= 9)
+			tag = (unsigned)val;
+	}
+	int follow = -1;
+	tam_jtree *fw = member(member(menu_data, "quicklaunch"), "followWorkspace");
+	if (tam_jtree_is_type(fw, TAM_JTREE_BOOL))
+		follow = tam_jtree_get_boolean(fw) ? 1 : 0;
+	struct launch_notice notice = {0};
+	if (in_session) {
+		g_autofree char *base = g_path_get_basename(program);
+		const char *label = string(item, "label");
+		launch_notice_send_tagged(&notice, base, NULL,
+			label && *label ? label : NULL, tag, follow);
+	}
+	g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+	if (in_session) {
+		g_ptr_array_add(argv, g_strdup("tam-app"));
+		g_ptr_array_add(argv, g_strdup("--"));
+	}
+	g_ptr_array_add(argv, g_strdup(program));
+	tam_jtree *flags = member(item, "flags");
+	if (tam_jtree_is_type(flags, TAM_JTREE_ARRAY)) {
+		size_t n = tam_jtree_array_length(flags);
+		for (size_t i = 0; i < n; i++) {
+			tam_jtree *arg = tam_jtree_array_get_idx(flags, i);
+			if (tam_jtree_is_type(arg, TAM_JTREE_STRING))
+				g_ptr_array_add(argv, g_strdup(tam_jtree_get_string(arg)));
+		}
+	}
+	g_ptr_array_add(argv, NULL);
+	g_autoptr(GPtrArray) env = g_ptr_array_new_with_free_func(g_free);
+	tam_jtree *vars = member(item, "env");
+	if (tam_jtree_is_type(vars, TAM_JTREE_OBJECT)) {
+		tam_jtree_object_foreach(vars, key, val) {
+			if (tam_jtree_is_type(val, TAM_JTREE_STRING))
+				g_ptr_array_add(env, g_strdup_printf("%s=%s", key, tam_jtree_get_string(val)));
+		}
+	}
+	if (notice.id[0]) {
+		for (size_t i = 0; notice.env[i]; i++)
+			g_ptr_array_add(env, g_strdup(notice.env[i]));
+	}
+	g_ptr_array_add(env, NULL);
+	tam_proc_opts_t opts = {
+		.env = env->len > 1 ? (const char *const *)env->pdata : NULL,
+	};
+	bool ok = tam_spawn_detached_opts((const char *const *)argv->pdata, &opts) == 0;
+	if (!ok) {
+		perror("tam-dock: launch program");
+		launch_notice_end(&notice);
+	}
+	return ok;
+}
+
+void go_menu_run_program(tam_jtree *item)
+{
+	start_program_item(item);
+	close_menu();
+}
+
 tam_jtree *go_menu_catalog(void)
 {
 	return menu_data;
@@ -163,6 +233,22 @@ unsigned go_menu_catalog_revision(void)
 const char *go_menu_save_shortcut(unsigned revision, const struct menu_shortcut_edit *edit)
 {
 	const char *error = menu_model_save_shortcut(catalog, revision, edit);
+	if (!error)
+		refresh_catalog();
+	return error;
+}
+
+const char *go_menu_move_shortcut(unsigned revision, const char *id, int delta)
+{
+	const char *error = menu_model_move_shortcut(catalog, revision, id, delta);
+	if (!error)
+		refresh_catalog();
+	return error;
+}
+
+const char *go_menu_set_follow_workspace(unsigned revision, bool follow)
+{
+	const char *error = menu_model_set_follow_workspace(catalog, revision, follow);
 	if (!error)
 		refresh_catalog();
 	return error;
@@ -518,14 +604,18 @@ static bool open_menu_route_mode(const char *input, const char *focused,
 	refresh_catalog();
 	bool pointer_mode = input && strcmp(input, "pointer") == 0;
 	const char *route = menu_resolve(menu_data, pointer_mode ? "root" : input);
-	const char *target = string(member(menu_data, route), "target");
-	const char *action = string(member(menu_data, route), "action");
-	const char *desktop = string(member(menu_data, route), "desktop");
+	tam_jtree *entry = member(menu_data, route);
+	const char *target = string(entry, "target");
+	const char *action = string(entry, "action");
+	const char *desktop = string(entry, "desktop");
+	const char *program = string(entry, "program");
+	if (*program)
+		return start_program_item(entry);
 	if (*desktop)
 		return app_launch(desktop, g_getenv("TAM_PANE_SOCKET") != NULL);
 	if (*action) {
 		run_menu_action(action, tam_jtree_get_boolean(
-			member(member(menu_data, route), "capture")));
+			member(entry, "capture")));
 		return true;
 	}
 	if (*target)

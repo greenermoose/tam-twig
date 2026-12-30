@@ -34,19 +34,25 @@ static bool plain(const char *text)
 	return *text != '\0';
 }
 
-bool launch_notice_send(struct launch_notice *n, const char *name,
-	const char *app_id, const char *label)
+bool launch_notice_send_tagged(struct launch_notice *n, const char *name,
+	const char *app_id, const char *label, unsigned tag, int follow)
 {
 	unsigned char random[16];
 	char line[512];
+	char tag_part[16] = "", follow_part[16] = "";
 	*n = (struct launch_notice){0};
 	if (!name || !plain(name) || tam_random_bytes(random, sizeof(random)) != 0)
 		return false;
+	if (tag >= 1 && tag <= 9)
+		snprintf(tag_part, sizeof(tag_part), " tag=%u", tag);
+	if (follow == 0 || follow == 1)
+		snprintf(follow_part, sizeof(follow_part), " follow=%d", follow);
 	for (size_t i = 0; i < sizeof(random); i++)
 		snprintf(n->id + 2 * i, 3, "%02x", random[i]);
 	bool id = app_id && plain(app_id), title = label && *label && !strpbrk(label, "\r\n");
-	int size = snprintf(line, sizeof(line), "launch new id=%s name=%s%s%s%s%s\n",
+	int size = snprintf(line, sizeof(line), "launch new id=%s name=%s%s%s%s%s%s%s\n",
 		n->id, name, id ? " app_id=" : "", id ? app_id : "",
+		tag_part, follow_part,
 		title ? " label=" : "", title ? label : "");
 	if (size < 0 || (size_t)size >= sizeof(line) || !send_line(line)) {
 		*n = (struct launch_notice){0};
@@ -57,6 +63,12 @@ bool launch_notice_send(struct launch_notice *n, const char *name,
 	n->env[0] = n->variables[0];
 	n->env[1] = n->variables[1];
 	return true;
+}
+
+bool launch_notice_send(struct launch_notice *n, const char *name,
+	const char *app_id, const char *label)
+{
+	return launch_notice_send_tagged(n, name, app_id, label, 0, -1);
 }
 
 void launch_notice_end(const struct launch_notice *n)

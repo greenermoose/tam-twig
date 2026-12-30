@@ -19,6 +19,10 @@ struct launch_notice {
  * False when there is none, and the program starts without a frame. */
 bool launch_notice_send(struct launch_notice *n, const char *name,
 	const char *app_id, const char *label);
+/* Like launch_notice_send, with optional workspace tag (1..9, 0 = focused)
+ * and follow mode (-1 = compositor default, 0 = stay, 1 = switch view). */
+bool launch_notice_send_tagged(struct launch_notice *n, const char *name,
+	const char *app_id, const char *label, unsigned tag, int follow);
 /* It could not be started. */
 void launch_notice_end(const struct launch_notice *n);
 

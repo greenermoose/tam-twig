@@ -2,31 +2,77 @@
 #include "go-private.h"
 #include "quicklaunch-panel.h"
 
-enum view { SHORTCUTS, PICK_APP, EDIT_SHORTCUT };
+#include <gio/gdesktopappinfo.h>
+#include <tam.h>
+
+enum view { SHORTCUTS, PICK_APP };
+enum edit_mode { EDIT_PROGRAM, EDIT_LEGACY_ACTION, EDIT_LEGACY_TARGET, EDIT_LEGACY_DESKTOP };
+enum focus_kind { QL_FOCUS_NONE, QL_FOCUS_FOLLOW, QL_FOCUS_UP, QL_FOCUS_DOWN, QL_FOCUS_EDIT, QL_FOCUS_DEL };
+
+struct ql_row {
+	char *id;
+	atom_widget *up, *down, *edit, *del;
+};
 
 struct quicklaunch_panel {
-	atom_widget *root, *page, *name_entry, *destination_entry, *error;
+	atom_widget *root, *page, *follow_btn, *add_btn, *list_error;
 	atom_widget *filter, *apps, *choose;
-	GPtrArray *matches;
+	atom_widget *modal_body, *modal_error;
+	atom_widget *name_entry, *program_entry, *flags_entry, *env_view, *workspace_entry;
+	atom_widget *destination_entry, *visibility_btn, *visibility_note;
+	GPtrArray *matches, *rows;
 	void (*done)(void);
 	enum view view;
+	enum edit_mode mode;
 	unsigned revision;
-	char *id, *name, *destination;
-	const char *field;
+	bool open_modal_after_pick, reopen_modal_on_cancel, saved_refresh;
+	char *focus_id;
+	enum focus_kind focus_kind;
+	/* Draft persisted across app-picker round-trips. */
+	char *id, *name, *program, *flags, *env, *workspace, *destination;
+	enum menu_hidden_edit hidden_edit;
 };
 
 static struct quicklaunch_panel *panel;
 
 static void show_shortcuts(void);
 static void show_picker(void);
-static void show_form(void);
+static void open_modal(void);
+
+static void ql_row_free(void *data)
+{
+	struct ql_row *r = data;
+	g_free(r->id);
+	g_free(r);
+}
 
 static void clear_draft(void)
 {
 	g_clear_pointer(&panel->id, g_free);
 	g_clear_pointer(&panel->name, g_free);
+	g_clear_pointer(&panel->program, g_free);
+	g_clear_pointer(&panel->flags, g_free);
+	g_clear_pointer(&panel->env, g_free);
+	g_clear_pointer(&panel->workspace, g_free);
 	g_clear_pointer(&panel->destination, g_free);
-	panel->field = NULL;
+	panel->mode = EDIT_PROGRAM;
+	panel->hidden_edit = MENU_HIDDEN_KEEP;
+	panel->open_modal_after_pick = false;
+	panel->reopen_modal_on_cancel = false;
+}
+
+static void clear_modal_refs(void)
+{
+	panel->modal_body = NULL;
+	panel->modal_error = NULL;
+	panel->name_entry = NULL;
+	panel->program_entry = NULL;
+	panel->flags_entry = NULL;
+	panel->env_view = NULL;
+	panel->workspace_entry = NULL;
+	panel->destination_entry = NULL;
+	panel->visibility_btn = NULL;
+	panel->visibility_note = NULL;
 }
 
 static void destroyed(atom_widget *widget, void *data)
@@ -34,6 +80,9 @@ static void destroyed(atom_widget *widget, void *data)
 	(void)widget;
 	(void)data;
 	clear_draft();
+	clear_modal_refs();
+	g_clear_pointer(&panel->focus_id, g_free);
+	g_ptr_array_unref(panel->rows);
 	g_ptr_array_unref(panel->matches);
 	g_clear_pointer(&panel, g_free);
 }
@@ -55,14 +104,15 @@ static atom_widget *button(atom_widget *parent, const char *label, const char *s
 	return w;
 }
 
-static atom_widget *page(enum view view, const char *title)
+static atom_widget *page(enum view view)
 {
 	atom_del(panel->page);
-	panel->name_entry = panel->destination_entry = panel->error = NULL;
+	g_ptr_array_set_size(panel->rows, 0);
+	panel->follow_btn = panel->add_btn = panel->list_error = NULL;
+	panel->filter = panel->apps = panel->choose = NULL;
 	panel->view = view;
 	panel->page = box(panel->root, ATOM_VERTICAL, 8);
 	atom_expand(panel->page, 1, 1);
-	atom_style(atom_label_add(panel->page, title), "heading");
 	return panel->page;
 }
 
@@ -73,30 +123,358 @@ static void done(atom_widget *widget, void *data)
 	panel->done();
 }
 
-static void back(atom_widget *widget, void *data)
+static void show_list_error(const char *error)
 {
-	(void)widget;
-	(void)data;
-	if (panel->view == PICK_APP && panel->id)
-		show_form();
-	else if (panel->view == EDIT_SHORTCUT && !panel->id) {
-		clear_draft();
-		show_picker();
-	} else {
-		show_shortcuts();
+	if (!panel->list_error)
+		return;
+	atom_label_text_set(panel->list_error, error);
+	atom_visible_set(panel->list_error, error && *error);
+}
+
+static void show_modal_error(const char *error)
+{
+	if (!panel->modal_error)
+		return;
+	atom_label_text_set(panel->modal_error, error);
+	atom_visible_set(panel->modal_error, error && *error);
+}
+
+static char *join_flags_quoted(char *const *argv, size_t start)
+{
+	GString *out = g_string_new(NULL);
+	for (size_t i = start; argv && argv[i]; i++) {
+		if (out->len)
+			g_string_append_c(out, ' ');
+		const char *arg = argv[i];
+		bool plain = *arg != '\0';
+		for (const unsigned char *p = (const unsigned char *)arg; *p && plain; p++)
+			if (!g_ascii_isalnum(*p) && !strchr("-_./=:+@,", *p))
+				plain = false;
+		if (plain) {
+			g_string_append(out, arg);
+		} else {
+			g_autofree char *q = g_shell_quote(arg);
+			g_string_append(out, q);
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+static char *resolve_program_path(const char *cmd)
+{
+	if (!cmd || !*cmd)
+		return g_strdup("");
+	if (g_path_is_absolute(cmd))
+		return g_strdup(cmd);
+	char *found = tam_which(cmd);
+	if (found) {
+		char *copy = g_strdup(found);
+		free(found);
+		return copy;
+	}
+	return g_strdup(cmd);
+}
+
+static bool has_shell_meta(const char *text)
+{
+	return strpbrk(text, "|&;<>()$`*?[]#~") != NULL;
+}
+
+static bool parse_tam_app_action(const char *action, char **program_out, char **flags_out)
+{
+	static const char prefix[] = "tam-app -- ";
+	if (!action || !g_str_has_prefix(action, prefix))
+		return false;
+	const char *rest = action + sizeof(prefix) - 1;
+	while (*rest == ' ')
+		rest++;
+	if (!*rest || has_shell_meta(rest))
+		return false;
+	g_auto(GStrv) argv = NULL;
+	int argc = 0;
+	if (!g_shell_parse_argv(rest, &argc, &argv, NULL) || argc < 1 || !argv[0])
+		return false;
+	*program_out = resolve_program_path(argv[0]);
+	*flags_out = join_flags_quoted(argv, 1);
+	return true;
+}
+
+static char *strip_desktop_field_codes(const char *word, const char *name)
+{
+	GString *out = g_string_new(NULL);
+	bool saw_code = false;
+	for (const char *p = word; *p; p++) {
+		if (*p != '%' || !p[1]) {
+			g_string_append_c(out, *p);
+			continue;
+		}
+		p++;
+		if (*p == '%')
+			g_string_append_c(out, '%');
+		else {
+			saw_code = true;
+			if (*p == 'c' && name)
+				g_string_append(out, name);
+		}
+	}
+	bool empty = saw_code && !out->len;
+	char *res = g_string_free(out, FALSE);
+	if (empty)
+		g_clear_pointer(&res, g_free);
+	return res;
+}
+
+static bool load_desktop_command(const char *desktop_id, char **label_out,
+	char **program_out, char **flags_out)
+{
+	g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new(desktop_id);
+	if (!info)
+		return false;
+	const char *exec = g_app_info_get_commandline(G_APP_INFO(info));
+	if (!exec)
+		return false;
+	g_auto(GStrv) raw = NULL;
+	if (!g_shell_parse_argv(exec, NULL, &raw, NULL) || !raw)
+		return false;
+	g_autoptr(GPtrArray) clean = g_ptr_array_new_with_free_func(g_free);
+	const char *app_name = g_app_info_get_name(G_APP_INFO(info));
+	for (size_t i = 0; raw[i]; i++) {
+		char *w = strip_desktop_field_codes(raw[i], app_name);
+		if (w)
+			g_ptr_array_add(clean, w);
+	}
+	if (!clean->len)
+		return false;
+	g_ptr_array_add(clean, NULL);
+	if (label_out)
+		*label_out = g_strdup(g_app_info_get_display_name(G_APP_INFO(info)));
+	*program_out = resolve_program_path(clean->pdata[0]);
+	*flags_out = join_flags_quoted((char *const *)clean->pdata, 1);
+	return true;
+}
+
+static char *format_flags_json(tam_jtree *row)
+{
+	tam_jtree *flags = go_member(row, "flags");
+	if (!tam_jtree_is_type(flags, TAM_JTREE_ARRAY))
+		return g_strdup("");
+	size_t n = tam_jtree_array_length(flags);
+	g_autofree char **argv = g_new0(char *, n + 1);
+	for (size_t i = 0; i < n; i++) {
+		tam_jtree *v = tam_jtree_array_get_idx(flags, i);
+		argv[i] = g_strdup(tam_jtree_is_type(v, TAM_JTREE_STRING) ? tam_jtree_get_string(v) : "");
+	}
+	char *out = join_flags_quoted(argv, 0);
+	for (size_t i = 0; i < n; i++)
+		g_free(argv[i]);
+	return out;
+}
+
+static char *format_env_json(tam_jtree *row)
+{
+	tam_jtree *env = go_member(row, "env");
+	if (!tam_jtree_is_type(env, TAM_JTREE_OBJECT))
+		return g_strdup("");
+	GString *out = g_string_new(NULL);
+	tam_jtree_object_foreach(env, k, v) {
+		if (!tam_jtree_is_type(v, TAM_JTREE_STRING))
+			continue;
+		if (out->len)
+			g_string_append_c(out, '\n');
+		g_string_append_printf(out, "%s=%s", k, tam_jtree_get_string(v));
+	}
+	return g_string_free(out, FALSE);
+}
+
+static char *format_workspace_json(tam_jtree *row)
+{
+	tam_jtree *ws = go_member(row, "workspace");
+	if (!tam_jtree_is_type(ws, TAM_JTREE_INT))
+		return g_strdup("");
+	int64_t val = tam_jtree_get_int64(ws);
+	return (val >= 1 && val <= 9) ? g_strdup_printf("%" G_GINT64_FORMAT, val) : g_strdup("");
+}
+
+static void capture_modal_draft(void)
+{
+	if (!panel->modal_body)
+		return;
+	if (panel->name_entry) {
+		g_free(panel->name);
+		panel->name = g_strdup(atom_entry_text_get(panel->name_entry));
+	}
+	if (panel->program_entry) {
+		g_free(panel->program);
+		panel->program = g_strdup(atom_entry_text_get(panel->program_entry));
+	}
+	if (panel->flags_entry) {
+		g_free(panel->flags);
+		panel->flags = g_strdup(atom_entry_text_get(panel->flags_entry));
+	}
+	if (panel->env_view) {
+		g_free(panel->env);
+		panel->env = g_strdup(atom_entry_text_get(panel->env_view));
+	}
+	if (panel->workspace_entry) {
+		g_free(panel->workspace);
+		panel->workspace = g_strdup(atom_entry_text_get(panel->workspace_entry));
+	}
+	if (panel->destination_entry) {
+		g_free(panel->destination);
+		panel->destination = g_strdup(atom_entry_text_get(panel->destination_entry));
 	}
 }
 
-static void add_shortcut(atom_widget *widget, void *data)
+static void set_focus_target(const char *id, enum focus_kind kind)
+{
+	g_free(panel->focus_id);
+	panel->focus_id = g_strdup(id);
+	panel->focus_kind = kind;
+}
+
+static bool follow_workspace_enabled(void)
+{
+	tam_jtree *fw = go_member(go_member(go_catalog_rows(), "quicklaunch"), "followWorkspace");
+	return tam_jtree_is_type(fw, TAM_JTREE_BOOL) ? tam_jtree_get_boolean(fw) : true;
+}
+
+static void toggle_follow_workspace(atom_widget *widget, void *data)
+{
+	(void)widget;
+	(void)data;
+	if (!go_host.set_follow_workspace)
+		return;
+	bool next = !follow_workspace_enabled();
+	const char *err = go_host.set_follow_workspace(panel->revision, next);
+	if (err) {
+		show_list_error(err);
+		return;
+	}
+	panel->revision = go_host.catalog_revision();
+	set_focus_target(NULL, QL_FOCUS_FOLLOW);
+	show_shortcuts();
+}
+
+static void move_item(const char *id, int delta, enum focus_kind kind)
+{
+	if (!go_host.move_shortcut || !id)
+		return;
+	const char *err = go_host.move_shortcut(panel->revision, id, delta);
+	if (err) {
+		show_list_error(err);
+		return;
+	}
+	panel->revision = go_host.catalog_revision();
+	set_focus_target(id, kind);
+	show_shortcuts();
+}
+
+static void move_up_clicked(atom_widget *widget, void *data)
+{
+	(void)data;
+	move_item(atom_data_get(widget), -1, QL_FOCUS_UP);
+}
+
+static void move_down_clicked(atom_widget *widget, void *data)
+{
+	(void)data;
+	move_item(atom_data_get(widget), 1, QL_FOCUS_DOWN);
+}
+
+static void load_item_into_draft(const char *id)
+{
+	tam_jtree *row = go_member(go_catalog_rows(), id);
+	if (!row)
+		return;
+	clear_draft();
+	panel->revision = go_host.catalog_revision();
+	panel->id = g_strdup(id);
+	panel->name = g_strdup(go_jstr(row, "label"));
+	tam_jtree *hidden = go_member(row, "hidden");
+	if (tam_jtree_is_type(hidden, TAM_JTREE_BOOL))
+		panel->hidden_edit = tam_jtree_get_boolean(hidden) ? MENU_HIDDEN_HIDE : MENU_HIDDEN_SHOW;
+	else if (menu_quicklaunch_power_copy(id))
+		panel->hidden_edit = MENU_HIDDEN_HIDE;
+	else
+		panel->hidden_edit = MENU_HIDDEN_KEEP;
+	const char *program = go_jstr(row, "program");
+	const char *action = go_jstr(row, "action");
+	const char *desktop = go_jstr(row, "desktop");
+	const char *target = go_jstr(row, "target");
+	if (*program) {
+		panel->mode = EDIT_PROGRAM;
+		panel->program = g_strdup(program);
+		panel->flags = format_flags_json(row);
+		panel->env = format_env_json(row);
+		panel->workspace = format_workspace_json(row);
+	} else if (*action) {
+		char *parsed_prog = NULL, *parsed_flags = NULL;
+		if (parse_tam_app_action(action, &parsed_prog, &parsed_flags)) {
+			panel->mode = EDIT_PROGRAM;
+			panel->program = parsed_prog;
+			panel->flags = parsed_flags;
+			panel->env = g_strdup("");
+			panel->workspace = g_strdup("");
+		} else {
+			panel->mode = EDIT_LEGACY_ACTION;
+			panel->destination = g_strdup(action);
+		}
+	} else if (*desktop) {
+		panel->mode = EDIT_LEGACY_DESKTOP;
+		panel->destination = g_strdup(desktop);
+	} else if (*target) {
+		panel->mode = EDIT_LEGACY_TARGET;
+		panel->destination = g_strdup(target);
+	} else {
+		panel->mode = EDIT_PROGRAM;
+	}
+}
+
+static void add_clicked(atom_widget *widget, void *data)
 {
 	(void)widget;
 	(void)data;
 	clear_draft();
 	panel->revision = go_host.catalog_revision();
-	show_picker();
+	panel->mode = EDIT_PROGRAM;
+	set_focus_target(NULL, QL_FOCUS_NONE);
+	open_modal();
 }
 
-static void edit_shortcut(atom_widget *widget, void *data)
+static void edit_clicked(atom_widget *widget, void *data)
+{
+	(void)data;
+	const char *id = atom_data_get(widget);
+	if (!go_member(go_catalog_rows(), id)) {
+		show_shortcuts();
+		return;
+	}
+	load_item_into_draft(id);
+	set_focus_target(id, QL_FOCUS_EDIT);
+	open_modal();
+}
+
+static char *pending_delete_id;
+
+static void remove_answer(atom_widget *owner, bool accepted, void *data)
+{
+	(void)owner;
+	(void)data;
+	g_autofree char *id = g_steal_pointer(&pending_delete_id);
+	if (!accepted || !id)
+		return;
+	struct menu_shortcut_edit edit = { .id = id };
+	const char *error = go_host.save_shortcut(panel->revision, &edit);
+	if (error) {
+		show_list_error(error);
+		return;
+	}
+	panel->revision = go_host.catalog_revision();
+	set_focus_target(NULL, QL_FOCUS_NONE);
+	show_shortcuts();
+}
+
+static void delete_clicked(atom_widget *widget, void *data)
 {
 	(void)data;
 	const char *id = atom_data_get(widget);
@@ -105,20 +483,14 @@ static void edit_shortcut(atom_widget *widget, void *data)
 		show_shortcuts();
 		return;
 	}
-	clear_draft();
-	panel->revision = go_host.catalog_revision();
-	panel->id = g_strdup(id);
-	panel->name = g_strdup(go_jstr(row, "label"));
-	static const char *const fields[] = { "action", "desktop", "target" };
-	for (size_t i = 0; i < G_N_ELEMENTS(fields); i++) {
-		const char *destination = go_jstr(row, fields[i]);
-		if (*destination) {
-			panel->field = fields[i];
-			panel->destination = g_strdup(destination);
-			break;
-		}
+	g_free(pending_delete_id);
+	pending_delete_id = g_strdup(id);
+	const char *name = go_jstr(row, "label");
+	g_autofree char *message = g_strdup_printf("Remove “%s” and any items inside it?", name);
+	if (atom_confirm(widget, "Remove Quick Launch item", message, "Remove", remove_answer, NULL) < 0) {
+		g_clear_pointer(&pending_delete_id, g_free);
+		show_list_error("Could not open the removal confirmation.");
 	}
-	show_form();
 }
 
 static void free_item_id(atom_widget *widget, void *data)
@@ -127,39 +499,181 @@ static void free_item_id(atom_widget *widget, void *data)
 	g_free(atom_data_get(widget));
 }
 
+static atom_widget *row_button(atom_widget *parent, const char *label, const char *style,
+	int min_w, const char *tooltip, atom_cb cb, const char *id)
+{
+	atom_widget *b = button(parent, label, style, cb, NULL);
+	atom_min_size(b, min_w, 0);
+	atom_data_set(b, g_strdup(id));
+	atom_on(b, ATOM_DESTROY, free_item_id, NULL);
+	if (tooltip)
+		atom_tooltip_set(b, tooltip);
+	return b;
+}
+
+static bool has_sibling(GPtrArray *ids, GPtrArray *parents, size_t at, int dir)
+{
+	const char *parent = g_ptr_array_index(parents, at);
+	if (dir < 0) {
+		for (size_t i = at; i-- > 0;)
+			if (strcmp(g_ptr_array_index(parents, i), parent) == 0)
+				return true;
+		return false;
+	}
+	for (size_t i = at + 1; i < ids->len; i++)
+		if (strcmp(g_ptr_array_index(parents, i), parent) == 0)
+			return true;
+	return false;
+}
+
+static void apply_pending_focus(void)
+{
+	atom_widget *target = NULL;
+	if (panel->focus_kind == QL_FOCUS_FOLLOW && panel->follow_btn) {
+		target = panel->follow_btn;
+	} else if (panel->focus_id) {
+		for (size_t i = 0; i < panel->rows->len; i++) {
+			struct ql_row *r = g_ptr_array_index(panel->rows, i);
+			if (strcmp(r->id, panel->focus_id) != 0)
+				continue;
+			switch (panel->focus_kind) {
+			case QL_FOCUS_UP:
+				target = !atom_disabled_get(r->up) ? r->up :
+					!atom_disabled_get(r->down) ? r->down : r->edit;
+				break;
+			case QL_FOCUS_DOWN:
+				target = !atom_disabled_get(r->down) ? r->down :
+					!atom_disabled_get(r->up) ? r->up : r->edit;
+				break;
+			case QL_FOCUS_DEL:
+				target = r->del;
+				break;
+			default:
+				target = r->edit;
+				break;
+			}
+			break;
+		}
+	}
+	if (!target)
+		target = panel->add_btn;
+	if (target)
+		atom_focus(target);
+}
+
 static void show_shortcuts(void)
 {
-	clear_draft();
-	atom_widget *view = page(SHORTCUTS, "Manage Quick Launch");
-	atom_widget *tools = box(view, ATOM_HORIZONTAL, 6);
-	atom_widget *add = button(tools, "Add Item", "accent", add_shortcut, NULL);
-	button(tools, "Done", NULL, done, NULL);
+	panel->revision = go_host.catalog_revision();
+	atom_widget *view = page(SHORTCUTS);
+
+	atom_widget *header = box(view, ATOM_HORIZONTAL, 6);
+	atom_widget *heading = atom_label_add(header, "Manage Quick Launch");
+	atom_style(heading, "heading");
+	atom_expand(heading, 1, 0);
+	atom_align(heading, ATOM_START, ATOM_CENTER);
+	panel->add_btn = button(header, "Add Item", "accent", add_clicked, NULL);
+	button(header, "Done", "flat", done, NULL);
+
+	atom_widget *opts = box(view, ATOM_HORIZONTAL, 8);
+	atom_widget *opt_lbl = atom_label_add(opts, "Switch to workspace on launch");
+	atom_style(opt_lbl, "muted");
+	atom_expand(opt_lbl, 1, 0);
+	atom_align(opt_lbl, ATOM_START, ATOM_CENTER);
+	panel->follow_btn = button(opts, follow_workspace_enabled() ? "On" : "Off", "flat",
+		toggle_follow_workspace, NULL);
+	atom_min_size(panel->follow_btn, 48, 0);
+	atom_tooltip_set(panel->follow_btn,
+		"When an item sets a workspace tag, switch to that workspace on launch.");
+
+	panel->list_error = atom_label_add(view, "");
+	atom_style(panel->list_error, "danger");
+	atom_label_wrap_set(panel->list_error, true);
+	atom_visible_set(panel->list_error, false);
+
+	atom_separator_add(view);
 
 	atom_widget *scroll = atom_scroller_add(view);
 	atom_expand(scroll, 1, 1);
 	atom_widget *list = box(scroll, ATOM_VERTICAL, 4);
 	atom_expand(list, 1, 0);
 	atom_align(list, ATOM_FILL, ATOM_START);
-	size_t count = 0;
-	atom_widget *group = NULL;
+
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	g_autoptr(GPtrArray) parents = g_ptr_array_new();
 	tam_jtree *catalog = go_catalog_rows();
 	tam_jtree_object_foreach(catalog, id, row) {
+		(void)row;
 		if (!menu_descendant(catalog, id, "quicklaunch"))
 			continue;
-		/* Keep the list usable past Atom's per-box child limit. */
-		if (count++ % 128 == 0)
-			group = box(list, ATOM_VERTICAL, 4);
-		const char *name = go_jstr(row, "label");
-		g_autofree char *path = strcmp(go_jstr(row, "parent"), "quicklaunch") ? go_path(id) : NULL;
-		g_autofree char *label = g_strconcat(path ? path : "", path ? " › " : "", name,
-			go_quicklaunch_shown(id) ? "" : " (hidden)", NULL);
-		atom_widget *item = button(group, label, "flat", edit_shortcut, NULL);
-		atom_data_set(item, g_strdup(id));
-		atom_on(item, ATOM_DESTROY, free_item_id, NULL);
+		g_ptr_array_add(ids, (void *)id);
+		g_ptr_array_add(parents, (void *)go_jstr(row, "parent"));
 	}
-	if (!count)
+
+	atom_widget *group = NULL;
+	for (size_t i = 0; i < ids->len; i++) {
+		/* Keep the list usable past Atom's per-box child limit. */
+		if (i % 128 == 0)
+			group = box(list, ATOM_VERTICAL, 4);
+		const char *id = g_ptr_array_index(ids, i);
+		tam_jtree *row = go_member(catalog, id);
+		const char *name = go_jstr(row, "label");
+		const char *parent = g_ptr_array_index(parents, i);
+		bool shown = go_quicklaunch_shown(id);
+		g_autofree char *reason = shown ? NULL : go_quicklaunch_hidden_reason(id);
+		g_autofree char *path = strcmp(parent, "quicklaunch") ? go_path(id) : NULL;
+		g_autofree char *label = g_strconcat(path ? path : "", path ? " › " : "", name, NULL);
+
+		atom_widget *line = box(group, ATOM_HORIZONTAL, 4);
+		atom_min_size(line, 0, GO_ROW_H);
+
+		atom_widget *info = box(line, ATOM_HORIZONTAL, 6);
+		atom_expand(info, 1, 0);
+		atom_widget *lbl = atom_label_add(info, label);
+		atom_expand(lbl, 1, 0);
+		atom_align(lbl, ATOM_START, ATOM_CENTER);
+		if (!shown)
+			atom_style(lbl, "muted");
+		if (!shown) {
+			atom_widget *pill = atom_label_add(info, "Hidden");
+			atom_style(pill, "pill");
+			atom_align(pill, ATOM_END, ATOM_CENTER);
+			if (reason)
+				atom_tooltip_set(pill, reason);
+		}
+
+		tam_jtree *ws = go_member(row, "workspace");
+		if (tam_jtree_is_type(ws, TAM_JTREE_INT)) {
+			int64_t tag = tam_jtree_get_int64(ws);
+			if (tag >= 1 && tag <= 9) {
+				g_autofree char *ws_text = g_strdup_printf("[%" G_GINT64_FORMAT "]", tag);
+				atom_widget *badge = atom_label_add(info, ws_text);
+				atom_style(badge, "muted");
+				atom_align(badge, ATOM_END, ATOM_CENTER);
+			}
+		}
+
+		atom_widget *up = row_button(line, "↑", "flat", 28, "Move up (Alt+Up)",
+			move_up_clicked, id);
+		atom_widget *down = row_button(line, "↓", "flat", 28, "Move down (Alt+Down)",
+			move_down_clicked, id);
+		atom_widget *edit = row_button(line, "Edit", "flat", 44, "Edit item",
+			edit_clicked, id);
+		atom_widget *del = row_button(line, "Delete", "danger", 56, "Delete item",
+			delete_clicked, id);
+		atom_disabled_set(up, !has_sibling(ids, parents, i, -1));
+		atom_disabled_set(down, !has_sibling(ids, parents, i, 1));
+
+		struct ql_row *rec = g_new0(struct ql_row, 1);
+		rec->id = g_strdup(id);
+		rec->up = up;
+		rec->down = down;
+		rec->edit = edit;
+		rec->del = del;
+		g_ptr_array_add(panel->rows, rec);
+	}
+	if (!ids->len)
 		atom_style(atom_label_add(list, "No shortcuts yet."), "muted");
-	atom_focus(add);
+	apply_pending_focus();
 }
 
 static void app_row_build(atom_widget *row, void *data)
@@ -196,6 +710,18 @@ static void filter_apps(atom_widget *entry, void *data)
 	atom_disabled_set(panel->choose, panel->matches->len == 0);
 }
 
+static void cancel_picker(atom_widget *widget, void *data)
+{
+	(void)widget;
+	(void)data;
+	bool reopen = panel->reopen_modal_on_cancel;
+	panel->reopen_modal_on_cancel = false;
+	panel->open_modal_after_pick = false;
+	show_shortcuts();
+	if (reopen)
+		open_modal();
+}
+
 static void choose_app(atom_widget *widget, void *data)
 {
 	(void)widget;
@@ -204,137 +730,359 @@ static void choose_app(atom_widget *widget, void *data)
 	if (at >= panel->matches->len)
 		return;
 	const struct go_app *app = g_ptr_array_index(panel->matches, at);
-	if (!panel->id) {
-		g_free(panel->name);
-		panel->name = g_strdup(app->label);
+	if (panel->mode == EDIT_LEGACY_DESKTOP) {
+		g_free(panel->destination);
+		panel->destination = g_strdup(app->id);
+	} else {
+		char *prog = NULL, *flags = NULL;
+		if (load_desktop_command(app->id, NULL, &prog, &flags)) {
+			g_free(panel->program);
+			g_free(panel->flags);
+			panel->program = prog;
+			panel->flags = flags;
+			if (!panel->name || !*panel->name) {
+				g_free(panel->name);
+				panel->name = g_strdup(app->label);
+			}
+			panel->mode = EDIT_PROGRAM;
+		} else {
+			g_free(panel->destination);
+			panel->destination = g_strdup(app->id);
+			if (!panel->name || !*panel->name) {
+				g_free(panel->name);
+				panel->name = g_strdup(app->label);
+			}
+			panel->mode = EDIT_LEGACY_DESKTOP;
+		}
 	}
-	panel->field = "desktop";
-	g_free(panel->destination);
-	panel->destination = g_strdup(app->id);
-	show_form();
-}
-
-static void custom_command(atom_widget *widget, void *data)
-{
-	(void)widget;
-	(void)data;
-	panel->field = "action";
-	show_form();
+	panel->open_modal_after_pick = false;
+	panel->reopen_modal_on_cancel = false;
+	show_shortcuts();
+	open_modal();
 }
 
 static void show_picker(void)
 {
-	atom_widget *view = page(PICK_APP, panel->id ? "Change App" : "Add to Quick Launch");
+	atom_widget *view = page(PICK_APP);
+	atom_style(atom_label_add(view, panel->mode == EDIT_LEGACY_DESKTOP ? "Change App" : "Choose Installed App"),
+		"heading");
 	panel->filter = atom_entry_add(view);
 	atom_style(panel->filter, "search");
 	atom_entry_placeholder_set(panel->filter, "Find an installed app");
 	panel->apps = atom_list_add(view, GO_ROW_H, app_row_build, app_row_fill, NULL);
 	atom_expand(panel->apps, 1, 1);
-	if (!panel->id)
-		button(view, "Custom Command", NULL, custom_command, NULL);
 	atom_widget *tools = box(view, ATOM_HORIZONTAL, 6);
 	panel->choose = button(tools, "Choose App", "accent", choose_app, NULL);
-	button(tools, "Cancel", "flat", back, NULL);
+	button(tools, "Cancel", "flat", cancel_picker, NULL);
 	atom_on(panel->filter, ATOM_CHANGED, filter_apps, NULL);
 	atom_on(panel->filter, ATOM_ACTIVATED, choose_app, NULL);
 	filter_apps(panel->filter, NULL);
 	atom_focus(panel->filter);
 }
 
-static void show_error(const char *error)
-{
-	atom_label_text_set(panel->error, error);
-	atom_visible_set(panel->error, true);
-}
-
-static void save(atom_widget *widget, void *data)
-{
-	(void)widget;
-	(void)data;
-	struct menu_shortcut_edit edit = {
-		.id = panel->id,
-		.label = atom_entry_text_get(panel->name_entry),
-		.field = panel->field,
-		.destination = panel->destination_entry ? atom_entry_text_get(panel->destination_entry) :
-			panel->destination,
-	};
-	const char *error = go_host.save_shortcut(panel->revision, &edit);
-	if (error)
-		show_error(error);
-	else
-		show_shortcuts();
-}
-
-static void remove_answer(atom_widget *owner, bool accepted, void *data)
+static void modal_finished(atom_widget *owner, bool accepted, void *data)
 {
 	(void)owner;
 	(void)data;
-	if (!accepted)
+	clear_modal_refs();
+	if (panel->open_modal_after_pick) {
+		panel->open_modal_after_pick = false;
+		panel->reopen_modal_on_cancel = true;
+		show_picker();
 		return;
-	struct menu_shortcut_edit edit = { .id = panel->id };
-	const char *error = go_host.save_shortcut(panel->revision, &edit);
-	if (error)
-		show_error(error);
-	else
+	}
+	bool refresh = accepted && panel->saved_refresh;
+	panel->saved_refresh = false;
+	if (refresh) {
+		panel->revision = go_host.catalog_revision();
 		show_shortcuts();
+	}
 }
 
-static void remove_shortcut(atom_widget *widget, void *data)
-{
-	(void)data;
-	const char *name = go_jstr(go_member(go_catalog_rows(), panel->id), "label");
-	g_autofree char *message = g_strdup_printf("Remove “%s” and any items inside it?", name);
-	if (atom_confirm(widget, "Remove Quick Launch item", message, "Remove", remove_answer, NULL) < 0)
-		show_error("Could not open the removal confirmation.");
-}
-
-static void change_app(atom_widget *widget, void *data)
+static void cancel_modal(atom_widget *widget, void *data)
 {
 	(void)widget;
 	(void)data;
-	g_free(panel->name);
-	panel->name = g_strdup(atom_entry_text_get(panel->name_entry));
-	show_picker();
+	if (panel->modal_body)
+		atom_dialog_close(panel->modal_body, false);
 }
 
-static atom_widget *field(atom_widget *view, const char *label, const char *value)
+static void pick_from_modal(atom_widget *widget, void *data)
 {
-	atom_style(atom_label_add(view, label), "muted");
-	atom_widget *entry = atom_entry_add(view);
-	atom_entry_text_set(entry, value);
-	atom_on(entry, ATOM_ACTIVATED, save, NULL);
+	(void)widget;
+	(void)data;
+	capture_modal_draft();
+	panel->open_modal_after_pick = true;
+	if (panel->modal_body)
+		atom_dialog_close(panel->modal_body, false);
+}
+
+static void convert_desktop_to_program(atom_widget *widget, void *data)
+{
+	(void)widget;
+	(void)data;
+	capture_modal_draft();
+	char *prog = NULL, *flags = NULL;
+	if (panel->destination && load_desktop_command(panel->destination, NULL, &prog, &flags)) {
+		g_free(panel->program);
+		g_free(panel->flags);
+		panel->program = prog;
+		panel->flags = flags;
+		if (!panel->env)
+			panel->env = g_strdup("");
+		if (!panel->workspace)
+			panel->workspace = g_strdup("");
+		panel->mode = EDIT_PROGRAM;
+		panel->open_modal_after_pick = false;
+		if (panel->modal_body)
+			atom_dialog_close(panel->modal_body, false);
+		open_modal();
+	} else {
+		show_modal_error("Could not read Exec command from this desktop entry.");
+	}
+}
+
+static const char *parse_workspace_text(const char *raw, unsigned *out)
+{
+	g_autofree char *s = g_strstrip(g_strdup(raw ? raw : ""));
+	if (!*s) {
+		*out = 0;
+		return NULL;
+	}
+	char *end = NULL;
+	unsigned long val = strtoul(s, &end, 10);
+	if (end == s || *end != '\0' || val < 1 || val > 9)
+		return "Enter a workspace tag from 1 to 9, or leave blank for the focused workspace.";
+	*out = (unsigned)val;
+	return NULL;
+}
+
+static const char *parse_env_text(const char *raw, GPtrArray *out)
+{
+	g_auto(GStrv) lines = g_strsplit(raw ? raw : "", "\n", -1);
+	for (size_t i = 0; lines && lines[i]; i++) {
+		g_autofree char *line = g_strstrip(g_strdup(lines[i]));
+		if (!*line)
+			continue;
+		const char *eq = strchr(line, '=');
+		if (!eq || !menu_valid_env_name(line, (size_t)(eq - line)))
+			return "Environment variables must be KEY=VALUE, one per line.";
+		g_ptr_array_add(out, g_strdup(line));
+	}
+	g_ptr_array_add(out, NULL);
+	return NULL;
+}
+
+static void update_visibility_ui(void)
+{
+	if (!panel->visibility_btn || !panel->visibility_note)
+		return;
+	bool is_hidden = panel->hidden_edit == MENU_HIDDEN_HIDE;
+	atom_button_text_set(panel->visibility_btn, is_hidden ? "Hidden" : "Shown");
+	g_autofree char *note = NULL;
+	bool power = panel->id && menu_quicklaunch_power_copy(panel->id);
+	tam_jtree *row = panel->id ? go_member(go_catalog_rows(), panel->id) : NULL;
+	bool guard_hidden = panel->id && !go_shown(panel->id);
+	tam_jtree *saved_hidden = row ? go_member(row, "hidden") : NULL;
+	bool saved_manual_hide = tam_jtree_is_type(saved_hidden, TAM_JTREE_BOOL) &&
+		tam_jtree_get_boolean(saved_hidden);
+	if (is_hidden) {
+		if (power && !saved_manual_hide)
+			note = g_strdup("Hidden automatically: duplicate of System menu item. Click to show.");
+		else
+			note = g_strdup("Hidden from the Quick Launch menu.");
+	} else if (guard_hidden && !saved_manual_hide) {
+		const char *when = row ? go_jstr(row, "when") : "";
+		note = *when ?
+			g_strdup_printf("Still hidden by rule: when check failed (%s).", when) :
+			g_strdup("Still hidden by menu rule.");
+	} else if (power) {
+		note = g_strdup("Overrides the default System duplicate filter.");
+	} else {
+		note = g_strdup("Visible in the Quick Launch menu.");
+	}
+	atom_label_text_set(panel->visibility_note, note);
+}
+
+static void toggle_visibility(atom_widget *widget, void *data)
+{
+	(void)widget;
+	(void)data;
+	panel->hidden_edit = panel->hidden_edit == MENU_HIDDEN_HIDE ?
+		MENU_HIDDEN_SHOW : MENU_HIDDEN_HIDE;
+	update_visibility_ui();
+}
+
+static void save_modal(atom_widget *widget, void *data)
+{
+	(void)widget;
+	(void)data;
+	capture_modal_draft();
+	const char *label = panel->name ? panel->name : "";
+	const char *err = NULL;
+	if (panel->mode == EDIT_PROGRAM) {
+		g_autofree char *program = g_strstrip(g_strdup(panel->program ? panel->program : ""));
+		if (!menu_valid_program(program)) {
+			show_modal_error("Enter a full program path starting with /.");
+			return;
+		}
+		g_auto(GStrv) flags = NULL;
+		const char *flags_text = panel->flags ? panel->flags : "";
+		if (flags_text[strspn(flags_text, " \t\r\n")] != '\0') {
+			GError *gerr = NULL;
+			if (!g_shell_parse_argv(flags_text, NULL, &flags, &gerr)) {
+				show_modal_error(gerr ? gerr->message : "Could not parse flags.");
+				g_clear_error(&gerr);
+				return;
+			}
+		}
+		g_autoptr(GPtrArray) env = g_ptr_array_new_with_free_func(g_free);
+		err = parse_env_text(panel->env, env);
+		if (err) {
+			show_modal_error(err);
+			return;
+		}
+		unsigned workspace = 0;
+		err = parse_workspace_text(panel->workspace, &workspace);
+		if (err) {
+			show_modal_error(err);
+			return;
+		}
+		struct menu_shortcut_edit edit = {
+			.id = panel->id,
+			.label = label,
+			.field = "program",
+			.destination = program,
+			.flags = (const char *const *)flags,
+			.env = (const char *const *)env->pdata,
+			.workspace = workspace,
+			.hidden = panel->hidden_edit,
+		};
+		err = go_host.save_shortcut(panel->revision, &edit);
+	} else {
+		const char *field_name = panel->mode == EDIT_LEGACY_ACTION ? "action" :
+			panel->mode == EDIT_LEGACY_DESKTOP ? "desktop" : "target";
+		struct menu_shortcut_edit edit = {
+			.id = panel->id,
+			.label = label,
+			.field = field_name,
+			.destination = panel->destination ? panel->destination : "",
+			.hidden = panel->hidden_edit,
+		};
+		err = go_host.save_shortcut(panel->revision, &edit);
+	}
+	if (err) {
+		show_modal_error(err);
+		return;
+	}
+	panel->saved_refresh = true;
+	atom_dialog_close(panel->modal_body, true);
+}
+
+static atom_widget *modal_entry(atom_widget *form, const char *label, const char *value,
+	const char *placeholder)
+{
+	atom_style(atom_label_add(form, label), "muted");
+	atom_widget *entry = atom_entry_add(form);
+	atom_entry_text_set(entry, value ? value : "");
+	if (placeholder)
+		atom_entry_placeholder_set(entry, placeholder);
+	atom_on(entry, ATOM_ACTIVATED, save_modal, NULL);
 	return entry;
 }
 
-static void show_form(void)
+static void open_modal(void)
 {
-	atom_widget *view = page(EDIT_SHORTCUT, panel->id ? "Edit Quick Launch item" : "New Quick Launch item");
-	atom_widget *scroll = atom_scroller_add(view);
-	atom_expand(scroll, 1, 1);
-	atom_widget *form = box(scroll, ATOM_VERTICAL, 6);
-	atom_expand(form, 1, 0);
-	atom_align(form, ATOM_FILL, ATOM_START);
-	panel->name_entry = field(form, "Name", panel->name);
-	if (g_strcmp0(panel->field, "desktop") == 0) {
-		const struct go_app *app = go_app_by_id(panel->destination);
-		atom_style(atom_label_add(form, "App"), "muted");
-		atom_label_add(form, app ? app->label : panel->destination);
-		if (panel->id)
-			button(form, "Change App", "flat", change_app, NULL);
-	} else if (panel->field) {
-		panel->destination_entry = field(form, !strcmp(panel->field, "action") ? "Command" : "Menu ID",
-			panel->destination);
+	atom_widget *body = atom_dialog_add(panel->root, 500, modal_finished, NULL);
+	if (!body) {
+		show_list_error("Could not open the editor modal.");
+		return;
 	}
-	panel->error = atom_label_add(form, "");
-	atom_style(panel->error, "danger");
-	atom_label_wrap_set(panel->error, true);
-	atom_visible_set(panel->error, false);
-	atom_widget *tools = box(form, ATOM_HORIZONTAL, 6);
-	button(tools, "Save", "accent", save, NULL);
-	button(tools, "Cancel", "flat", back, NULL);
-	if (panel->id)
-		button(form, "Remove", "danger", remove_shortcut, NULL);
-	atom_focus(panel->name_entry);
+	panel->modal_body = body;
+	atom_box_spacing_set(body, 6);
+	atom_style(atom_label_add(body, panel->id ? "Edit Quick Launch Item" : "New Quick Launch Item"),
+		"heading");
+
+	panel->name_entry = modal_entry(body, "Label", panel->name, "e.g. Browser");
+
+	if (panel->mode == EDIT_PROGRAM) {
+		panel->program_entry = modal_entry(body, "Program Path", panel->program,
+			"/usr/bin/program");
+		panel->flags_entry = modal_entry(body, "Flags", panel->flags,
+			"e.g. --new-window");
+		atom_style(atom_label_add(body, "Environment Variables"), "muted");
+		panel->env_view = atom_text_view_add(body);
+		atom_entry_text_set(panel->env_view, panel->env ? panel->env : "");
+		atom_entry_placeholder_set(panel->env_view, "KEY=VALUE (one per line)");
+		atom_min_size(panel->env_view, 0, 72);
+		panel->workspace_entry = modal_entry(body, "Workspace Tag", panel->workspace,
+			"e.g. 3");
+		atom_widget *hint = atom_label_add(body,
+			"1–9 to open on that workspace. Leave blank to open on the focused workspace.");
+		atom_style(hint, "small");
+		atom_label_wrap_set(hint, true);
+	} else if (panel->mode == EDIT_LEGACY_DESKTOP) {
+		const struct go_app *app = panel->destination ? go_app_by_id(panel->destination) : NULL;
+		atom_style(atom_label_add(body, "App"), "muted");
+		atom_label_add(body, app ? app->label : (panel->destination ? panel->destination : ""));
+		atom_widget *row = box(body, ATOM_HORIZONTAL, 6);
+		button(row, "Change App…", "flat", pick_from_modal, NULL);
+		button(row, "Convert to Program Path…", "flat", convert_desktop_to_program, NULL);
+	} else {
+		panel->destination_entry = modal_entry(body,
+			panel->mode == EDIT_LEGACY_ACTION ? "Command" : "Menu ID",
+			panel->destination, NULL);
+	}
+
+	atom_widget *vis_row = box(body, ATOM_HORIZONTAL, 8);
+	atom_widget *vis_lbl = atom_label_add(vis_row, "Visibility");
+	atom_style(vis_lbl, "muted");
+	atom_expand(vis_lbl, 1, 0);
+	atom_align(vis_lbl, ATOM_START, ATOM_CENTER);
+	panel->visibility_btn = button(vis_row, "Shown", "flat", toggle_visibility, NULL);
+	atom_min_size(panel->visibility_btn, 72, 0);
+	panel->visibility_note = atom_label_add(body, "");
+	atom_style(panel->visibility_note, "small");
+	atom_label_wrap_set(panel->visibility_note, true);
+	update_visibility_ui();
+
+	panel->modal_error = atom_label_add(body, "");
+	atom_style(panel->modal_error, "danger");
+	atom_label_wrap_set(panel->modal_error, true);
+	atom_visible_set(panel->modal_error, false);
+
+	atom_widget *footer = box(body, ATOM_HORIZONTAL, 6);
+	atom_widget *left = box(footer, ATOM_HORIZONTAL, 6);
+	atom_expand(left, 1, 0);
+	if (!panel->id && panel->mode == EDIT_PROGRAM)
+		button(left, "Choose Installed App…", "flat", pick_from_modal, NULL);
+	button(footer, "Cancel", "flat", cancel_modal, NULL);
+	button(footer, "Save", "accent", save_modal, NULL);
+
+	atom_dialog_open(body, panel->name_entry);
+}
+
+static bool reorder_focused_row(int delta)
+{
+	if (!panel->rows)
+		return false;
+	for (size_t i = 0; i < panel->rows->len; i++) {
+		struct ql_row *r = g_ptr_array_index(panel->rows, i);
+		enum focus_kind kind = QL_FOCUS_NONE;
+		if (atom_focused(r->up))
+			kind = QL_FOCUS_UP;
+		else if (atom_focused(r->down))
+			kind = QL_FOCUS_DOWN;
+		else if (atom_focused(r->edit))
+			kind = QL_FOCUS_EDIT;
+		else if (atom_focused(r->del))
+			kind = QL_FOCUS_DEL;
+		if (kind != QL_FOCUS_NONE) {
+			move_item(r->id, delta, kind);
+			return true;
+		}
+	}
+	return false;
 }
 
 bool quicklaunch_open(atom_widget *parent, void (*on_done)(void))
@@ -350,6 +1098,7 @@ bool quicklaunch_open(atom_widget *parent, void (*on_done)(void))
 	panel->root = root;
 	panel->done = on_done;
 	panel->matches = g_ptr_array_new();
+	panel->rows = g_ptr_array_new_with_free_func(ql_row_free);
 	atom_expand(root, 1, 1);
 	show_shortcuts();
 	return true;
@@ -368,13 +1117,20 @@ bool quicklaunch_active(void)
 
 bool quicklaunch_key(uint32_t code, unsigned mods)
 {
+	if (mods == ATOM_MOD_ALT && panel->view == SHORTCUTS) {
+		if (code == ATOM_KEY_UP)
+			return reorder_focused_row(-1);
+		if (code == ATOM_KEY_DOWN)
+			return reorder_focused_row(1);
+		return false;
+	}
 	if (mods)
 		return false;
 	if (code == ATOM_KEY_ESC) {
 		if (panel->view == SHORTCUTS)
 			panel->done();
 		else
-			back(NULL, NULL);
+			cancel_picker(NULL, NULL);
 		return true;
 	}
 	if (panel->view != PICK_APP)

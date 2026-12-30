@@ -472,7 +472,7 @@ static void go_manage_quicklaunch(void)
 	if (quicklaunch_open(go.right, go_end_management)) {
 		atom_visible_set(*go.target.scroller, false);
 		atom_disabled_set(*go.target.search, true);
-		atom_label_text_set(go.help, "Tab moves between controls. Esc goes back.");
+		atom_label_text_set(go.help, "Tab moves. Enter activates. Alt+Up/Down reorders. Esc goes back.");
 	}
 }
 
@@ -506,6 +506,8 @@ static void go_pick(const struct go_row *row)
 	case GO_ACTION:
 		if (strcmp(id, "about") == 0) { /* found by a search: a section here */
 			go_navigate(id);
+		} else if (*go_jstr(item, "program")) {
+			go_host.run_program(item);
 		} else if (*go_jstr(item, "desktop")) {
 			go_launch_desktop(go_jstr(item, "desktop"));
 		} else if (go_needs_answer(id)) {

@@ -94,6 +94,7 @@ bool go_can_pick(const struct go_row *row);
 int go_row_height(const struct go_row *row);
 bool go_shown(const char *id);
 bool go_quicklaunch_shown(const char *id);
+char *go_quicklaunch_hidden_reason(const char *id);
 const struct go_app *go_app_by_id(const char *id);
 bool go_needs_answer(const char *id);
 char *go_path(const char *id);

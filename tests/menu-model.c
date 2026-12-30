@@ -173,6 +173,144 @@ static void test_quicklaunch_edits(void)
 	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void test_quicklaunch_structured(void)
+{
+	g_autofree char *dir = g_dir_make_tmp("dock-structured.XXXXXX", NULL);
+	g_assert_nonnull(dir);
+	g_autofree char *defaults = g_build_filename(dir, "default", NULL);
+	g_autofree char *extension = g_build_filename(dir, "extension", NULL);
+	g_autofree char *lock_path = g_strconcat(extension, ".lock", NULL);
+	write_file(defaults, "{\"quicklaunch\":{\"label\":\"Quick Launch\"},"
+		"\"quicklaunch.a\":{\"label\":\"Alpha\",\"action\":\"tam-app -- true\"},"
+		"\"quicklaunch.b\":{\"label\":\"Beta\",\"action\":\"tam-app -- false\"},"
+		"\"quicklaunch.c\":{\"label\":\"Gamma\",\"action\":\"tam-app -- true\"}}");
+	struct menu_model *model = menu_model_new(defaults, extension);
+	g_assert_true(menu_model_refresh(model));
+
+	const char *flags[] = { "--new-window", "--flag=a b", NULL };
+	const char *env[] = { "FOO=bar", "BAZ=1=2", NULL };
+	struct menu_shortcut_edit bad_prog = {
+		.id = "quicklaunch.a", .label = "Browser", .field = "program",
+		.destination = "chromium", .flags = flags, .env = env, .workspace = 3,
+	};
+	g_assert_nonnull(menu_model_save_shortcut(model, menu_model_revision(model), &bad_prog));
+
+	const char *bad_env[] = { "1BAD=x", NULL };
+	struct menu_shortcut_edit bad_env_edit = {
+		.id = "quicklaunch.a", .label = "Browser", .field = "program",
+		.destination = "/usr/bin/true", .flags = flags, .env = bad_env, .workspace = 3,
+	};
+	g_assert_nonnull(menu_model_save_shortcut(model, menu_model_revision(model), &bad_env_edit));
+
+	struct menu_shortcut_edit bad_ws = {
+		.id = "quicklaunch.a", .label = "Browser", .field = "program",
+		.destination = "/usr/bin/true", .flags = flags, .env = env, .workspace = 10,
+	};
+	g_assert_nonnull(menu_model_save_shortcut(model, menu_model_revision(model), &bad_ws));
+
+	struct menu_shortcut_edit good = {
+		.id = "quicklaunch.a", .label = "Browser", .field = "program",
+		.destination = "/usr/bin/true", .flags = flags, .env = env, .workspace = 3,
+	};
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &good));
+	g_assert_true(menu_model_refresh(model));
+	tam_jtree *row = menu_member(menu_model_rows(model), "quicklaunch.a");
+	g_assert_cmpstr(menu_string(row, "label"), ==, "Browser");
+	g_assert_cmpstr(menu_string(row, "program"), ==, "/usr/bin/true");
+	g_assert_cmpstr(menu_string(row, "action"), ==, "");
+	g_assert_cmpuint(tam_jtree_array_length(menu_member(row, "flags")), ==, 2);
+	g_assert_cmpstr(tam_jtree_get_string(tam_jtree_array_get_idx(menu_member(row, "flags"), 1)), ==, "--flag=a b");
+	g_assert_cmpstr(menu_string(menu_member(row, "env"), "BAZ"), ==, "1=2");
+	g_assert_cmpint(tam_jtree_get_int64(menu_member(row, "workspace")), ==, 3);
+	g_assert_true(menu_visible(menu_model_rows(model), NULL, "quicklaunch.a"));
+
+	/* Move quicklaunch.c up one slot -> order becomes a, c, b */
+	g_assert_null(menu_model_move_shortcut(model, menu_model_revision(model), "quicklaunch.c", -1));
+	g_assert_true(menu_model_refresh(model));
+	tam_jtree *doc = tam_jtree_from_file(extension);
+	const char *k1 = NULL, *k2 = NULL, *k3 = NULL;
+	tam_jtree *v = NULL;
+	tam_jtree_member_at(doc, 1, &k1, &v);
+	tam_jtree_member_at(doc, 2, &k2, &v);
+	tam_jtree_member_at(doc, 3, &k3, &v);
+	g_assert_cmpstr(k1, ==, "quicklaunch.a");
+	g_assert_cmpstr(k2, ==, "quicklaunch.c");
+	g_assert_cmpstr(k3, ==, "quicklaunch.b");
+	tam_jtree_put(doc);
+
+	/* Move quicklaunch.a down one slot -> order becomes c, a, b */
+	g_assert_null(menu_model_move_shortcut(model, menu_model_revision(model), "quicklaunch.a", 1));
+	g_assert_true(menu_model_refresh(model));
+	doc = tam_jtree_from_file(extension);
+	tam_jtree_member_at(doc, 1, &k1, &v);
+	tam_jtree_member_at(doc, 2, &k2, &v);
+	g_assert_cmpstr(k1, ==, "quicklaunch.c");
+	g_assert_cmpstr(k2, ==, "quicklaunch.a");
+	tam_jtree_put(doc);
+
+	/* followWorkspace toggle persists */
+	g_assert_null(menu_model_set_follow_workspace(model, menu_model_revision(model), false));
+	g_assert_true(menu_model_refresh(model));
+	g_assert_false(tam_jtree_get_boolean(menu_member(menu_member(menu_model_rows(model), "quicklaunch"), "followWorkspace")));
+
+	/* Clearing workspace tag (0) removes the field */
+	good.workspace = 0;
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &good));
+	g_assert_true(menu_model_refresh(model));
+	g_assert_null(menu_member(menu_member(menu_model_rows(model), "quicklaunch.a"), "workspace"));
+
+	/* Invalid JSON shapes are rejected */
+	const char *bad_docs[] = {
+		"{\"quicklaunch.x\":{\"program\":\"relative\"}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"workspace\":0}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"workspace\":10}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"env\":{\"1BAD\":\"x\"}}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"action\":\"true\"}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"followWorkspace\":true}}",
+		"{\"quicklaunch.x\":{\"program\":\"/bin/true\",\"hidden\":\"yes\"}}",
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(bad_docs); i++) {
+		write_file(extension, bad_docs[i]);
+		g_assert_false(menu_model_refresh(model));
+	}
+
+	/* Manual hidden flag: hide removes from menu_visible; show clears on normal items
+	 * and writes explicit hidden:false on power-copy items to override default hiding. */
+	write_file(extension, "{\"quicklaunch\":{\"label\":\"Quick Launch\"},"
+		"\"quicklaunch.a\":{\"label\":\"Alpha\",\"program\":\"/usr/bin/true\"},"
+		"\"quicklaunch.suspend\":{\"label\":\"Suspend\",\"action\":\"true\"}}");
+	g_assert_true(menu_model_refresh(model));
+	struct menu_shortcut_edit hide_a = {
+		.id = "quicklaunch.a", .label = "Alpha", .hidden = MENU_HIDDEN_HIDE,
+	};
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &hide_a));
+	g_assert_true(menu_model_refresh(model));
+	g_assert_false(menu_visible(menu_model_rows(model), NULL, "quicklaunch.a"));
+
+	struct menu_shortcut_edit show_a = {
+		.id = "quicklaunch.a", .label = "Alpha", .hidden = MENU_HIDDEN_SHOW,
+	};
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &show_a));
+	g_assert_true(menu_model_refresh(model));
+	g_assert_true(menu_visible(menu_model_rows(model), NULL, "quicklaunch.a"));
+	g_assert_null(menu_member(menu_member(menu_model_rows(model), "quicklaunch.a"), "hidden"));
+
+	struct menu_shortcut_edit show_suspend = {
+		.id = "quicklaunch.suspend", .label = "Suspend", .hidden = MENU_HIDDEN_SHOW,
+	};
+	g_assert_null(menu_model_save_shortcut(model, menu_model_revision(model), &show_suspend));
+	g_assert_true(menu_model_refresh(model));
+	tam_jtree *susp_hidden = menu_member(menu_member(menu_model_rows(model), "quicklaunch.suspend"), "hidden");
+	g_assert_true(tam_jtree_is_type(susp_hidden, TAM_JTREE_BOOL));
+	g_assert_false(tam_jtree_get_boolean(susp_hidden));
+
+	menu_model_free(model);
+	g_assert_cmpint(g_unlink(defaults), ==, 0);
+	g_assert_cmpint(g_unlink(extension), ==, 0);
+	g_assert_cmpint(g_unlink(lock_path), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static int changes;
 
 static void changed(void)
@@ -302,6 +440,7 @@ int main(int argc, char **argv)
 {
 	test_catalog();
 	test_quicklaunch_edits();
+	test_quicklaunch_structured();
 	assert_catalog("tests/menu.jsonc", "quicklaunch");
 	if (argc > 1)
 		assert_catalog(argv[1], "quicklaunch");

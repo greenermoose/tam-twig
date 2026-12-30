@@ -18,7 +18,10 @@ struct go_menu_host {
 	tam_jtree *(*catalog)(void);
 	unsigned (*catalog_revision)(void);
 	const char *(*save_shortcut)(unsigned revision, const struct menu_shortcut_edit *edit);
+	const char *(*move_shortcut)(unsigned revision, const char *id, int delta);
+	const char *(*set_follow_workspace)(unsigned revision, bool follow);
 	void (*run_action)(const char *action, bool capture);
+	void (*run_program)(tam_jtree *item);
 	void (*close_menu)(void);
 	void (*search_changed)(atom_widget *entry, void *owner);
 	bool (*popup_key_filter)(atom_widget *window, uint32_t code,

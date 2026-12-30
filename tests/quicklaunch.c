@@ -11,6 +11,7 @@ void atom__test_key(atom_widget *window, uint32_t key, bool pressed);
 static struct menu_model *model;
 static struct go_menu_target target;
 static char *launched;
+static char *launched_program;
 static int closes;
 
 static tam_jtree *catalog_rows(void)
@@ -33,11 +34,38 @@ static const char *save_shortcut(unsigned acted_on, const struct menu_shortcut_e
 	return error;
 }
 
+static const char *move_shortcut(unsigned acted_on, const char *id, int delta)
+{
+	const char *error = menu_model_move_shortcut(model, acted_on, id, delta);
+	if (!error) {
+		g_assert_true(menu_model_refresh(model));
+		go_menu_rebuild(target.owner, atom_entry_text_get(*target.search));
+	}
+	return error;
+}
+
+static const char *set_follow(unsigned acted_on, bool follow)
+{
+	const char *error = menu_model_set_follow_workspace(model, acted_on, follow);
+	if (!error) {
+		g_assert_true(menu_model_refresh(model));
+		go_menu_rebuild(target.owner, atom_entry_text_get(*target.search));
+	}
+	return error;
+}
+
 static void run_action(const char *action, bool capture)
 {
 	(void)capture;
 	g_free(launched);
 	launched = g_strdup(action);
+}
+
+static void run_program(tam_jtree *item)
+{
+	g_free(launched_program);
+	launched_program = g_strdup(menu_string(item, "program"));
+	closes++;
 }
 
 bool app_launch(const char *id, bool in_session)
@@ -81,6 +109,15 @@ static void key(uint32_t keycode)
 	atom_win_render(target.window);
 }
 
+static void alt_key(uint32_t keycode)
+{
+	atom__test_key(target.window, ATOM_KEY_LEFTALT, true);
+	atom__test_key(target.window, keycode, true);
+	atom__test_key(target.window, keycode, false);
+	atom__test_key(target.window, ATOM_KEY_LEFTALT, false);
+	atom_win_render(target.window);
+}
+
 static void point(atom_widget *canvas, int row)
 {
 	struct atom_rect r = atom_geometry(canvas);
@@ -96,10 +133,10 @@ static void click(atom_widget *canvas, int row)
 	atom_win_render(target.window);
 }
 
-static const char *desktop_shortcut(tam_jtree *rows)
+static const char *program_shortcut(tam_jtree *rows, const char *path)
 {
 	tam_jtree_object_foreach(rows, id, row) {
-		if (!strcmp(menu_string(row, "desktop"), "test-app.desktop"))
+		if (!strcmp(menu_string(row, "program"), path))
 			return id;
 	}
 	return NULL;
@@ -124,11 +161,13 @@ int main(void)
 	model = menu_model_new(defaults, extension);
 	g_assert_true(menu_model_refresh(model));
 	go_menu_init(&(struct go_menu_host){
-		.catalog = catalog_rows, .catalog_revision = revision, .save_shortcut = save_shortcut,
-		.run_action = run_action, .close_menu = close_menu, .search_changed = search_changed,
-		.popup_key_filter = popup_key_filter,
+		.catalog = catalog_rows, .catalog_revision = revision,
+		.save_shortcut = save_shortcut, .move_shortcut = move_shortcut,
+		.set_follow_workspace = set_follow, .run_action = run_action,
+		.run_program = run_program, .close_menu = close_menu,
+		.search_changed = search_changed, .popup_key_filter = popup_key_filter,
 	});
-	atom_widget *win = atom_win_offscreen(400, 420, 120);
+	atom_widget *win = atom_win_offscreen(680, 580, 120);
 	atom_widget *body = NULL, *search = NULL, *scroller = NULL;
 	g_autofree char *route = NULL;
 	target = (struct go_menu_target){
@@ -154,25 +193,52 @@ int main(void)
 	g_assert_true(go_menu_editing());
 	g_assert_cmpstr(route, ==, "quicklaunch");
 
-	/* Add Item, filter the Apps picker, choose the app, and save. */
+	/* Toggle "Switch to workspace on launch" via keyboard. */
+	key(ATOM_KEY_TAB); /* Done */
+	key(ATOM_KEY_TAB); /* Follow toggle */
+	key(ATOM_KEY_ENTER);
+	g_assert_false(tam_jtree_get_boolean(menu_member(menu_member(catalog_rows(), "quicklaunch"), "followWorkspace")));
+
+	/* Shift+Tab back to Add Item, open modal, pick installed app, set workspace 3, and save. */
+	atom__test_key(target.window, ATOM_KEY_LEFTSHIFT, true);
+	key(ATOM_KEY_TAB);
+	key(ATOM_KEY_TAB);
+	atom__test_key(target.window, ATOM_KEY_LEFTSHIFT, false);
+	key(ATOM_KEY_ENTER); /* Add Item -> opens modal */
+	for (int i = 0; i < 6; i++)
+		key(ATOM_KEY_TAB); /* Choose Installed App… (after Visibility toggle) */
 	key(ATOM_KEY_ENTER);
 	key(ATOM_KEY_T);
-	key(ATOM_KEY_ENTER);
-	key(ATOM_KEY_ENTER);
-	g_autofree char *saved_app = g_strdup(desktop_shortcut(catalog_rows()));
+	key(ATOM_KEY_ENTER); /* picks Test Application -> reopens modal */
+	for (int i = 0; i < 4; i++)
+		key(ATOM_KEY_TAB); /* Workspace Tag */
+	key(ATOM_KEY_3);
+	key(ATOM_KEY_ENTER); /* Save */
+	g_autofree char *saved_app = g_strdup(program_shortcut(catalog_rows(), "/usr/bin/true"));
 	g_assert_nonnull(saved_app);
+	g_assert_cmpint(tam_jtree_get_int64(menu_member(menu_member(catalog_rows(), saved_app), "workspace")), ==, 3);
+
+	/* Search ranks Quick Launch entry ahead of raw Apps entry on equal match. */
 	key(ATOM_KEY_ESC);
 	g_assert_false(go_menu_editing());
+	go_menu_rebuild(win, "test application");
+	g_assert_cmpuint(go.rows->len, >=, 2);
+	g_assert_cmpstr(((struct go_row *)g_ptr_array_index(go.rows, 0))->id, ==, saved_app);
+	go_menu_rebuild(win, "");
+
+	/* Clicking the structured item invokes run_program. */
 	click(go.list, 1);
-	g_assert_cmpstr(launched, ==, "test-app.desktop");
+	g_assert_cmpstr(launched_program, ==, "/usr/bin/true");
 	g_assert_cmpint(closes, ==, 1);
 
-	/* Enter the editor by keyboard, select the command, and replace it. */
+	/* Enter the editor by keyboard, edit Custom's legacy command in the modal. */
 	key(ATOM_KEY_TAB);
 	key(ATOM_KEY_ENTER);
 	g_assert_true(go_menu_editing());
 	key(ATOM_KEY_TAB); /* Done */
-	key(ATOM_KEY_TAB); /* Custom */
+	key(ATOM_KEY_TAB); /* Follow toggle */
+	key(ATOM_KEY_TAB); /* row 0 down (up disabled) */
+	key(ATOM_KEY_TAB); /* row 0 edit */
 	key(ATOM_KEY_ENTER);
 	key(ATOM_KEY_TAB); /* Command */
 	key(ATOM_KEY_END);
@@ -181,27 +247,28 @@ int main(void)
 	key(ATOM_KEY_ENTER);
 	g_assert_cmpstr(menu_string(menu_member(catalog_rows(), "quicklaunch.custom"), "action"), ==, "true a");
 
-	/* A new custom command appears beside the existing app and command. */
-	key(ATOM_KEY_ENTER); /* Add Item */
-	key(ATOM_KEY_TAB); /* Apps list */
-	key(ATOM_KEY_TAB); /* Custom Command */
-	key(ATOM_KEY_ENTER);
-	key(ATOM_KEY_X);
-	key(ATOM_KEY_TAB); /* Command */
-	key(ATOM_KEY_Y);
-	key(ATOM_KEY_ENTER);
-	g_assert_cmpuint(tam_jtree_object_length(catalog_rows()), ==, 6);
+	/* Alt+Down moves row 0 (Custom) below row 1 (Test Application), then Alt+Up restores it. */
+	alt_key(ATOM_KEY_DOWN);
+	tam_jtree *doc = tam_jtree_from_file(extension);
+	const char *first_key = NULL;
+	tam_jtree *first_val = NULL;
+	tam_jtree_member_at(doc, 1, &first_key, &first_val);
+	g_assert_cmpstr(first_key, ==, saved_app);
+	tam_jtree_put(doc);
 
-	/* Remove the command using the editor's confirmation. */
-	key(ATOM_KEY_TAB);
-	key(ATOM_KEY_TAB);
+	alt_key(ATOM_KEY_UP);
+	doc = tam_jtree_from_file(extension);
+	tam_jtree_member_at(doc, 1, &first_key, &first_val);
+	g_assert_cmpstr(first_key, ==, "quicklaunch.custom");
+	tam_jtree_put(doc);
+
+	/* Delete Custom using its row Delete button + confirmation modal. */
+	key(ATOM_KEY_TAB); /* Delete */
 	key(ATOM_KEY_ENTER);
-	for (int i = 0; i < 4; i++)
-		key(ATOM_KEY_TAB);
-	key(ATOM_KEY_ENTER);
-	key(ATOM_KEY_TAB);
+	key(ATOM_KEY_TAB); /* Remove */
 	key(ATOM_KEY_ENTER);
 	g_assert_null(menu_member(catalog_rows(), "quicklaunch.custom"));
+
 	click(go.side, 1);
 	g_assert_false(go_menu_editing());
 	g_assert_cmpstr(route, ==, "apps");
@@ -221,10 +288,12 @@ int main(void)
 	menu_model_free(model);
 	model = menu_model_new(defaults, extension);
 	g_assert_true(menu_model_refresh(model));
-	g_assert_cmpstr(desktop_shortcut(catalog_rows()), ==, saved_app);
+	g_assert_cmpstr(program_shortcut(catalog_rows(), "/usr/bin/true"), ==, saved_app);
 	g_assert_null(menu_member(catalog_rows(), "quicklaunch.custom"));
+	g_assert_false(tam_jtree_get_boolean(menu_member(menu_member(catalog_rows(), "quicklaunch"), "followWorkspace")));
 	menu_model_free(model);
 	g_free(launched);
+	g_free(launched_program);
 	g_autofree char *lock_path = g_strconcat(extension, ".lock", NULL);
 	g_assert_cmpint(g_unlink(lock_path), ==, 0);
 	g_assert_cmpint(g_unlink(extension), ==, 0);
