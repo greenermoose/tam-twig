@@ -319,6 +319,7 @@ tp.bind("Meta+Shift+t", tp.dsp.spawn("tam-menu toggle style"), { desc = "Style m
 tp.bind("Meta+Ctrl+i", tp.dsp.spawn("tam-toggle-idle"), { desc = "Toggle locking on idle" })
 tp.bind("Meta+Ctrl+j", tp.dsp.spawn("tam-toggle-nightlight"), { desc = "Toggle nightlight" })
 tp.bind("Meta+Ctrl+l", tp.dsp.spawn("tam-system-lock"), { desc = "Lock system" })
+tp.bind("Meta+grave", tp.dsp.spawn("tam-pane msg screen give"), { desc = "Text mode" })
 tp.bind("Meta+Shift+j", tp.dsp.spawn("tam-launch-journal add"), { desc = "Quick note" })
 
 tp.bind("Print", tp.dsp.spawn("tam-capture-screenshot"), { desc = "Screenshot" })

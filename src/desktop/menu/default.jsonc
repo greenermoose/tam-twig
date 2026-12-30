@@ -27,6 +27,7 @@
   "update": {"icon":"","label":"Update","aliases":["restart","refresh"]},
   "about": {"icon":"","label":"About","action":"tam-launch-about"},
   "system": {"icon":"","label":"System","aliases":["power-menu"]},
+  "system.text-mode": {"icon":"","label":"Text mode","when":"tam-pane msg screen","action":"tam-pane msg screen give"},
   "system.lock": {"icon":"","label":"Lock","action":"tam-system-lock"},
   "system.suspend": {"icon":"󰒲","label":"Suspend","when":"! tam-toggle-enabled suspend-off","action":"tam-system-suspend"},
   "system.hibernate": {"icon":"󰤁","label":"Hibernate","when":"tam-hibernation-available","action":"tam-system-suspend hibernate"},

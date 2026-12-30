@@ -37,6 +37,9 @@ local O_RDWR = 2
 local O_NOFOLLOW = 131072
 local O_CLOEXEC = 524288
 local O_NONBLOCK = 2048
+local F_GETFD = 1
+local F_SETFD = 2
+local FD_CLOEXEC = 1
 local LOCK_EX = 2
 local LOCK_NB = 4
 local SIG_BLOCK = 0
@@ -290,13 +293,29 @@ end
 -- file in the private runtime directory. The owner removes it once the new
 -- processes have started. Only the owner signals them, so no other process
 -- can be hit by mistake.
+local function parse_link_fd(getenv)
+  local raw = getenv("TAM_BALM_LINK_FD")
+  if type(raw) ~= "string" or not raw:match("^%d+$") then return nil end
+  local fd = tonumber(raw)
+  if not fd or fd < 3 then return nil end
+  return fd
+end
+
+local function set_cloexec(fd)
+  if not fd then return end
+  local flags = C.fcntl(fd, F_GETFD, 0)
+  if flags >= 0 and (flags % 2) == 0 then
+    C.fcntl(fd, F_SETFD, flags + FD_CLOEXEC)
+  end
+end
+
 local RESTART_SECONDS = 2
-local function direct_session(d, runtime, argv, stopping, pause)
+local function direct_session(d, runtime, argv, stopping, pause, link_fd)
   local path = runtime .. "/tam-pane-session.ready"
   local children = {}
   local bus_launcher = C.getppid()
-  local function start(cmd)
-    local handle = d.popen(cmd)
+  local function start(cmd, opts)
+    local handle = d.popen(cmd, opts)
     children[#children + 1] = handle
     return handle
   end
@@ -379,7 +398,8 @@ local function direct_session(d, runtime, argv, stopping, pause)
     os.remove(path)
     os.remove(audio_request)
     os.remove(dock_request)
-    local pane = start(argv)
+    local pane = start(argv, link_fd and { keep_fd = link_fd } or nil)
+    if link_fd then C.close(link_fd); link_fd = nil end
     local deadline = d.now() + 30
     local active = false
     while not stopping() and C.getppid() == bus_launcher do
@@ -442,13 +462,17 @@ function M.run(argv, deps)
     if d.stopping then return d.stopping(state) end
     return state ~= nil and state.stopped == true
   end
+  local link_fd = parse_link_fd(d.getenv)
+  if link_fd then set_cloexec(link_fd) end
   local function body()
     if direct(d.getenv) then
       ;(d.initialize or M.initialize)(d)
       if d.install_signals then state = d.install_signals() end
-      return direct_session(d, runtime, argv, stopping, function(seconds)
+      local res = direct_session(d, runtime, argv, stopping, function(seconds)
         if state and d.signal_sleep then d.signal_sleep(state, seconds) else d.sleep(seconds) end
-      end)
+      end, link_fd)
+      link_fd = nil
+      return res
     end
     d.run({ d.lua or d.luajit, d.wait_stopped_path }, { timeout = 35, check = true })
     M.release_previous(d)
@@ -461,7 +485,8 @@ function M.run(argv, deps)
     }
     for _, a in ipairs(M.JOURNAL) do full[#full + 1] = a end
     for _, a in ipairs(argv) do full[#full + 1] = a end
-    child = d.popen(full)
+    child = d.popen(full, link_fd and { keep_fd = link_fd } or nil)
+    if link_fd then C.close(link_fd); link_fd = nil end
     local deadline = d.now() + 30
     local active = false
     local last_code = child:poll()

@@ -37,6 +37,9 @@ local WNOHANG = 1
 local O_CLOEXEC = 524288
 local O_NONBLOCK = 2048
 local O_WRONLY = 1
+local F_GETFD = 1
+local F_SETFD = 2
+local FD_CLOEXEC = 1
 local F_GETFL = 3
 local F_SETFL = 4
 local SIGKILL = 9
@@ -237,8 +240,20 @@ end
 M._run_cmd = run_cmd
 
 -- Start a child with inherited stdio; returns a handle with poll/wait.
-local function popen_cmd(argv)
-  local pid, exec_errno = spawn(argv, nil)
+-- opts.keep_fd clears FD_CLOEXEC on that descriptor in the child only.
+local function popen_cmd(argv, opts)
+  local keep_fd = opts and opts.keep_fd
+  local on_child = nil
+  if keep_fd then
+    on_child = function()
+      local flags = C.fcntl(keep_fd, F_GETFD, 0)
+      if flags >= 0 then
+        local cleared = flags - (flags % 2 == 1 and FD_CLOEXEC or 0)
+        C.fcntl(keep_fd, F_SETFD, cleared)
+      end
+    end
+  end
+  local pid, exec_errno = spawn(argv, on_child)
   if exec_errno then
     error(("[Errno %d] %s: '%s'"):format(exec_errno,
       ffi.string(C.strerror(exec_errno)), argv[1]), 0)

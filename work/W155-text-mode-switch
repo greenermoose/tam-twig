@@ -1,0 +1,39 @@
+W155 DESKTOP KEYBINDING, MENU, AND LINK PASS-THROUGH FOR TEXT MODE (0.4.109)
+
+Date: 2026-12-30
+AI harness: Antigravity CLI
+AI model: Gemini Neon (Medium)
+Commits: this one
+
+GUIDANCE
+
+  Pass tam-balm's desktop-switch socketpair descriptor down to tam-pane and
+  add Meta+Grave and the System menu's Text mode entry.
+
+DONE
+
+  - src/desktop/session/tam-pane-session: explicitly unset TAM_BALM_SOCKET.
+  - src/desktop/session/wait-stopped.lua and session-owner.lua: mark
+    TAM_BALM_LINK_FD FD_CLOEXEC at startup, clear FD_CLOEXEC only in the child
+    spawning tam-pane (systemd-run and direct OpenRC/runit), and close the
+    owner's copy after spawn so helpers never hold it open.
+  - src/desktop/session/tam-pane.lua: bind Meta+grave (unlocked only) to
+    "tam-pane msg screen give" (Text mode).
+  - src/desktop/menu/default.jsonc: add "Text mode" under System, shown when
+    "tam-pane msg screen" succeeds.
+
+CHECKED
+
+  - Session launcher, session defaults, tam-pane controls, milestones 11-14,
+    menu keybindings, and menu-actions tests.
+  - fred-vm on Arch (logind) and Alpine (elogind) with tam-balm 0.7.0,
+    tam-pane 0.9.36, and tam-stem 0.3.45.
+
+FAILED
+
+  - Nothing in these changes (pre-existing test-quicklaunch and tam-dns lua
+    path tests were untouched).
+
+HANDOFF
+
+  - Needs tam-pane 0.9.36, tam-balm 0.7.0, and tam-stem 0.3.45.
