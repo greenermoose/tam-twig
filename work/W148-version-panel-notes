@@ -1,0 +1,47 @@
+W148 VERSION PANEL RELEASE HEADINGS
+
+Date: 2026-12-29
+AI harness: agy 1.6.5
+AI model: gemini-helium-high
+Commits: 05c289b
+
+GUIDANCE
+
+  Fred: "Remove the word "Tamlinux" under each of the release versions in
+  the lower right panel. It's enough to show Tamlinux 0.9.4 in the top
+  right panel. Also "a version in color changed in 0.9.4" doesn't make
+  sense for this list. Don't show them all in change color. They should
+  be plain color. Ask if you have questions."
+
+  Fred: "1 yes / 2 yes, use plain regular fg inside tam-twig only /
+  3 reword it"
+
+  Fred: "commit the change and finish the claim"
+
+  Fred: "install to local. Do a VERSION bump and a work session record."
+
+DONE
+
+  - src/components-panel.c: components_notes() takes bool is_tamlinux so
+    the Tamlinux view shows bare release versions (0.9.3, 0.9.2, ...)
+    without the "Tamlinux " prefix. Component views and More programs
+    keep "Tamlinux" for context. Non-newest_only release headings now use
+    NULL (plain regular fg) instead of "accent". Left rail and More
+    programs titles still highlight changed versions in "accent".
+  - src/components-panel.c: components_about() subtitle reworded to
+    "A version on the left in color changed in Tamlinux <version>."
+  - Checked with make, lua tests/bar-fit.lua build/tam-dock (5/5),
+    lua tests/version-widget-headless.lua build/tam-dock (2/2), and
+    headless tam-pane screenshots of all three views.
+  - Bumped VERSION to 0.4.101 and installed tam-dock to ~/.local via
+    make install-dock PREFIX=$HOME/.local.
+
+FAILED
+
+  - First headless screenshot helper tried multiple tam-shot calls under
+    one tp.capture grant; only the first succeeded. Captured one view per
+    private compositor run instead.
+
+HANDOFF
+
+  - Fred's live trial of tam-dock 0.4.101 from ~/.local/bin.

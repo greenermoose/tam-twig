@@ -1,8 +1,14 @@
 WHATNOW
 
-Updated: 2026-12-29, with W147
+Updated: 2026-12-29, with W148
 
 STATE
+
+  W148 on dev (0.4.101): in the Tamlinux view of the version panel,
+  release headings drop the "Tamlinux " prefix and use plain regular fg
+  instead of accent; component views keep "Tamlinux" in plain regular fg,
+  and the subtitle now says "A version on the left in color". Installed
+  with make install-dock PREFIX=$HOME/.local. Fred has not tried it live.
 
   W147 on dev (0.4.100): in the gear menu, Shift+Tab from the left rail
   goes to the indicators under it, and Enter turns one on or off. make
