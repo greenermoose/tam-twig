@@ -1,0 +1,52 @@
+W159 NB66C ALL-SIX APPLETS INTEGRATION (0.4.113)
+
+Date: 2026-12-31
+AI harness: Antigravity CLI
+AI model: Gemini Helium (High)
+Commits: This record accompanies the change.
+
+GUIDANCE
+
+  Tamlinux 0.9 slice NB66c: verify all six migrated tam-lets applets
+  together from a staged install (failure isolation, retry limit, reload,
+  missing executable, resident vs on-demand memory) and run paired idle and
+  refresh/timeout measurements against Tamlinux 0.8.12 (tam-dock 0.4.61).
+
+DONE
+
+  - Added tests/applets-integration.lua covering stock on-demand lifecycle
+    (tam-monitor exits on close; tam-calendar stays resident), all-six
+    pre-open (< 3 MiB) and post-open private memory, SIGTERM stop, SIGKILL
+    crash + retry limit + reload recovery, SIGSTOP hang replacement (> 1 s
+    ask timeout), layout preservation, and missing tam-lets across all six
+    real applets.
+  - Updated tests/idle-cost.lua: optional per-dock @LETS_DIR, --plugins-dir,
+    --env, --refresh, --baseline, and --perf-wakeups (pkexec /usr/bin/perf
+    stat filtered to test PIDs using --pre touch barrier); separated helper
+    CPU (live + reaped cutime+cstime), kernel sched:sched_wakeup, vctx/s,
+    and nvctx/s (no longer mislabeling voluntary switches as wakeups);
+    allowed signed deltas when a transient child exits between samples.
+  - Verified against staged 0.9.5 (tam-dock 0.4.112 + tam-lets 0.4.4):
+    - tests/applets-integration.lua: 9/9 pass (resident pre-open 308-324 KiB;
+      all six real applets pass stop, crash+limit, reload, hang).
+    - tests/applet-headless.lua: 15/15 pass.
+    - tests/applet-contract.lua: 2/2 pass.
+    - Step A 0.8.12 baseline (3x 45 s offline, with perf stat): CPU 1.30-1.39
+      ms/s (median 1.37), helper 3.11-3.33 ms/s, kernel wakeups 3.71/s,
+      vctx 4.04/s.
+    - Step B paired offline (3x 0.8.12 vs 3x 0.9.5, 45 s): 0.9.5 CPU
+      1.27-1.32 ms/s (median 1.30) vs 0.8.12 1.41-1.50 (median 1.49);
+      helper 3.33 ms/s both; vctx 4.07 vs 4.04/s; applets 300-320 KiB
+      pre-open and 0.000 ms/s CPU (tam-tides 0.001-0.002 ms/s).
+    - Step C paired refresh + timeout (3x 0.8.12 vs 3x 0.9.5, 45 s, mock
+      helpers for agents/clock/monitor + sysinfo fixture; weather/tides
+      offline due to hardcoded /usr/bin/curl HTTPS in both versions):
+      0.9.5 CPU 1.03-1.43 ms/s vs 0.8.12 1.87-2.29; helper 3.05-3.27 vs
+      3.32-3.55; vctx 4.13-4.16 vs 21.27-21.51/s.
+
+NOT DONE
+
+  - Step B and Step C polkit prompts timed out before authentication, so
+    kernel sched:sched_wakeup counts are recorded for Step A (0.8.12) only;
+    vctx/s and nvctx/s are recorded for all three steps.
+  - Fred's daily-use trial of the dock and all six applets (NB46).
