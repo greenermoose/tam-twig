@@ -25,13 +25,14 @@ enum {
 
 static const struct {
 	const char *id, *name;
+	int width;
 } known[APPLET_COUNT] = {
-	[APPLET_WEATHER] = { "fred.weather", "weather" },
-	[APPLET_TIDES] = { "fred.tides", "tides" },
-	[APPLET_AGENTS] = { "fred.agents", "agents" },
-	[APPLET_SYSINFO] = { "fred.sysinfo", "sysinfo" },
-	[APPLET_MONITOR] = { "fred.monitor", "monitor" },
-	[APPLET_CALENDAR] = { "fred.clock", "calendar" },
+	[APPLET_WEATHER] = { "fred.weather", "weather", 540 },
+	[APPLET_TIDES] = { "fred.tides", "tides", 400 },
+	[APPLET_AGENTS] = { "fred.agents", "agents", 560 },
+	[APPLET_SYSINFO] = { "fred.sysinfo", "sysinfo", 680 },
+	[APPLET_MONITOR] = { "fred.monitor", "monitor", 400 },
+	[APPLET_CALENDAR] = { "fred.clock", "calendar", 400 },
 };
 
 static struct running {
@@ -64,6 +65,7 @@ int applet_find(const char *id)
 }
 
 const char *applet_id(enum applet applet) { return known[applet].id; }
+int applet_width(enum applet applet) { return known[applet].width; }
 bool applet_visible(enum applet applet) { return running[applet].visible; }
 
 const char *applet_words(enum applet applet)
@@ -352,6 +354,15 @@ bool applet_open(enum applet applet, const struct applet_place *place)
 		place->x < 0 ? (const char *)NULL : "x", x, (const char *)NULL) == 0;
 }
 
+void applet_pin_open(void)
+{
+	if (opened < 0)
+		return;
+	struct running *it = &running[opened];
+	if (it->link)
+		tam_link_send(it->link, "pin", NULL);
+}
+
 void applet_close(void)
 {
 	if (opened < 0)
@@ -372,14 +383,7 @@ void applet_click(enum applet applet, bool middle)
 bool applet_call(enum applet applet, const char *name)
 {
 	struct running *it = &running[applet];
-	const size_t length = strlen(name);
-	bool found = false;
-	for (const char *at = it->actions; length && *at && !found; ) {
-		const size_t part = strcspn(at, ",");
-		found = part == length && !strncmp(at, name, part);
-		at += part + (at[part] == ',');
-	}
-	if (!found || !ask(it))
+	if (!tam_sv_list_contains(tam_sv_from_cstr(it->actions), ',', name) || !ask(it))
 		return false;
 	tam_link_send(it->link, "action", "name", name, NULL);
 	return true;

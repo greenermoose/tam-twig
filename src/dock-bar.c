@@ -198,85 +198,45 @@ atom_widget *add_control(struct dock *dock, atom_widget *row, const char *id)
 	if (!strcmp(id, KEYBOARD_EXPLORER_ID))
 		return keyboard_explorer_add(dock, row);
 	if (!strcmp(id, "fred.tamversion")) {
-		atom_widget *version = version_widget_add(row, show_bar_notes,
-			NULL, false);
+		atom_widget *version = version_widget_add(row, NULL, NULL, false);
 		return version ? register_panel(dock, version, PANEL_VERSION) : NULL;
-	}
-	if (strcmp(id, "fred.clock") == 0) {
-		atom_widget *clock = atom_button_add(row, clock_label());
-		if (clock) {
-			atom_style(clock, "flat");
-			return register_panel(dock, clock, PANEL_CLOCK);
-		}
-		return clock;
 	}
 	int applet = applet_find(id);
 	if (applet >= 0) {
-		if (applet_uses_canvas(applet)) {
-			atom_widget *item = applet_icon_add(dock, row, applet);
-			if (item) {
-				atom_visible_set(item, applet_visible(applet));
-				return register_panel(dock, item, PANEL_APPLET + applet);
-			}
-			return item;
-		}
-		atom_widget *item = atom_button_add(row, applet_label(applet));
-		if (item) {
+		atom_widget *item = applet_uses_canvas(applet) ?
+			applet_icon_add(dock, row, applet) :
+			atom_button_add(row, applet_label(applet));
+		if (!item)
+			return NULL;
+		if (!applet_uses_canvas(applet))
 			atom_style(item, applet_alert(applet) ? "danger" : "flat");
-			atom_visible_set(item, applet_visible(applet));
-			return register_panel(dock, item, PANEL_APPLET + applet);
-		}
-		return item;
+		atom_visible_set(item, applet_visible(applet));
+		return register_panel(dock, item, PANEL_APPLET + applet);
 	}
-	if (!strcmp(id, NETWORK_ID)) {
-		atom_widget *network = atom_button_add(row, network_label());
-		if (network) {
-			atom_style(network, "flat");
-			return register_panel(dock, network, PANEL_NETWORK);
-		}
-		return network;
-	}
-	if (!strcmp(id, BLUETOOTH_ID)) {
-		atom_widget *bluetooth = atom_button_add(row, bluetooth_label());
-		if (bluetooth) {
-			atom_style(bluetooth, "flat");
-			atom_visible_set(bluetooth, bluetooth_visible());
-			return register_panel(dock, bluetooth, PANEL_BLUETOOTH);
-		}
-		return bluetooth;
-	}
-	if (!strcmp(id, AUDIO_ID)) {
-		atom_widget *audio = atom_button_add(row, audio_label());
-		if (audio) {
-			atom_style(audio, "flat");
-			return register_panel(dock, audio, PANEL_AUDIO);
-		}
-		return audio;
-	}
-	if (!strcmp(id, DISPLAY_ID)) {
-		atom_widget *display = atom_button_add(row, display_label());
-		if (display) {
-			atom_style(display, "flat");
-			return register_panel(dock, display, PANEL_DISPLAY);
-		}
-		return display;
-	}
-	if (!strcmp(id, NOTIFY_ID)) {
-		atom_widget *notify = atom_button_add(row, notify_label());
-		if (notify) {
-			atom_style(notify, "flat");
-			return register_panel(dock, notify, PANEL_NOTIFY);
-		}
-		return notify;
-	}
-	if (!strcmp(id, POWER_ID)) {
-		atom_widget *power = atom_button_add(row, power_label());
-		if (power) {
-			atom_style(power, "flat");
-			atom_visible_set(power, power_visible());
-			return register_panel(dock, power, PANEL_POWER);
-		}
-		return power;
+	static const struct {
+		const char *id;
+		enum panel_kind kind;
+		const char *(*label)(void);
+		bool (*visible)(void);
+	} simple_panels[] = {
+		{ "fred.clock", PANEL_CLOCK, clock_label, NULL },
+		{ NETWORK_ID, PANEL_NETWORK, network_label, NULL },
+		{ BLUETOOTH_ID, PANEL_BLUETOOTH, bluetooth_label, bluetooth_visible },
+		{ AUDIO_ID, PANEL_AUDIO, audio_label, NULL },
+		{ DISPLAY_ID, PANEL_DISPLAY, display_label, NULL },
+		{ NOTIFY_ID, PANEL_NOTIFY, notify_label, NULL },
+		{ POWER_ID, PANEL_POWER, power_label, power_visible },
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(simple_panels); i++) {
+		if (strcmp(id, simple_panels[i].id) != 0)
+			continue;
+		atom_widget *btn = atom_button_add(row, simple_panels[i].label());
+		if (!btn)
+			return NULL;
+		atom_style(btn, "flat");
+		if (simple_panels[i].visible)
+			atom_visible_set(btn, simple_panels[i].visible());
+		return register_panel(dock, btn, simple_panels[i].kind);
 	}
 	if (!strcmp(id, TRAY_ID)) {
 		struct tray_actions actions = {
@@ -598,16 +558,7 @@ void dock_closed(atom_widget *widget, void *data)
 	struct dock *dock = data;
 	if (popup_dock() == dock)
 		close_menu();
-	if (dock->hover_open_timer)
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
-	dock->hover_open_timer = 0;
-	if (dock->hover_close_timer)
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_close_timer);
-	dock->hover_close_timer = 0;
-	dock->menu_ephemeral = false;
-	dock->popup_inside = false;
-	dock->hover_anchor = NULL;
-	dock->hover_panel = PANEL_NONE;
+	hover_reset(dock);
 	dock->selected = PANEL_NONE;
 	dock->recording_button = NULL;
 	dock->panel_count = 0;

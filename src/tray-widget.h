@@ -42,6 +42,10 @@ atom_widget *tray_bar_add(atom_widget *row, const struct tray_actions *actions);
 void tray_bar_sync(atom_widget *canvas);
 /* Draw this tray item as the owner of the open panel, or not. */
 void tray_bar_select(atom_widget *canvas, bool selected);
+/* Handle a press on a pinned tray icon at window-logical x. Returns false
+ * when x is over the chevron or empty tray area. */
+bool tray_bar_handle_item(atom_widget *canvas, int logical_x,
+	enum atom_pointer_button button, void (*dismiss_cb)(void));
 bool tray_panel(atom_widget *parent, void (*close_cb)(void));
 bool tray_menu_panel(atom_widget *parent, void (*close_cb)(void), size_t index);
 

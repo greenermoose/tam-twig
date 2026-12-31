@@ -203,7 +203,8 @@ static bool save_layout_field(const char *position_val, int transparent_val)
 	if (!layout_path)
 		return false;
 	struct stat stamp = {0};
-	tam_jtree *doc = load_object(layout_path, &stamp);
+	tam_jtree *doc = tam_jtree_read_file(layout_path, FILE_LIMIT,
+		TAM_JTREE_OBJECT, &stamp);
 	if (!valid_layout(doc)) {
 		tam_jtree_put(doc);
 		if (layout) {

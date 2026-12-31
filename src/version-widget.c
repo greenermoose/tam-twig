@@ -458,12 +458,7 @@ void version_widget_refresh(void)
 	struct stat next = {0};
 	if (stat(cultivar_path, &next) != 0)
 		next = (struct stat){0};
-	if (next.st_dev == cultivar_stamp.st_dev && next.st_ino == cultivar_stamp.st_ino &&
-	    next.st_size == cultivar_stamp.st_size &&
-	    next.st_mtim.tv_sec == cultivar_stamp.st_mtim.tv_sec &&
-	    next.st_mtim.tv_nsec == cultivar_stamp.st_mtim.tv_nsec &&
-	    next.st_ctim.tv_sec == cultivar_stamp.st_ctim.tv_sec &&
-	    next.st_ctim.tv_nsec == cultivar_stamp.st_ctim.tv_nsec)
+	if (tam_fs_unchanged(&next, &cultivar_stamp))
 		return;
 	cultivar_stamp = next;
 	update_tooltip();
@@ -479,7 +474,7 @@ static void hover_destroyed(atom_widget *button, void *data)
 atom_widget *version_widget_add(atom_widget *parent, atom_cb action, void *data, bool hover)
 {
 	atom_widget *button = atom_button_add(parent, label);
-	if (!button || atom_on(button, ATOM_CLICKED, action, data) != 0 ||
+	if (!button || (action && atom_on(button, ATOM_CLICKED, action, data) != 0) ||
 	    (hover && atom_on(button, ATOM_DESTROY, hover_destroyed, NULL) != 0)) {
 		atom_del(button);
 		return NULL;

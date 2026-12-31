@@ -46,6 +46,7 @@ struct applet_events {
 /* The applet whose bar item a widget ID is, or -1. */
 int applet_find(const char *id);
 const char *applet_id(enum applet applet);
+int applet_width(enum applet applet);
 
 void applets_start(const struct applet_events *events);
 void applets_stop(void);
@@ -75,6 +76,7 @@ int applet_phase(enum applet applet);
 /* Ask for the panel, starting the applet if needed. One panel is open at a
  * time. False when the applet is missing or keeps failing. */
 bool applet_open(enum applet applet, const struct applet_place *place);
+void applet_pin_open(void);
 void applet_close(void);
 void applet_click(enum applet applet, bool middle);
 /* One of the applet's own calls. False when it has no such call. */

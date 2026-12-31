@@ -43,13 +43,6 @@ int version_notes_width(const struct dock *dock)
 	return version_notes_preferred_width(avail_w, avail_h);
 }
 
-void show_bar_notes(atom_widget *button, void *data)
-{
-	(void)data;
-	g_autofree char *notes = version_widget_notes();
-	atom_tooltip_show(button, notes);
-}
-
 /* Read the settings again as they are on disk now, so another widget's edit
  * is retained. False when they cannot be replaced safely. The caller releases
  * *latest, which is NULL when there is no file yet. */
@@ -59,7 +52,8 @@ static bool latest_settings(tam_jtree **latest)
 	if (!settings_path)
 		return false;
 	struct stat stamp = {0}, current;
-	*latest = load_object(settings_path, &stamp);
+	*latest = tam_jtree_read_file(settings_path, FILE_LIMIT,
+		TAM_JTREE_OBJECT, &stamp);
 	if (!*latest && lstat(settings_path, &current) < 0 && errno == ENOENT) {
 		g_autofree char *dir = g_path_get_dirname(settings_path);
 		return tam_fs_mkdir_p(dir, 0700);
@@ -67,7 +61,7 @@ static bool latest_settings(tam_jtree **latest)
 	tam_jtree *version = member(*latest, "version");
 	return tam_jtree_is_type(version, TAM_JTREE_INT) && tam_jtree_get_int(version) == 1 &&
 		tam_jtree_is_type(member(*latest, "entries"), TAM_JTREE_OBJECT) &&
-		stat(settings_path, &current) == 0 && same_file(&stamp, &current);
+		stat(settings_path, &current) == 0 && tam_fs_unchanged(&stamp, &current);
 }
 
 /* Replace these keys of the widget's entry. values is borrowed. */
@@ -285,11 +279,13 @@ static void show_tray_menu(struct dock *dock, size_t index)
 		fit_popup(dock, MENU_WIDTH);
 }
 
+static const struct atom_rect *centered_under(atom_widget *widget,
+	int fallback_x, int width);
+
 bool tray_open_popup(void *data, atom_widget *anchor, int x)
 {
 	struct dock *dock = data;
-	struct atom_rect rect = {x, 0, 1, BAR_HEIGHT};
-	if (!open_popup(dock, anchor, &rect, false))
+	if (!open_popup(dock, anchor, centered_under(anchor, x, MENU_WIDTH), false))
 		return false;
 	select_item(dock, PANEL_TRAY);
 	return true;
@@ -561,18 +557,49 @@ bool control_wanted(struct dock *dock, size_t index)
 	return applet < 0 || applet_visible(applet);
 }
 
+static int system_width(const struct dock *dock);
+
 /* Popups grow rightward from the anchor's left edge, so start the anchor
- * half a popup left of the widget's center. The compositor slides it back
- * on screen near an output edge. Coordinates are logical pixels. */
-static const struct atom_rect *centered_under(atom_widget *widget, int fallback_x)
+ * half the panel's real width left of the widget's center. The compositor
+ * slides it back on screen near an output edge. Coordinates are logical px. */
+static const struct atom_rect *centered_under(atom_widget *widget,
+	int fallback_x, int width)
 {
 	static struct atom_rect rect;
 	struct atom_rect area = atom_geometry(widget);
 	int per_thousand = atom_widget_px(widget, 1000);
 	int center = per_thousand > 0 && area.w > 0 ?
 		(int)(((long)area.x + area.w / 2) * 1000 / per_thousand) : fallback_x;
-	rect = (struct atom_rect){ MAX(center - MENU_WIDTH / 2, 0), 0, 1, BAR_HEIGHT };
+	rect = (struct atom_rect){ MAX(center - width / 2, 0), 0, 1, BAR_HEIGHT };
 	return &rect;
+}
+
+static int panel_width(const struct dock *dock, enum panel_kind kind)
+{
+	if (is_applet(kind))
+		return applet_width(kind - PANEL_APPLET);
+	switch (kind) {
+	case PANEL_GO: return GO_MENU_WIDTH;
+	case PANEL_CLOCK: return applet_width(APPLET_CALENDAR);
+	case PANEL_VERSION: return version_notes_width(dock);
+	case PANEL_SYSTEM: return system_width(dock);
+	default: return MENU_WIDTH;
+	}
+}
+
+static const struct atom_rect *panel_anchor_rect(const struct dock *dock,
+	struct panel_control panel, int fallback_x)
+{
+	if (panel.kind == PANEL_GO) {
+		static struct atom_rect rect;
+		struct atom_rect area = atom_geometry(panel.widget);
+		int scale = atom_widget_px(panel.widget, 1200);
+		int x = scale ? (int)((long)area.x * 1200 / scale) : fallback_x;
+		rect = (struct atom_rect){ x, 0, 1, BAR_HEIGHT };
+		return &rect;
+	}
+	return centered_under(panel.widget, fallback_x,
+		panel_width(dock, panel.kind));
 }
 
 static struct panel_control hit_panel_widget(const struct dock *dock, atom_widget *hit)
@@ -584,22 +611,55 @@ static struct panel_control hit_panel_widget(const struct dock *dock, atom_widge
 	return (struct panel_control){0};
 }
 
-/* Open the panel for a matched widget, sharing the click layout. Hover
- * callers pass ephemeral with a centered anchor; clicks pass through the
- * press position. Tray opens only from hover: clicks stay with the tray's
- * own icon handling. */
+/* Open, pin, or toggle the panel for a matched widget, sharing one anchor
+ * helper across hover and click. */
 static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle);
 
+static void hover_cancel_open(struct dock *dock)
+{
+	if (dock->hover_open_timer) {
+		atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
+		dock->hover_open_timer = 0;
+	}
+}
+
+static void hover_cancel_close(struct dock *dock)
+{
+	if (dock->hover_close_timer) {
+		atom_loop_timer_cancel(atom_main_loop(), dock->hover_close_timer);
+		dock->hover_close_timer = 0;
+	}
+}
+
+void hover_reset(struct dock *dock)
+{
+	hover_cancel_open(dock);
+	hover_cancel_close(dock);
+	dock->menu_ephemeral = false;
+	dock->popup_inside = false;
+	dock->hover_anchor = NULL;
+	dock->hover_panel = PANEL_NONE;
+}
+
+void panel_pin(struct dock *dock)
+{
+	hover_cancel_close(dock);
+	dock->menu_ephemeral = false;
+	dock->hover_anchor = NULL;
+	dock->hover_panel = PANEL_NONE;
+	if (applet_dock == dock)
+		applet_pin_open();
+}
+
 /* A click or keypress inside an ephemeral popup pins it: later mouse-out
- * no longer closes it, and Esc or an outside click does. */
+ * no longer closes it, and Esc, an outside click, or a second click does. */
 void popup_pinned(atom_widget *hit, int x, int y, void *data)
 {
 	(void)hit;
 	(void)x;
 	(void)y;
-	struct dock *dock = data;
-	dock->menu_ephemeral = false;
+	panel_pin(data);
 }
 
 /* Any non-Escape keypress with focus pins an ephemeral popup; Escape
@@ -612,16 +672,8 @@ bool popup_key_filter(atom_widget *window, uint32_t code,
 	(void)keysym;
 	struct dock *dock = data;
 	if (pressed && dock->menu_ephemeral && code != ATOM_KEY_ESC)
-		dock->menu_ephemeral = false;
+		panel_pin(dock);
 	return false;
-}
-
-static void hover_cancel_close(struct dock *dock)
-{
-	if (dock->hover_close_timer) {
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_close_timer);
-		dock->hover_close_timer = 0;
-	}
 }
 
 static void hover_arm_close(struct dock *dock)
@@ -716,7 +768,7 @@ void applet_panel_changed(enum applet applet, enum applet_panel state)
 		panel_hovered(dock, state == APPLET_ENTERED);
 		break;
 	case APPLET_PINNED:
-		dock->menu_ephemeral = false;
+		panel_pin(dock);
 		break;
 	case APPLET_BACK: {
 		applet_panel_gone();
@@ -741,11 +793,7 @@ void bar_widget_hover(atom_widget *window, atom_widget *hover, void *data)
 	struct panel_control panel = hit_panel_widget(dock, hover);
 	atom_widget *owner = panel.widget;
 	if (owner == NULL) {
-		if (dock->hover_open_timer) {
-			atom_loop_timer_cancel(atom_main_loop(),
-				dock->hover_open_timer);
-			dock->hover_open_timer = 0;
-		}
+		hover_cancel_open(dock);
 		dock->hover_anchor = NULL;
 		dock->hover_panel = PANEL_NONE;
 		hover_arm_close(dock);
@@ -764,8 +812,7 @@ void bar_widget_hover(atom_widget *window, atom_widget *hover, void *data)
 	dock->hover_anchor = owner;
 	dock->hover_panel = panel.kind;
 	hover_cancel_close(dock);
-	if (dock->hover_open_timer)
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
+	hover_cancel_open(dock);
 	dock->hover_open_timer = atom_loop_timer(atom_main_loop(),
 		HOVER_OPEN_MS, hover_open_fire, dock);
 	if (!dock->hover_open_timer)
@@ -782,8 +829,7 @@ static bool hover_open_fire(void *data)
 	atom_widget *anchor = panel.widget;
 	if (anchor == NULL || anchor != dock->hover_anchor)
 		return false;
-	/* Center like a click at the widget middle so the panel covers it. */
-	struct atom_rect rect = *centered_under(anchor, 0);
+	struct atom_rect rect = *panel_anchor_rect(dock, panel, 0);
 	if (!bar_open_panel(dock, panel, &rect, true, false) ||
 	    popup_dock() != dock) {
 		dock->hover_anchor = NULL;
@@ -795,30 +841,35 @@ static bool hover_open_fire(void *data)
 	return false;
 }
 
-/* Shared panel opener for clicks and hover. middle selects the clock
- * timezone view; hover always passes false. */
+static bool panel_matches_open(const struct dock *dock,
+	enum panel_kind kind, bool middle)
+{
+	if (popup_dock() != dock || dock->selected != (int)kind)
+		return false;
+	if (kind == PANEL_CLOCK)
+		return middle ? open_menu == dock : applet_dock == dock;
+	return true;
+}
+
+/* Shared panel opener for clicks and hover. Both compute the anchor using
+ * panel_anchor_rect() so panels never jump on click. */
 static bool open_panel_of(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle)
 {
+	struct atom_rect pos = *panel_anchor_rect(dock, panel, rect->x);
 	if (is_applet(panel.kind)) {
-		open_applet(dock, panel.kind - PANEL_APPLET, rect->x, ephemeral, false);
+		open_applet(dock, panel.kind - PANEL_APPLET, pos.x, ephemeral, false);
 		return true;
 	}
 	switch (panel.kind) {
-	case PANEL_GO: {
-		struct atom_rect area = atom_geometry(panel.widget);
-		int scale = atom_widget_px(panel.widget, 1200);
-		int x = scale ? (int)((long)area.x * 1200 / scale) : rect->x;
-		struct atom_rect anchor = {x, 0, 1, BAR_HEIGHT};
-		if (open_popup_sized(dock, panel.widget, &anchor, GO_MENU_WIDTH, ephemeral))
+	case PANEL_GO:
+		if (open_popup_sized(dock, panel.widget, &pos, GO_MENU_WIDTH, ephemeral))
 			set_menu_route(dock, "root");
 		return true;
-	}
 	case PANEL_CLOCK:
 		if (!middle)
-			open_calendar(dock, centered_under(panel.widget, rect->x)->x, ephemeral);
-		else if (open_popup(dock, dock->window, centered_under(panel.widget, rect->x),
-		    ephemeral))
+			open_calendar(dock, pos.x, ephemeral);
+		else if (open_popup(dock, dock->window, &pos, ephemeral))
 			show_timezone_page(dock);
 		return true;
 	case PANEL_TRAY:
@@ -829,17 +880,17 @@ static bool open_panel_of(struct dock *dock, struct panel_control panel,
 	case PANEL_NOTIFY:
 	case PANEL_POWER:
 	case PANEL_KEYBOARD_BOARD:
-		if (open_popup(dock, dock->window, rect, ephemeral))
+		if (open_popup(dock, dock->window, &pos, ephemeral))
 			show_panel(dock, panel.kind, false);
 		return true;
 	case PANEL_VERSION:
 		if (!middle &&
-		    open_popup_sized(dock, dock->window, rect,
+		    open_popup_sized(dock, dock->window, &pos,
 		    version_notes_width(dock), ephemeral))
 			show_version_notes_panel(dock, false);
 		return true;
 	case PANEL_SYSTEM:
-		if (open_popup_sized(dock, dock->window, rect, system_width(dock), ephemeral)) {
+		if (open_popup_sized(dock, dock->window, &pos, system_width(dock), ephemeral)) {
 			dock->picked = SYSTEM_NETWORK;
 			show_system(dock);
 		}
@@ -855,6 +906,14 @@ static bool open_panel_of(struct dock *dock, struct panel_control panel,
 static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 	const struct atom_rect *rect, bool ephemeral, bool middle)
 {
+	if (!ephemeral && panel_matches_open(dock, panel.kind, middle)) {
+		if (dock->menu_ephemeral) {
+			panel_pin(dock);
+			return true;
+		}
+		close_menu();
+		return true;
+	}
 	const bool opened = open_panel_of(dock, panel, rect, ephemeral, middle);
 	/* open_applet has selected the applets' own items. */
 	if (opened && !is_applet(panel.kind))
@@ -863,18 +922,13 @@ static bool bar_open_panel(struct dock *dock, struct panel_control panel,
 }
 
 /* Middle/right gestures run before the shared panel pass so a press never
- * opens a panel it was meant to act on. Left (and right where it opened
- * before) falls through to bar_open_panel with the press position. */
+ * opens a panel it was meant to act on. */
 bool bar_press(atom_widget *hit, int x, int y,
 	enum atom_pointer_button button, void *data)
 {
 	(void)y;
 	struct dock *dock = data;
-	/* A press wins over a pending hover-open: it opens permanent. */
-	if (dock->hover_open_timer) {
-		atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
-		dock->hover_open_timer = 0;
-	}
+	hover_cancel_open(dock);
 	dock->hover_anchor = NULL;
 	dock->hover_panel = PANEL_NONE;
 	struct atom_rect anchor = {x, 0, 1, BAR_HEIGHT};
@@ -907,6 +961,12 @@ bool bar_press(atom_widget *hit, int x, int y,
 		}
 		return bar_open_panel(dock, panel, &anchor, false,
 			button == ATOM_POINTER_MIDDLE);
+	case PANEL_TRAY:
+		if (tray_bar_handle_item(panel.widget, x, button, close_menu))
+			return true;
+		if (button == ATOM_POINTER_LEFT || button == ATOM_POINTER_RIGHT)
+			return bar_open_panel(dock, panel, &anchor, false, false);
+		return false;
 	case PANEL_NETWORK:
 		if (button == ATOM_POINTER_MIDDLE) {
 			network_refresh();
@@ -973,7 +1033,6 @@ bool bar_press(atom_widget *hit, int x, int y,
 		return button == ATOM_POINTER_MIDDLE ||
 			bar_open_panel(dock, panel, &anchor, false, false);
 	case PANEL_NONE:
-	case PANEL_TRAY:
 	case PANEL_APPLET:
 	case PANEL_KIND_COUNT:
 		break;
@@ -993,6 +1052,10 @@ bool bar_press(atom_widget *hit, int x, int y,
 	    hit != dock->gap_left && hit != dock->gap_right && hit != dock->center &&
 	    atom_data_get(hit) != dock)
 		return false;
+	if (popup_dock() == dock) {
+		close_menu();
+		return true;
+	}
 	if (open_popup_sized(dock, dock->window, &anchor, GO_MENU_WIDTH, false)) {
 		set_menu_route(dock, "");
 		select_item(dock, PANEL_GO);

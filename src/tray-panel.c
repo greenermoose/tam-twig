@@ -151,68 +151,73 @@ static void draw_bar(atom_widget *canvas, struct atom_surface *s,
 	}
 }
 
+static bool handle_item_click(atom_widget *canvas, struct bar_data *bd,
+	int px_in_canvas, enum atom_pointer_button button, void (*dismiss_cb)(void))
+{
+	int slot = atom_widget_px(canvas, SLOT_PX);
+	if (slot <= 0)
+		return false;
+	int hit = px_in_canvas / slot;
+	DOCK_OWNED(tam_vec_t) *want_pinned = tray_bucket(true, false);
+	struct tray_item *item = (hit >= 0 && (size_t)hit < want_pinned->len) ?
+		tray_nth_item(want_pinned, (size_t)hit) : NULL;
+	if (!item)
+		return false;
+	int per = atom_widget_px(canvas, 1000);
+	struct atom_rect geom = atom_geometry(canvas);
+	int lx = per > 0 ? (int)(((long)geom.x + px_in_canvas) * 1000 / per) : px_in_canvas;
+	if ((button == ATOM_POINTER_LEFT && item->item_is_menu) ||
+	    button == ATOM_POINTER_RIGHT) {
+		int at = tray_all_index_of(item);
+		if (at >= 0 && bd->actions.popup(bd->actions.dock, canvas, lx))
+			bd->actions.show_menu(bd->actions.dock, (size_t)at);
+		return true;
+	}
+	if (button == ATOM_POINTER_LEFT) {
+		if (dismiss_cb)
+			dismiss_cb();
+		tray_activate_item(item, px_in_canvas, 0);
+		return true;
+	}
+	if (button == ATOM_POINTER_MIDDLE) {
+		if (dismiss_cb)
+			dismiss_cb();
+		tray_secondary_item(item, px_in_canvas, 0);
+		return true;
+	}
+	return false;
+}
+
+bool tray_bar_handle_item(atom_widget *canvas, int logical_x,
+	enum atom_pointer_button button, void (*dismiss_cb)(void))
+{
+	struct bar_data *bd = canvas ? atom_data_get(canvas) : NULL;
+	if (!bd)
+		return false;
+	int per = atom_widget_px(canvas, 1000);
+	struct atom_rect geom = atom_geometry(canvas);
+	int win_x = per > 0 ? (int)((long)logical_x * per / 1000) : logical_x;
+	return handle_item_click(canvas, bd, win_x - geom.x, button, dismiss_cb);
+}
+
 static bool bar_input(atom_widget *canvas, const struct atom_canvas_input *in,
 	void *data)
 {
 	struct bar_data *bd = data;
-	if (!bd)
+	if (!bd || in->type != ATOM_CANVAS_PRESS)
 		return false;
-	if (in->type == ATOM_CANVAS_SCROLL)
-		return false; /* Unused scrolls go to the bar ancestors. */
-	if (in->type != ATOM_CANVAS_PRESS)
-		return false;
-	int slot = atom_widget_px(canvas, SLOT_PX);
-	if (slot <= 0)
-		return false;
-	int hit = in->x / slot;
-	DOCK_OWNED(tam_vec_t) *want_pinned = tray_bucket(true, false);
+	if (handle_item_click(canvas, bd, in->x, in->button, NULL))
+		return true;
 	DOCK_OWNED(tam_vec_t) *all = tray_bucket(false, true);
-	bool chevron = all->len > want_pinned->len;
-	struct tray_item *item = (hit >= 0 && (size_t)hit < want_pinned->len) ?
-		tray_nth_item(want_pinned, (size_t)hit) : NULL;
+	if (all->len == 0 ||
+	    (in->button != ATOM_POINTER_LEFT && in->button != ATOM_POINTER_RIGHT))
+		return false;
 	int per = atom_widget_px(canvas, 1000);
 	struct atom_rect geom = atom_geometry(canvas);
 	int lx = per > 0 ? (int)(((long)geom.x + in->x) * 1000 / per) : in->x;
-	if (in->button == ATOM_POINTER_LEFT) {
-		if (item && item->item_is_menu) {
-			int at = tray_all_index_of(item);
-			if (at >= 0 && bd->actions.popup(bd->actions.dock, canvas, lx))
-				bd->actions.show_menu(bd->actions.dock, (size_t)at);
-			return true;
-		}
-		if (item) {
-			tray_activate_item(item, in->x, in->y);
-			return true;
-		}
-		if (chevron || all->len > 0) {
-			if (bd->actions.popup(bd->actions.dock, canvas, lx))
-				bd->actions.show_panel(bd->actions.dock);
-			return true;
-		}
-		return false;
-	}
-	if (in->button == ATOM_POINTER_RIGHT) {
-		if (item) {
-			int at = tray_all_index_of(item);
-			if (at >= 0 && bd->actions.popup(bd->actions.dock, canvas, lx))
-				bd->actions.show_menu(bd->actions.dock, (size_t)at);
-			return true;
-		}
-		if (chevron || all->len > 0) {
-			if (bd->actions.popup(bd->actions.dock, canvas, lx))
-				bd->actions.show_panel(bd->actions.dock);
-			return true;
-		}
-		return false;
-	}
-	if (in->button == ATOM_POINTER_MIDDLE) {
-		if (item) {
-			tray_secondary_item(item, in->x, in->y);
-			return true;
-		}
-		return false;
-	}
-	return false;
+	if (bd->actions.popup(bd->actions.dock, canvas, lx))
+		bd->actions.show_panel(bd->actions.dock);
+	return true;
 }
 
 static bool bar_scroll(atom_widget *canvas, const struct atom_canvas_input *in,

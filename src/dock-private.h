@@ -13,9 +13,9 @@
 #include <gio/gdesktopappinfo.h>
 #include <tam_jtree.h>
 #include <tam.h>
-/* tam_link, the connection to the applets, came with libtam 0.51.0. */
-#if TAM_VERSION_MAJOR == 0 && TAM_VERSION_MINOR < 51
-#error "tam-dock needs libtam 0.51.0 or later"
+/* tam_sv_list_contains came with libtam 0.63.0. */
+#if TAM_VERSION_MAJOR == 0 && TAM_VERSION_MINOR < 63
+#error "tam-dock needs libtam 0.63.0 or later"
 #endif
 
 #include <errno.h>
@@ -159,8 +159,6 @@ int design_width(void);
 /* main.c */
 tam_jtree *member(tam_jtree *obj, const char *name);
 const char *string(tam_jtree *obj, const char *name);
-bool same_file(const struct stat *a, const struct stat *b);
-tam_jtree *load_object(const char *path, struct stat *stamp);
 bool valid_layout(tam_jtree *doc);
 void refresh_settings(void);
 void watch_display(void);
@@ -202,7 +200,6 @@ bool open_prompt_menu(tam_jtree *payload, const char *focused);
 /* dock-panels.c */
 void show_recording(atom_widget *widget, void *data);
 int version_notes_width(const struct dock *dock);
-void show_bar_notes(atom_widget *button, void *data);
 bool save_settings(const char *id, tam_jtree *values);
 bool save_clock_settings(tam_jtree *values);
 bool open_applet(struct dock *dock, enum applet applet, int x,
@@ -224,6 +221,8 @@ atom_widget *register_panel(struct dock *dock, atom_widget *widget,
 	enum panel_kind kind);
 atom_widget *keyboard_explorer_add(struct dock *dock, atom_widget *parent);
 bool control_wanted(struct dock *dock, size_t index);
+void hover_reset(struct dock *dock);
+void panel_pin(struct dock *dock);
 void popup_pinned(atom_widget *hit, int x, int y, void *data);
 bool popup_key_filter(atom_widget *window, uint32_t code,
 	unsigned mods, const char *keysym, bool pressed, void *data);

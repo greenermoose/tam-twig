@@ -52,65 +52,6 @@ const char *string(tam_jtree *obj, const char *name)
 		tam_jtree_get_string(value) : "";
 }
 
-bool same_file(const struct stat *a, const struct stat *b)
-{
-	return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
-		a->st_size == b->st_size &&
-		a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
-		a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-		a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
-		a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-}
-
-/* Open without blocking on special files and bound bytes even on a growing file. */
-tam_jtree *load_object(const char *path, struct stat *stamp)
-{
-	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	if (fd < 0)
-		return NULL;
-	struct stat info;
-	char *bytes = NULL;
-	tam_jtree *obj = NULL;
-	if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size > FILE_LIMIT)
-		goto out;
-	if (stamp && same_file(stamp, &info))
-		goto out;
-	bytes = malloc(FILE_LIMIT + 1);
-	if (!bytes)
-		goto out;
-	size_t len = 0;
-	while (len < FILE_LIMIT + 1) {
-		ssize_t n = read(fd, bytes + len, FILE_LIMIT + 1 - len);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n < 0)
-			goto out;
-		if (n == 0)
-			break;
-		len += (size_t)n;
-	}
-	if (len > FILE_LIMIT)
-		goto out;
-	if (stamp) {
-		struct stat after;
-		if (fstat(fd, &after) != 0 || !same_file(&info, &after))
-			goto out;
-		*stamp = info;
-	}
-	if (memchr(bytes, 0, len))
-		goto out;
-	bytes[len] = 0;
-	obj = tam_jtree_parse_n(bytes, len, 0);
-	if (!tam_jtree_is_type(obj, TAM_JTREE_OBJECT)) {
-		tam_jtree_put(obj);
-		obj = NULL;
-	}
-out:
-	free(bytes);
-	close(fd);
-	return obj;
-}
-
 bool valid_layout(tam_jtree *doc)
 {
 	if (!doc)
@@ -135,7 +76,8 @@ bool valid_layout(tam_jtree *doc)
 
 void refresh_settings(void)
 {
-	tam_jtree *next = settings_path ? load_object(settings_path, &settings_stamp) : NULL;
+	tam_jtree *next = settings_path ?
+		tam_jtree_read_file(settings_path, FILE_LIMIT, TAM_JTREE_OBJECT, &settings_stamp) : NULL;
 	tam_jtree *version = member(next, "version");
 	tam_jtree *entries = member(next, "entries");
 	if (tam_jtree_is_type(version, TAM_JTREE_INT) && tam_jtree_get_int(version) == 1 &&
@@ -199,9 +141,7 @@ static void move_docks(void)
 			continue;
 		if (popup_dock() == dock)
 			close_menu();
-		if (dock->hover_open_timer)
-			atom_loop_timer_cancel(atom_main_loop(), dock->hover_open_timer);
-		dock->hover_open_timer = 0;
+		hover_reset(dock);
 		atom_layer_anchor_set(dock->window,
 			bottom ? ATOM_ANCHOR_BOTTOM : ATOM_ANCHOR_TOP);
 	}
@@ -210,7 +150,8 @@ static void move_docks(void)
 static void refresh_layout(void)
 {
 	bool was_bottom = bottom;
-	tam_jtree *next = layout_path ? load_object(layout_path, &layout_stamp) : NULL;
+	tam_jtree *next = layout_path ?
+		tam_jtree_read_file(layout_path, FILE_LIMIT, TAM_JTREE_OBJECT, &layout_stamp) : NULL;
 	if (valid_layout(next) && !tam_jtree_equal(next, layout)) {
 		desktop_surface_closed(NULL, NULL);
 		applets_forgive();

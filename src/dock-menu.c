@@ -45,10 +45,7 @@ static void menu_destroyed(atom_widget *widget, void *data)
 	disk_speedtest_stop();
 	clipboard_panel_close();
 	dock->frozen = false;
-	dock->menu_ephemeral = false;
-	dock->popup_inside = false;
-	dock->hover_anchor = NULL;
-	dock->hover_panel = PANEL_NONE;
+	hover_reset(dock);
 	atom_loop_defer(atom_main_loop(), update_bar_widgets, NULL);
 }
 
@@ -71,10 +68,7 @@ void applet_panel_gone(void)
 	open_panel_id[0] = '\0';
 	select_item(dock, PANEL_NONE);
 	dock->frozen = false;
-	dock->menu_ephemeral = false;
-	dock->popup_inside = false;
-	dock->hover_anchor = NULL;
-	dock->hover_panel = PANEL_NONE;
+	hover_reset(dock);
 	atom_loop_defer(atom_main_loop(), update_bar_widgets, NULL);
 }
 
