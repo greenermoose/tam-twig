@@ -492,6 +492,15 @@ bool handle_shell_cmd(const char *focused, int argc,
 		return true;
 	}
 
+	if (strcmp(method, "clipboardCutDone") == 0) {
+		if (argc < 2)
+			return false;
+		clipboard_history_mark_cut_done((const char *const *)(argv + 1), (size_t)(argc - 1));
+		clipboard_panel_refresh();
+		g_strlcpy(reply, "ok", reply_size);
+		return true;
+	}
+
 	if (strcmp(method, "toggle") == 0 || strcmp(method, "summon") == 0 ||
 	    strcmp(method, "hide") == 0) {
 		if (argc != 2)

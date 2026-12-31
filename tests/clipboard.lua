@@ -31,6 +31,15 @@ S.test("text, primary, binary, sensitive and clear", function()
             T.ok(empty.code ~= 0 and not empty.timed_out, "expected empty clipboard after clear")
             T.eq(empty.stdout, "")
             T.eq(run({ "build/tam-paste", "-p", "-n" }), "primary")
+
+            -- File handles (--file-op copy|cut) offer both x-special/gnome-copied-files and text/uri-list.
+            local uris = "file:///tmp/one.txt\nfile:///tmp/two%20file.txt\n"
+            run({ "build/tam-copy", "--file-op", "cut" }, uris)
+            local types = run({ "build/tam-paste", "--list-types" })
+            T.ok(types:find("x-special/gnome-copied-files", 1, true) ~= nil, "missing gnome-copied-files type")
+            T.ok(types:find("text/uri-list", 1, true) ~= nil, "missing text/uri-list type")
+            T.eq(run({ "build/tam-paste", "-t", "x-special/gnome-copied-files" }), "cut\n" .. uris)
+            T.eq(run({ "build/tam-paste", "-n", "-t", "text/uri-list" }), uris)
         end, { wayland = true })
     end)
 end)

@@ -16,10 +16,13 @@
 
 #define SENSITIVE "x-kde-passwordManagerHint"
 #define UTF8 "text/plain;charset=utf-8"
+#define GNOME_FILES "x-special/gnome-copied-files"
+#define URI_LIST "text/uri-list"
 
 struct options {
 	bool copy, primary, clear, foreground, once, sensitive, no_newline, list;
 	const char *type;
+	const char *file_op; /* "copy" or "cut" when offering file handles */
 	char **watch;
 };
 
@@ -227,9 +230,16 @@ static void send_data(void *data, struct ext_data_control_source_v1 *source,
 	pid_t child = fork();
 	if (child == 0) {
 		close(wl_display_get_fd(clip->display));
-		const char *bytes = !strcmp(type, SENSITIVE) ? "secret" : clip->data;
-		size_t length = !strcmp(type, SENSITIVE) ? 6 : clip->length;
-		_exit(write_all(fd, bytes, length) < 0);
+		if (!strcmp(type, SENSITIVE)) {
+			_exit(write_all(fd, "secret", 6) < 0);
+		}
+		if (clip->options.file_op && !strcmp(type, GNOME_FILES)) {
+			size_t oplen = strlen(clip->options.file_op);
+			if (write_all(fd, clip->options.file_op, oplen) < 0 ||
+			    write_all(fd, "\n", 1) < 0)
+				_exit(1);
+		}
+		_exit(write_all(fd, clip->data, clip->length) < 0);
 	}
 	close(fd);
 	if (child < 0)
@@ -256,7 +266,10 @@ static struct ext_data_control_source_v1 *publish(struct clipboard *clip)
 	if (!clip->options.clear) {
 		source = ext_data_control_manager_v1_create_data_source(clip->manager);
 		ext_data_control_source_v1_add_listener(source, &source_listener, clip);
-		if (clip->options.type) {
+		if (clip->options.file_op) {
+			ext_data_control_source_v1_offer(source, GNOME_FILES);
+			ext_data_control_source_v1_offer(source, URI_LIST);
+		} else if (clip->options.type) {
 			ext_data_control_source_v1_offer(source, clip->options.type);
 		} else {
 			ext_data_control_source_v1_offer(source, UTF8);
@@ -451,7 +464,7 @@ static int background_copy(struct clipboard *clip)
 
 static void usage(bool copy)
 {
-	puts(copy ? "Usage: tam-copy [-p] [-t MIME] [-f] [-o] [-c] [-n] [--sensitive] [TEXT...]"
+	puts(copy ? "Usage: tam-copy [-p] [-t MIME] [--file-op copy|cut] [-f] [-o] [-c] [-n] [--sensitive] [TEXT...]"
 	          : "Usage: tam-paste [-p] [-t MIME] [-n] [-l] [-w COMMAND...]");
 }
 
@@ -464,6 +477,7 @@ int main(int argc, char **argv)
 	options->copy = !strcmp(name, "tam-copy") || !strcmp(name, "wl-copy");
 	static const struct option flags[] = {
 		{"primary", no_argument, NULL, 'p'}, {"type", required_argument, NULL, 't'},
+		{"file-op", required_argument, NULL, 'F'},
 		{"foreground", no_argument, NULL, 'f'}, {"paste-once", no_argument, NULL, 'o'},
 		{"clear", no_argument, NULL, 'c'}, {"trim-newline", no_argument, NULL, 'n'},
 		{"no-newline", no_argument, NULL, 'n'}, {"list-types", no_argument, NULL, 'l'},
@@ -476,6 +490,13 @@ int main(int argc, char **argv)
 		switch (flag) {
 		case 'p': options->primary = true; break;
 		case 't': options->type = optarg; break;
+		case 'F':
+			if (strcmp(optarg, "copy") != 0 && strcmp(optarg, "cut") != 0) {
+				fprintf(stderr, "%s: --file-op must be copy or cut\n", name);
+				return 2;
+			}
+			options->file_op = optarg;
+			break;
 		case 'f': options->foreground = true; break;
 		case 'o': options->once = true; break;
 		case 'c': options->clear = true; break;

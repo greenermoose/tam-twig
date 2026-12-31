@@ -697,3 +697,161 @@ bool dock_compositor_send_key(const char *combo)
 	close(fd);
 	return ok;
 }
+
+size_t dock_compositor_list_windows(struct dock_window_info *out, size_t max_items)
+{
+	if (!out || max_items == 0)
+		return 0;
+	g_autofree char *path = compositor_path();
+	if (!path)
+		return 0;
+	int fd = tam_sock_connect(path, TIMEOUT_MS);
+	if (fd < 0)
+		return 0;
+	size_t count = 0;
+	const char command[] = "windows\n";
+	char line[2048];
+	uint64_t deadline = atom_now_ms() + TIMEOUT_MS;
+	if (!same_user(fd) ||
+	    send(fd, command, sizeof(command) - 1, MSG_NOSIGNAL) != (ssize_t)(sizeof(command) - 1) ||
+	    tam_sock_read_line(fd, line, sizeof(line), TIMEOUT_MS) != 2 ||
+	    strcmp(line, "OK") != 0)
+		goto out;
+	for (size_t i = 0; i < 512 && count < max_items && atom_now_ms() < deadline; i++) {
+		uint64_t now = atom_now_ms();
+		if (now >= deadline || tam_sock_read_line(fd, line, sizeof(line), (int)(deadline - now)) < 0)
+			break;
+		if (strcmp(line, "END") == 0)
+			break;
+		char *save = NULL;
+		char *type = strtok_r(line, "\t", &save);
+		if (!type || strcmp(type, "window") != 0)
+			continue;
+		struct dock_window_info info;
+		memset(&info, 0, sizeof(info));
+		for (char *field = strtok_r(NULL, "\t", &save); field;
+		     field = strtok_r(NULL, "\t", &save)) {
+			if (g_str_has_prefix(field, "id="))
+				g_strlcpy(info.id, field + 3, sizeof(info.id));
+			else if (g_str_has_prefix(field, "monitor=")) {
+				g_autofree char *dec = g_strcompress(field + 8);
+				g_strlcpy(info.monitor, dec, sizeof(info.monitor));
+			} else if (g_str_has_prefix(field, "tags=")) {
+				info.tags = (uint32_t)strtoul(field + 5, NULL, 10);
+			} else if (g_str_has_prefix(field, "swallowed_by=")) {
+				g_strlcpy(info.swallowed_by, field + 13, sizeof(info.swallowed_by));
+			} else if (strcmp(field, "focused=1") == 0) {
+				info.focused = true;
+			} else if (strcmp(field, "floating=1") == 0) {
+				info.floating = true;
+			} else if (strcmp(field, "fullscreen=1") == 0) {
+				info.fullscreen = true;
+			} else if (strcmp(field, "scratchpad=1") == 0) {
+				info.scratchpad = true;
+			} else if (g_str_has_prefix(field, "app_id=")) {
+				g_autofree char *dec = g_strcompress(field + 7);
+				g_strlcpy(info.app_id, dec, sizeof(info.app_id));
+			} else if (g_str_has_prefix(field, "title=")) {
+				g_autofree char *dec = g_strcompress(field + 6);
+				g_strlcpy(info.title, dec, sizeof(info.title));
+			}
+		}
+		if (info.id[0])
+			out[count++] = info;
+	}
+out:
+	close(fd);
+	return count;
+}
+
+bool dock_compositor_focused_tag(char *monitor_out, size_t mon_size, unsigned int *tag_out)
+{
+	if (monitor_out && mon_size)
+		monitor_out[0] = '\0';
+	if (tag_out)
+		*tag_out = 1;
+	g_autofree char *path = compositor_path();
+	if (!path)
+		return false;
+	int fd = tam_sock_connect(path, TIMEOUT_MS);
+	if (fd < 0)
+		return false;
+	bool found = false;
+	const char command[] = "monitors\n";
+	char line[1024];
+	uint64_t deadline = atom_now_ms() + TIMEOUT_MS;
+	if (!same_user(fd) ||
+	    send(fd, command, sizeof(command) - 1, MSG_NOSIGNAL) != (ssize_t)(sizeof(command) - 1) ||
+	    tam_sock_read_line(fd, line, sizeof(line), TIMEOUT_MS) != 2 ||
+	    strcmp(line, "OK") != 0)
+		goto out;
+	for (size_t i = 0; i < 32 && atom_now_ms() < deadline; i++) {
+		uint64_t now = atom_now_ms();
+		if (now >= deadline || tam_sock_read_line(fd, line, sizeof(line), (int)(deadline - now)) < 0)
+			break;
+		if (strcmp(line, "END") == 0)
+			break;
+		char *save = NULL;
+		char *type = strtok_r(line, "\t", &save);
+		if (!type || strcmp(type, "monitor") != 0)
+			continue;
+		const char *name = NULL;
+		uint32_t tags = 0;
+		bool focused = false;
+		for (char *field = strtok_r(NULL, "\t", &save); field;
+		     field = strtok_r(NULL, "\t", &save)) {
+			if (g_str_has_prefix(field, "name="))
+				name = field + 5;
+			else if (g_str_has_prefix(field, "tags="))
+				tags = (uint32_t)strtoul(field + 5, NULL, 10);
+			else if (strcmp(field, "focused=1") == 0)
+				focused = true;
+		}
+		if (focused) {
+			if (monitor_out && mon_size && name) {
+				g_autofree char *dec = g_strcompress(name);
+				g_strlcpy(monitor_out, dec, mon_size);
+			}
+			unsigned int tag = 1;
+			if (tags) {
+				for (unsigned int bit = 0; bit < 9; bit++) {
+					if (tags & (1u << bit)) {
+						tag = bit + 1;
+						break;
+					}
+				}
+			}
+			if (tag_out)
+				*tag_out = tag;
+			found = true;
+			break;
+		}
+	}
+out:
+	close(fd);
+	return found;
+}
+
+bool dock_compositor_window_tag(const char *win_id, unsigned int tag, bool move)
+{
+	if (!win_id || !*win_id || tag < 1 || tag > 9 || strpbrk(win_id, "\r\n\t "))
+		return false;
+	g_autofree char *path = compositor_path();
+	if (!path)
+		return false;
+	int fd = tam_sock_connect(path, TIMEOUT_MS);
+	if (fd < 0)
+		return false;
+	bool ok = false;
+	g_autofree char *command = g_strdup_printf("dispatch tag %s %u %s\n",
+		move ? "move" : "add", tag, win_id);
+	size_t len = strlen(command);
+	char line[256];
+	if (same_user(fd) &&
+	    send(fd, command, len, MSG_NOSIGNAL) == (ssize_t)len &&
+	    tam_sock_read_line(fd, line, sizeof(line), TIMEOUT_MS) >= 2 &&
+	    strncmp(line, "OK", 2) == 0)
+		ok = true;
+	close(fd);
+	return ok;
+}

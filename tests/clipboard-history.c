@@ -163,11 +163,86 @@ static void test_formatting_and_urls(void)
 	(void)system(cmd);
 }
 
+static void test_files_entries_and_symlinks(void)
+{
+	g_autofree char *dir = g_dir_make_tmp("tam-clip-files.XXXXXX", NULL);
+	assert(dir != NULL);
+
+	g_autofree char *real_file = g_build_filename(dir, "note.txt", NULL);
+	assert(g_file_set_contents(real_file, "hi", 2, NULL));
+	g_autofree char *link_path = g_build_filename(dir, "note-link", NULL);
+	assert(symlink(real_file, link_path) == 0);
+	g_autofree char *broken_link = g_build_filename(dir, "broken-link", NULL);
+	assert(symlink("/nonexistent/tam-clip-target", broken_link) == 0);
+
+	/* Parse x-special/gnome-copied-files (cut) with CRLF and comments. */
+	enum clipboard_file_op op = CLIPBOARD_FILE_COPY;
+	char **parsed = NULL;
+	size_t pcount = 0;
+	g_autofree char *uri1 = g_filename_to_uri(real_file, NULL, NULL);
+	g_autofree char *uri2 = g_filename_to_uri(link_path, NULL, NULL);
+	g_autofree char *gnome = g_strdup_printf("cut\r\n# comment\r\n%s\r\n%s\r\n", uri1, uri2);
+	assert(clipboard_parse_files_payload(gnome, true, &op, &parsed, &pcount));
+	assert(op == CLIPBOARD_FILE_CUT);
+	assert(pcount == 2);
+	assert(strcmp(parsed[0], real_file) == 0);
+	assert(strcmp(parsed[1], link_path) == 0);
+	g_strfreev(parsed);
+
+	/* Reject invalid gnome header. */
+	assert(!clipboard_parse_files_payload("bogus\nfile:///tmp/x\n", true, &op, &parsed, &pcount));
+
+	/* Add copy then cut of same path: distinct ops so cut promotes cleanly. */
+	struct clipboard_store *s = clipboard_store_new(dir, 10);
+	const char *one_file[] = { real_file };
+	assert(clipboard_store_add_files(s, CLIPBOARD_FILE_COPY, one_file, 1));
+	assert(clipboard_store_add_files(s, CLIPBOARD_FILE_CUT, one_file, 1));
+	assert(clipboard_store_count(s) == 2);
+	assert(clipboard_store_get(s, 0)->file_op == CLIPBOARD_FILE_CUT);
+	assert(!clipboard_store_add_files(s, CLIPBOARD_FILE_CUT, one_file, 1));
+
+	/* Single symlink metadata & search. */
+	const char *one_link[] = { broken_link };
+	assert(clipboard_store_add_files(s, CLIPBOARD_FILE_COPY, one_link, 1));
+	const struct clipboard_entry *le = clipboard_store_get(s, 0);
+	assert(clipboard_entry_is_file_list(le));
+	assert(clipboard_entry_is_single_symlink(le));
+	g_autofree char *lp = clipboard_entry_preview(le);
+	assert(strcmp(lp, "Copy · broken-link") == 0);
+	g_autofree char *lf = clipboard_entry_full_text(le);
+	assert(strstr(lf, "link  ") != NULL);
+	assert(strstr(lf, "-> /nonexistent/tam-clip-target") != NULL);
+	assert(strstr(lf, "(broken)") != NULL);
+	assert(clipboard_entry_matches(le, "symlink"));
+	assert(clipboard_entry_matches(le, "broken-link"));
+
+	/* JSON round-trip preserves file op and paths. */
+	assert(clipboard_store_save(s));
+	clipboard_store_free(s);
+	s = clipboard_store_new(dir, 10);
+	assert(clipboard_store_load(s));
+	assert(clipboard_store_count(s) == 3);
+	assert(clipboard_store_get(s, 0)->kind == CLIPBOARD_FILES);
+	assert(clipboard_store_get(s, 1)->file_op == CLIPBOARD_FILE_CUT);
+	assert(clipboard_store_get(s, 2)->file_op == CLIPBOARD_FILE_COPY);
+
+	/* Mark cut path done removes only the cut entry. */
+	assert(clipboard_store_remove_cut_paths(s, one_file, 1));
+	assert(clipboard_store_count(s) == 2);
+	assert(clipboard_store_get(s, 0)->kind == CLIPBOARD_FILES);
+	assert(clipboard_store_get(s, 1)->file_op == CLIPBOARD_FILE_COPY);
+
+	clipboard_store_free(s);
+	g_autofree char *cmd = g_strdup_printf("rm -rf '%s'", dir);
+	(void)system(cmd);
+}
+
 int main(void)
 {
 	test_text_dedup_cap_and_persistence();
 	test_images_and_orphan_cleanup();
 	test_formatting_and_urls();
+	test_files_entries_and_symlinks();
 	puts("clipboard-history: ok");
 	return 0;
 }

@@ -119,6 +119,10 @@ case "$1" in
       toggle | summon | hide | clear | status)
         call_dock clipboard "$2"
         ;;
+      cutDone)
+        (( $# >= 3 )) || fail "Usage: tam-shell clipboard cutDone PATH..."
+        call_dock clipboard cutDone "${@:3}"
+        ;;
       *)
         fail "Function not found."
         ;;

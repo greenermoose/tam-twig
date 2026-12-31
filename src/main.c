@@ -445,7 +445,18 @@ int main(int argc, char **argv)
 			char *args[] = { (char *)"clipboardStatus" };
 			return dock_shell_send(1, args);
 		}
-		fputs("usage: tam-dock clipboard toggle|summon|hide|clear|status\n", stderr);
+		if (argc >= 4 && strcmp(argv[2], "cutDone") == 0) {
+			char **args = calloc((size_t)(argc - 1), sizeof(char *));
+			if (!args)
+				return 1;
+			args[0] = (char *)"clipboardCutDone";
+			for (int i = 3; i < argc; i++)
+				args[i - 2] = argv[i];
+			int rc = dock_shell_send(argc - 2, args);
+			free(args);
+			return rc;
+		}
+		fputs("usage: tam-dock clipboard toggle|summon|hide|clear|status|cutDone PATH...\n", stderr);
 		return 2;
 	}
 	bool control = false;

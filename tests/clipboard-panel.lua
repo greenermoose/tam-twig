@@ -42,6 +42,25 @@ S.test("watch captures text and skips sensitive, toggle opens and closes, clear 
                 return r.code == 0 and r.stdout:gsub("%s+$", "") == "closed 2"
             end, 5), "clipboard watcher did not record second item or leaked sensitive item")
 
+            -- Copy a cut file handle via --file-op; watcher should record it as type "files".
+            D.checked({ "build/tam-copy", "--file-op", "cut" },
+                { env = env, clear_env = true, stdin = "file:///tmp/moved%20file.txt\n", timeout = 5 })
+            T.ok(D.wait_until(function()
+                local r = dock_cmd({ "build/tam-dock", "clipboard", "status" })
+                return r.code == 0 and r.stdout:gsub("%s+$", "") == "closed 3"
+            end, 5), "clipboard watcher did not record cut file handle")
+
+            local history_with_file = P.read(state_dir .. "/tamlinux/clipboard/history.json")
+            T.ok(history_with_file:find('"type":"files"', 1, true) ~= nil, "missing files entry in history.json")
+            T.ok(history_with_file:find('"op":"cut"', 1, true) ~= nil, "missing cut op in history.json")
+            T.ok(history_with_file:find('/tmp/moved file.txt', 1, true) ~= nil, "missing decoded path in history.json")
+
+            -- cutDone removes only the matching cut file handle entry.
+            D.checked({ "build/tam-dock", "clipboard", "cutDone", "/tmp/moved file.txt" },
+                { env = env, clear_env = true, timeout = 5 })
+            local st_after_cut = D.checked({ "build/tam-dock", "clipboard", "status" }, { env = env, clear_env = true, timeout = 5 })
+            T.eq(st_after_cut:gsub("%s+$", ""), "closed 2")
+
             -- Toggle open, verify status, toggle closed
             D.checked({ "build/tam-dock", "clipboard", "toggle" }, { env = env, clear_env = true, timeout = 5 })
             local st_open = D.checked({ "build/tam-dock", "clipboard", "status" }, { env = env, clear_env = true, timeout = 5 })

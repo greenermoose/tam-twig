@@ -27,10 +27,28 @@ void dock_menu_stop(void);
 void dock_desktop_start(void (*click)(const char *output, int x, int y), void (*changed)(void));
 void dock_desktop_stop(void);
 
+#include <stdint.h>
+
+struct dock_window_info {
+	char id[32];
+	char app_id[128];
+	char title[256];
+	char monitor[64];
+	char swallowed_by[32];
+	uint32_t tags;
+	bool focused;
+	bool floating;
+	bool fullscreen;
+	bool scratchpad;
+};
+
 /* The focused output's name, or an empty string. */
 void dock_compositor_focused_output(char output[64]);
 /* Query the focused tam-pane window and dispatch a key combo via TAM_PANE_SOCKET. */
 bool dock_compositor_focused_window(char *id_out, size_t id_size, char *app_out, size_t app_size);
 bool dock_compositor_send_key(const char *combo);
+size_t dock_compositor_list_windows(struct dock_window_info *out, size_t max_items);
+bool dock_compositor_focused_tag(char *monitor_out, size_t mon_size, unsigned int *tag_out);
+bool dock_compositor_window_tag(const char *win_id, unsigned int tag, bool move);
 
 #endif

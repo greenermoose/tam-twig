@@ -25,6 +25,8 @@
 
 #define CLIPBOARD_SENSITIVE_MIME "x-kde-passwordManagerHint"
 #define CLIPBOARD_UTF8_MIME "text/plain;charset=utf-8"
+#define CLIPBOARD_GNOME_FILES_MIME "x-special/gnome-copied-files"
+#define CLIPBOARD_URI_LIST_MIME "text/uri-list"
 
 enum {
 	CLIPBOARD_MAX_ENTRIES = 300,
@@ -59,6 +61,7 @@ static void entry_free(void *data)
 	g_free(entry->path);
 	g_free(entry->mime);
 	g_free(entry->captured_at);
+	g_strfreev(entry->paths);
 	g_free(entry);
 }
 
@@ -79,6 +82,15 @@ static bool entries_equal(const struct clipboard_entry *a, const struct clipboar
 		return false;
 	if (a->kind == CLIPBOARD_IMAGE)
 		return g_strcmp0(a->path, b->path) == 0;
+	if (a->kind == CLIPBOARD_FILES) {
+		if (a->file_op != b->file_op || a->path_count != b->path_count)
+			return false;
+		for (size_t i = 0; i < a->path_count; i++) {
+			if (g_strcmp0(a->paths[i], b->paths[i]) != 0)
+				return false;
+		}
+		return true;
+	}
 	return g_strcmp0(a->text, b->text) == 0;
 }
 
@@ -185,6 +197,35 @@ static struct clipboard_entry *parse_entry_json(tam_jtree *item)
 			e->captured_at = g_strdup(at);
 		return e;
 	}
+	if (g_strcmp0(type, "files") == 0) {
+		tam_jtree *arr = NULL;
+		if (!tam_jtree_object_get_ex(item, "paths", &arr) || !tam_jtree_is_type(arr, TAM_JTREE_ARRAY))
+			return NULL;
+		size_t n = tam_jtree_array_length(arr);
+		if (n == 0)
+			return NULL;
+		GPtrArray *list = g_ptr_array_new_with_free_func(g_free);
+		for (size_t i = 0; i < n; i++) {
+			tam_jtree *el = tam_jtree_array_get_idx(arr, i);
+			if (tam_jtree_is_type(el, TAM_JTREE_STRING)) {
+				const char *s = tam_jtree_get_string(el);
+				if (s && *s)
+					g_ptr_array_add(list, g_strdup(s));
+			}
+		}
+		if (list->len == 0) {
+			g_ptr_array_unref(list);
+			return NULL;
+		}
+		const char *op_s = tam_jtree_str(item, "op", "copy");
+		struct clipboard_entry *e = g_new0(struct clipboard_entry, 1);
+		e->kind = CLIPBOARD_FILES;
+		e->file_op = (g_strcmp0(op_s, "cut") == 0) ? CLIPBOARD_FILE_CUT : CLIPBOARD_FILE_COPY;
+		e->path_count = list->len;
+		g_ptr_array_add(list, NULL);
+		e->paths = (char **)g_ptr_array_free(list, FALSE);
+		return e;
+	}
 	return NULL;
 }
 
@@ -239,6 +280,16 @@ bool clipboard_store_save(struct clipboard_store *store)
 			tam_jtree_object_add(obj, "path", tam_jtree_new_string(e->path ? e->path : ""));
 			if (e->captured_at && *e->captured_at)
 				tam_jtree_object_add(obj, "capturedAt", tam_jtree_new_string(e->captured_at));
+		} else if (e->kind == CLIPBOARD_FILES) {
+			tam_jtree_object_add(obj, "type", tam_jtree_new_string("files"));
+			tam_jtree_object_add(obj, "op",
+				tam_jtree_new_string(e->file_op == CLIPBOARD_FILE_CUT ? "cut" : "copy"));
+			tam_jtree *paths_arr = tam_jtree_new_array();
+			for (size_t j = 0; j < e->path_count; j++) {
+				if (e->paths && e->paths[j])
+					tam_jtree_array_add(paths_arr, tam_jtree_new_string(e->paths[j]));
+			}
+			tam_jtree_object_add(obj, "paths", paths_arr);
 		} else {
 			tam_jtree_object_add(obj, "type", tam_jtree_new_string("text"));
 			tam_jtree_object_add(obj, "text", tam_jtree_new_string(e->text ? e->text : ""));
@@ -320,6 +371,76 @@ bool clipboard_store_add_text(struct clipboard_store *store, const char *text)
 	e->kind = CLIPBOARD_TEXT;
 	e->text = g_strdup(text);
 	return store_prepend(store, e);
+}
+
+bool clipboard_store_add_files(struct clipboard_store *store, enum clipboard_file_op op,
+	const char *const *paths, size_t count)
+{
+	if (!store || !paths || count == 0)
+		return false;
+	GPtrArray *list = g_ptr_array_new_with_free_func(g_free);
+	for (size_t i = 0; i < count; i++) {
+		if (paths[i] && *paths[i])
+			g_ptr_array_add(list, g_strdup(paths[i]));
+	}
+	if (list->len == 0) {
+		g_ptr_array_unref(list);
+		return false;
+	}
+	struct clipboard_entry *e = g_new0(struct clipboard_entry, 1);
+	e->kind = CLIPBOARD_FILES;
+	e->file_op = op;
+	e->path_count = list->len;
+	g_ptr_array_add(list, NULL);
+	e->paths = (char **)g_ptr_array_free(list, FALSE);
+	return store_prepend(store, e);
+}
+
+bool clipboard_store_remove_cut_paths(struct clipboard_store *store,
+	const char *const *paths, size_t count)
+{
+	if (!store || !paths || count == 0)
+		return false;
+	bool changed = false;
+	for (guint i = 0; i < store->entries->len; ) {
+		struct clipboard_entry *e = g_ptr_array_index(store->entries, i);
+		if (e->kind != CLIPBOARD_FILES || e->file_op != CLIPBOARD_FILE_CUT) {
+			i++;
+			continue;
+		}
+		GPtrArray *kept = g_ptr_array_new_with_free_func(g_free);
+		bool removed_any = false;
+		for (size_t j = 0; j < e->path_count; j++) {
+			bool hit = false;
+			for (size_t k = 0; k < count; k++) {
+				if (paths[k] && g_strcmp0(e->paths[j], paths[k]) == 0) {
+					hit = true;
+					break;
+				}
+			}
+			if (hit)
+				removed_any = true;
+			else
+				g_ptr_array_add(kept, g_strdup(e->paths[j]));
+		}
+		if (!removed_any) {
+			g_ptr_array_unref(kept);
+			i++;
+			continue;
+		}
+		changed = true;
+		if (kept->len == 0) {
+			g_ptr_array_unref(kept);
+			g_ptr_array_remove_index(store->entries, i);
+			continue;
+		}
+		g_strfreev(e->paths);
+		e->path_count = kept->len;
+		g_ptr_array_add(kept, NULL);
+		e->paths = (char **)g_ptr_array_free(kept, FALSE);
+		i++;
+	}
+	return changed;
 }
 
 static const char *mime_extension(const char *mime)
@@ -423,6 +544,8 @@ struct clip_transfer {
 	int fd;
 	int timer_id;
 	bool is_image;
+	bool is_files;
+	bool is_gnome_copied;
 	char *mime;
 	GByteArray *buf;
 	size_t limit;
@@ -490,6 +613,18 @@ static void transfer_finish(void)
 		if (t->is_image) {
 			changed = clipboard_store_add_image_bytes(global_store, t->mime,
 				t->buf->data, t->buf->len, NULL);
+		} else if (t->is_files) {
+			g_autofree char *text = decode_clipboard_text(t->buf->data, t->buf->len);
+			if (text) {
+				enum clipboard_file_op op = CLIPBOARD_FILE_COPY;
+				char **paths = NULL;
+				size_t count = 0;
+				if (clipboard_parse_files_payload(text, t->is_gnome_copied, &op, &paths, &count)) {
+					changed = clipboard_store_add_files(global_store, op,
+						(const char *const *)paths, count);
+					g_strfreev(paths);
+				}
+			}
 		} else {
 			g_autofree char *text = decode_clipboard_text(t->buf->data, t->buf->len);
 			if (text)
@@ -563,11 +698,23 @@ static bool offer_has_type(const struct clip_offer *offer, const char *type)
 	return false;
 }
 
-static const char *offer_pick_mime(const struct clip_offer *offer, bool *is_image)
+static const char *offer_pick_mime(const struct clip_offer *offer,
+	bool *is_image, bool *is_files, bool *is_gnome_copied)
 {
 	*is_image = false;
+	*is_files = false;
+	*is_gnome_copied = false;
 	if (!offer || offer_has_type(offer, CLIPBOARD_SENSITIVE_MIME))
 		return NULL;
+	if (offer_has_type(offer, CLIPBOARD_GNOME_FILES_MIME)) {
+		*is_files = true;
+		*is_gnome_copied = true;
+		return CLIPBOARD_GNOME_FILES_MIME;
+	}
+	if (offer_has_type(offer, CLIPBOARD_URI_LIST_MIME)) {
+		*is_files = true;
+		return CLIPBOARD_URI_LIST_MIME;
+	}
 	for (size_t i = 0; i < G_N_ELEMENTS(IMAGE_MIMES); i++) {
 		if (offer_has_type(offer, IMAGE_MIMES[i])) {
 			*is_image = true;
@@ -578,7 +725,6 @@ static const char *offer_pick_mime(const struct clip_offer *offer, bool *is_imag
 		CLIPBOARD_UTF8_MIME,
 		"UTF8_STRING",
 		"text/plain",
-		"text/uri-list",
 		"STRING",
 	};
 	for (size_t i = 0; i < G_N_ELEMENTS(TEXT_PREFS); i++) {
@@ -631,7 +777,9 @@ static void on_selection(void *data, struct ext_data_control_device_v1 *device,
 		return;
 
 	bool is_image = false;
-	const char *mime = offer_pick_mime(offer, &is_image);
+	bool is_files = false;
+	bool is_gnome_copied = false;
+	const char *mime = offer_pick_mime(offer, &is_image, &is_files, &is_gnome_copied);
 	if (!mime)
 		return;
 
@@ -645,6 +793,8 @@ static void on_selection(void *data, struct ext_data_control_device_v1 *device,
 	struct clip_transfer *t = g_new0(struct clip_transfer, 1);
 	t->fd = fds[0];
 	t->is_image = is_image;
+	t->is_files = is_files;
+	t->is_gnome_copied = is_gnome_copied;
 	t->mime = g_strdup(mime);
 	t->buf = g_byte_array_new();
 	t->limit = is_image ? CLIPBOARD_IMAGE_LIMIT : CLIPBOARD_TEXT_LIMIT;
@@ -824,7 +974,7 @@ struct clipboard_store *clipboard_history_store(void)
 
 /* ---------- copy & open actions ---------- */
 
-static bool run_tam_copy_fd(int stdin_fd, const char *mime)
+static bool run_tam_copy_fd_opts(int stdin_fd, const char *mime, const char *file_op)
 {
 	g_autofree char *helper = dock_tam_helper("tam-copy");
 	const char *bin = helper ? helper : "tam-copy";
@@ -842,7 +992,9 @@ static bool run_tam_copy_fd(int stdin_fd, const char *mime)
 		}
 		if (stdin_fd > STDERR_FILENO)
 			close(stdin_fd);
-		if (mime && *mime)
+		if (file_op && *file_op)
+			execlp(bin, bin, "--file-op", file_op, (char *)NULL);
+		else if (mime && *mime)
 			execlp(bin, bin, "--type", mime, (char *)NULL);
 		else
 			execlp(bin, bin, (char *)NULL);
@@ -852,6 +1004,11 @@ static bool run_tam_copy_fd(int stdin_fd, const char *mime)
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool run_tam_copy_fd(int stdin_fd, const char *mime)
+{
+	return run_tam_copy_fd_opts(stdin_fd, mime, NULL);
 }
 
 bool clipboard_history_copy_entry(size_t index)
@@ -869,6 +1026,20 @@ bool clipboard_history_copy_entry(size_t index)
 		close(fd);
 		return ok;
 	}
+	if (e->kind == CLIPBOARD_FILES) {
+		g_autofree char *uri_list = clipboard_files_format_uri_list(e);
+		if (!uri_list)
+			return false;
+		int fd = memfd_create("tam-clip-files", MFD_CLOEXEC);
+		if (fd < 0)
+			return false;
+		bool ok = false;
+		if (tam_write_all(fd, uri_list, strlen(uri_list)) == 0 && lseek(fd, 0, SEEK_SET) == 0)
+			ok = run_tam_copy_fd_opts(fd, NULL,
+				e->file_op == CLIPBOARD_FILE_CUT ? "cut" : "copy");
+		close(fd);
+		return ok;
+	}
 	if (!e->text)
 		return false;
 	int fd = memfd_create("tam-clip-copy", MFD_CLOEXEC);
@@ -879,6 +1050,15 @@ bool clipboard_history_copy_entry(size_t index)
 		ok = run_tam_copy_fd(fd, CLIPBOARD_UTF8_MIME);
 	close(fd);
 	return ok;
+}
+
+bool clipboard_history_mark_cut_done(const char *const *paths, size_t count)
+{
+	struct clipboard_store *store = clipboard_history_store();
+	if (!clipboard_store_remove_cut_paths(store, paths, count))
+		return false;
+	clipboard_store_save(store);
+	return true;
 }
 
 static bool spawn_detached(char *const argv[])
@@ -899,6 +1079,19 @@ bool clipboard_history_open_entry(size_t index)
 			return false;
 		g_autofree char *edit = dock_tam_helper("tam-capture-edit");
 		char *argv[] = { edit ? edit : (char *)"tam-capture-edit", e->path, NULL };
+		return spawn_detached(argv);
+	}
+	if (e->kind == CLIPBOARD_FILES) {
+		if (!e->paths || e->path_count == 0 || !e->paths[0])
+			return false;
+		struct stat st;
+		const char *target = e->paths[0];
+		g_autofree char *parent = NULL;
+		if (lstat(target, &st) != 0) {
+			parent = g_path_get_dirname(target);
+			target = parent;
+		}
+		char *argv[] = { (char *)"xdg-open", (char *)target, NULL };
 		return spawn_detached(argv);
 	}
 	g_autofree char *url = clipboard_entry_first_url(e);
