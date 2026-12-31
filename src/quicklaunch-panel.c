@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#define _XOPEN_SOURCE 700
 #include "go-private.h"
 #include "quicklaunch-panel.h"
 
 #include <gio/gdesktopappinfo.h>
+#include <stdlib.h>
 #include <tam.h>
 
-enum view { SHORTCUTS, PICK_APP };
+enum view { SHORTCUTS, PICK_APP, PICK_PROGRAM };
 enum edit_mode { EDIT_PROGRAM, EDIT_LEGACY_ACTION, EDIT_LEGACY_TARGET, EDIT_LEGACY_DESKTOP };
 enum focus_kind { QL_FOCUS_NONE, QL_FOCUS_FOLLOW, QL_FOCUS_UP, QL_FOCUS_DOWN, QL_FOCUS_EDIT, QL_FOCUS_DEL };
 
@@ -16,16 +18,18 @@ struct ql_row {
 
 struct quicklaunch_panel {
 	atom_widget *root, *page, *follow_btn, *add_btn, *list_error;
-	atom_widget *filter, *apps, *choose;
+	atom_widget *filter, *results, *choose, *empty_results;
 	atom_widget *modal_body, *modal_error;
 	atom_widget *name_entry, *program_entry, *flags_entry, *env_view, *workspace_entry;
+	atom_widget *program_note;
 	atom_widget *destination_entry, *visibility_btn, *visibility_note;
-	GPtrArray *matches, *rows;
+	GPtrArray *matches, *programs, *rows;
 	void (*done)(void);
 	enum view view;
 	enum edit_mode mode;
 	unsigned revision;
-	bool open_modal_after_pick, reopen_modal_on_cancel, saved_refresh;
+	enum view pending_picker;
+	bool reopen_modal_on_cancel, saved_refresh;
 	char *focus_id;
 	enum focus_kind focus_kind;
 	/* Draft persisted across app-picker round-trips. */
@@ -36,7 +40,7 @@ struct quicklaunch_panel {
 static struct quicklaunch_panel *panel;
 
 static void show_shortcuts(void);
-static void show_picker(void);
+static void show_picker(enum view kind);
 static void open_modal(void);
 
 static void ql_row_free(void *data)
@@ -57,7 +61,7 @@ static void clear_draft(void)
 	g_clear_pointer(&panel->destination, g_free);
 	panel->mode = EDIT_PROGRAM;
 	panel->hidden_edit = MENU_HIDDEN_KEEP;
-	panel->open_modal_after_pick = false;
+	panel->pending_picker = SHORTCUTS;
 	panel->reopen_modal_on_cancel = false;
 }
 
@@ -67,6 +71,7 @@ static void clear_modal_refs(void)
 	panel->modal_error = NULL;
 	panel->name_entry = NULL;
 	panel->program_entry = NULL;
+	panel->program_note = NULL;
 	panel->flags_entry = NULL;
 	panel->env_view = NULL;
 	panel->workspace_entry = NULL;
@@ -84,6 +89,7 @@ static void destroyed(atom_widget *widget, void *data)
 	g_clear_pointer(&panel->focus_id, g_free);
 	g_ptr_array_unref(panel->rows);
 	g_ptr_array_unref(panel->matches);
+	g_ptr_array_unref(panel->programs);
 	g_clear_pointer(&panel, g_free);
 }
 
@@ -109,7 +115,7 @@ static atom_widget *page(enum view view)
 	atom_del(panel->page);
 	g_ptr_array_set_size(panel->rows, 0);
 	panel->follow_btn = panel->add_btn = panel->list_error = NULL;
-	panel->filter = panel->apps = panel->choose = NULL;
+	panel->filter = panel->results = panel->choose = panel->empty_results = NULL;
 	panel->view = view;
 	panel->page = box(panel->root, ATOM_VERTICAL, 8);
 	atom_expand(panel->page, 1, 1);
@@ -164,15 +170,61 @@ static char *resolve_program_path(const char *cmd)
 {
 	if (!cmd || !*cmd)
 		return g_strdup("");
-	if (g_path_is_absolute(cmd))
+	if (strchr(cmd, '/'))
 		return g_strdup(cmd);
-	char *found = tam_which(cmd);
+	char *found = tam_command(cmd);
 	if (found) {
 		char *copy = g_strdup(found);
 		free(found);
 		return copy;
 	}
 	return g_strdup(cmd);
+}
+
+static bool executable_program(const char *path)
+{
+	return menu_valid_program(path) && g_file_test(path, G_FILE_TEST_IS_REGULAR) &&
+		g_file_test(path, G_FILE_TEST_IS_EXECUTABLE);
+}
+
+static const char *check_program(const char *input, char **path_out)
+{
+	if (!*input)
+		return "Enter a program name or use Find Program.";
+	if (strchr(input, '/') && !g_path_is_absolute(input))
+		return "Enter a program name or an absolute path starting with /.";
+	g_autofree char *path = resolve_program_path(input);
+	if (!g_path_is_absolute(path))
+		return "Program name not found. Use Find Program or enter its full path.";
+	if (!menu_valid_program(path))
+		return "Enter a valid program path. Put any arguments in Flags.";
+	if (!g_file_test(path, G_FILE_TEST_EXISTS))
+		return "Path not found. Use Find Program to look for it by name.";
+	if (!executable_program(path))
+		return "Choose an executable file. Put any arguments in Flags.";
+	*path_out = g_steal_pointer(&path);
+	return NULL;
+}
+
+static void program_changed(atom_widget *entry, void *data)
+{
+	(void)data;
+	g_autofree char *input = g_strstrip(g_strdup(atom_entry_text_get(entry)));
+	g_autofree char *path = NULL;
+	const char *error = check_program(input, &path);
+	g_autofree char *alternative = NULL;
+	if (error && g_path_is_absolute(input)) {
+		g_autofree char *name = g_path_get_basename(input);
+		alternative = resolve_program_path(name);
+	}
+	g_autofree char *suggestion = alternative && executable_program(alternative) ?
+		g_strdup_printf("Path can’t be launched. Found %s. Choose it with Find Program.", alternative) : NULL;
+	const char *note = suggestion ? suggestion : error;
+	if (path && strcmp(input, path))
+		note = path;
+	atom_label_text_set(panel->program_note, note ? note : "");
+	atom_visible_set(panel->program_note, note != NULL);
+	show_modal_error(NULL);
 }
 
 static bool has_shell_meta(const char *text)
@@ -676,7 +728,7 @@ static void show_shortcuts(void)
 	apply_pending_focus();
 }
 
-static void app_row_build(atom_widget *row, void *data)
+static void picker_row_build(atom_widget *row, void *data)
 {
 	(void)data;
 	atom_widget *label = atom_label_add(row, "");
@@ -684,30 +736,86 @@ static void app_row_build(atom_widget *row, void *data)
 	atom_data_set(row, label);
 }
 
-static void app_row_fill(atom_widget *row, size_t index, void *data)
+static void picker_row_fill(atom_widget *row, size_t index, void *data)
 {
 	(void)data;
+	if (panel->view == PICK_PROGRAM) {
+		atom_label_text_set(atom_data_get(row), g_ptr_array_index(panel->matches, index));
+		return;
+	}
 	const struct go_app *app = g_ptr_array_index(panel->matches, index);
 	g_autofree char *label = app->twin ? g_strdup_printf("%s · %s", app->label, app->id) : NULL;
 	atom_label_text_set(atom_data_get(row), label ? label : app->label);
 }
 
-static void filter_apps(atom_widget *entry, void *data)
+static gint compare_programs(gconstpointer left, gconstpointer right)
+{
+	const char *a = *(const char *const *)left;
+	const char *b = *(const char *const *)right;
+	int order = g_ascii_strcasecmp(strrchr(a, '/') + 1, strrchr(b, '/') + 1);
+	return order ? order : strcmp(a, b);
+}
+
+static void scan_programs(void)
+{
+	g_ptr_array_set_size(panel->programs, 0);
+	g_autofree char *command_path = tam_command_path();
+	g_autofree char *path = g_strjoin(":", "/usr/bin/tamlinux:/usr/bin",
+		command_path ? command_path : "", g_getenv("PATH") ? g_getenv("PATH") : "", NULL);
+	g_auto(GStrv) dirs = g_strsplit(path, ":", -1);
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, free, NULL);
+	for (char **dir = dirs; *dir; dir++) {
+		if (!g_path_is_absolute(*dir))
+			continue;
+		char *canonical = realpath(*dir, NULL);
+		if (!canonical)
+			continue;
+		if (!g_hash_table_add(seen, canonical))
+			continue;
+		g_autoptr(GDir) listing = g_dir_open(*dir, 0, NULL);
+		const char *name;
+		while (listing && (name = g_dir_read_name(listing))) {
+			g_autofree char *program = g_build_filename(*dir, name, NULL);
+			if (executable_program(program))
+				g_ptr_array_add(panel->programs, g_steal_pointer(&program));
+		}
+	}
+	g_ptr_array_sort(panel->programs, compare_programs);
+}
+
+static void filter_picker(atom_widget *entry, void *data)
 {
 	(void)data;
 	g_autofree char *query = g_utf8_casefold(atom_entry_text_get(entry), -1);
 	g_strstrip(query);
 	g_ptr_array_set_size(panel->matches, 0);
-	for (size_t i = 0; go.apps && i < go.apps->len; i++) {
-		const struct go_app *app = g_ptr_array_index(go.apps, i);
-		g_autofree char *label = g_utf8_casefold(app->label, -1);
-		g_autofree char *id = g_utf8_casefold(app->id, -1);
-		if (menu_desktop_id(app->id) && (strstr(label, query) || strstr(id, query)))
-			g_ptr_array_add(panel->matches, (void *)app);
+	size_t selected = 0;
+	if (panel->view == PICK_PROGRAM) {
+		g_autofree char *input = g_strstrip(g_strdup(atom_entry_text_get(entry)));
+		g_autofree char *exact = resolve_program_path(input);
+		for (size_t i = 0; i < panel->programs->len; i++) {
+			const char *path = g_ptr_array_index(panel->programs, i);
+			const char *text = strchr(query, '/') ? path : strrchr(path, '/') + 1;
+			g_autofree char *folded = g_utf8_casefold(text, -1);
+			if (strstr(folded, query)) {
+				if (!strcmp(path, exact))
+					selected = panel->matches->len;
+				g_ptr_array_add(panel->matches, (void *)path);
+			}
+		}
+	} else {
+		for (size_t i = 0; go.apps && i < go.apps->len; i++) {
+			const struct go_app *app = g_ptr_array_index(go.apps, i);
+			g_autofree char *label = g_utf8_casefold(app->label, -1);
+			g_autofree char *id = g_utf8_casefold(app->id, -1);
+			if (menu_desktop_id(app->id) && (strstr(label, query) || strstr(id, query)))
+				g_ptr_array_add(panel->matches, (void *)app);
+		}
 	}
-	atom_list_count_set(panel->apps, panel->matches->len);
-	atom_list_selected_set(panel->apps, 0);
+	atom_list_count_set(panel->results, panel->matches->len);
+	atom_list_selected_set(panel->results, selected);
 	atom_disabled_set(panel->choose, panel->matches->len == 0);
+	atom_visible_set(panel->empty_results, panel->matches->len == 0);
 }
 
 static void cancel_picker(atom_widget *widget, void *data)
@@ -716,19 +824,36 @@ static void cancel_picker(atom_widget *widget, void *data)
 	(void)data;
 	bool reopen = panel->reopen_modal_on_cancel;
 	panel->reopen_modal_on_cancel = false;
-	panel->open_modal_after_pick = false;
 	show_shortcuts();
 	if (reopen)
 		open_modal();
 }
 
-static void choose_app(atom_widget *widget, void *data)
+static void finish_picker(void)
+{
+	panel->reopen_modal_on_cancel = false;
+	show_shortcuts();
+	open_modal();
+}
+
+static void choose_result(atom_widget *widget, void *data)
 {
 	(void)widget;
 	(void)data;
-	size_t at = atom_list_selected_get(panel->apps);
+	size_t at = atom_list_selected_get(panel->results);
 	if (at >= panel->matches->len)
 		return;
+	if (panel->view == PICK_PROGRAM) {
+		const char *path = g_ptr_array_index(panel->matches, at);
+		g_free(panel->program);
+		panel->program = g_strdup(path);
+		if (!panel->name || !*panel->name) {
+			g_free(panel->name);
+			panel->name = g_path_get_basename(path);
+		}
+		finish_picker();
+		return;
+	}
 	const struct go_app *app = g_ptr_array_index(panel->matches, at);
 	if (panel->mode == EDIT_LEGACY_DESKTOP) {
 		g_free(panel->destination);
@@ -755,28 +880,36 @@ static void choose_app(atom_widget *widget, void *data)
 			panel->mode = EDIT_LEGACY_DESKTOP;
 		}
 	}
-	panel->open_modal_after_pick = false;
-	panel->reopen_modal_on_cancel = false;
-	show_shortcuts();
-	open_modal();
+	finish_picker();
 }
 
-static void show_picker(void)
+static void show_picker(enum view kind)
 {
-	atom_widget *view = page(PICK_APP);
-	atom_style(atom_label_add(view, panel->mode == EDIT_LEGACY_DESKTOP ? "Change App" : "Choose Installed App"),
-		"heading");
+	atom_widget *view = page(kind);
+	bool programs = kind == PICK_PROGRAM;
+	const char *title = programs ? "Find a Program" :
+		panel->mode == EDIT_LEGACY_DESKTOP ? "Change App" : "Choose Installed App";
+	atom_style(atom_label_add(view, title), "heading");
 	panel->filter = atom_entry_add(view);
 	atom_style(panel->filter, "search");
-	atom_entry_placeholder_set(panel->filter, "Find an installed app");
-	panel->apps = atom_list_add(view, GO_ROW_H, app_row_build, app_row_fill, NULL);
-	atom_expand(panel->apps, 1, 1);
+	atom_entry_placeholder_set(panel->filter, programs ? "Search by program name or path" : "Find an installed app");
+	if (programs) {
+		scan_programs();
+		if (panel->program && *panel->program) {
+			g_autofree char *name = g_path_get_basename(panel->program);
+			atom_entry_text_set(panel->filter, name);
+		}
+	}
+	panel->empty_results = atom_label_add(view, programs ? "No matching executables." : "No matching apps.");
+	atom_style(panel->empty_results, "muted");
+	panel->results = atom_list_add(view, GO_ROW_H, picker_row_build, picker_row_fill, NULL);
+	atom_expand(panel->results, 1, 1);
 	atom_widget *tools = box(view, ATOM_HORIZONTAL, 6);
-	panel->choose = button(tools, "Choose App", "accent", choose_app, NULL);
+	panel->choose = button(tools, programs ? "Choose Program" : "Choose App", "accent", choose_result, NULL);
 	button(tools, "Cancel", "flat", cancel_picker, NULL);
-	atom_on(panel->filter, ATOM_CHANGED, filter_apps, NULL);
-	atom_on(panel->filter, ATOM_ACTIVATED, choose_app, NULL);
-	filter_apps(panel->filter, NULL);
+	atom_on(panel->filter, ATOM_CHANGED, filter_picker, NULL);
+	atom_on(panel->filter, ATOM_ACTIVATED, choose_result, NULL);
+	filter_picker(panel->filter, NULL);
 	atom_focus(panel->filter);
 }
 
@@ -785,10 +918,11 @@ static void modal_finished(atom_widget *owner, bool accepted, void *data)
 	(void)owner;
 	(void)data;
 	clear_modal_refs();
-	if (panel->open_modal_after_pick) {
-		panel->open_modal_after_pick = false;
+	if (panel->pending_picker != SHORTCUTS) {
+		enum view kind = panel->pending_picker;
+		panel->pending_picker = SHORTCUTS;
 		panel->reopen_modal_on_cancel = true;
-		show_picker();
+		show_picker(kind);
 		return;
 	}
 	bool refresh = accepted && panel->saved_refresh;
@@ -810,9 +944,8 @@ static void cancel_modal(atom_widget *widget, void *data)
 static void pick_from_modal(atom_widget *widget, void *data)
 {
 	(void)widget;
-	(void)data;
 	capture_modal_draft();
-	panel->open_modal_after_pick = true;
+	panel->pending_picker = GPOINTER_TO_INT(data);
 	if (panel->modal_body)
 		atom_dialog_close(panel->modal_body, false);
 }
@@ -833,7 +966,7 @@ static void convert_desktop_to_program(atom_widget *widget, void *data)
 		if (!panel->workspace)
 			panel->workspace = g_strdup("");
 		panel->mode = EDIT_PROGRAM;
-		panel->open_modal_after_pick = false;
+		panel->pending_picker = SHORTCUTS;
 		if (panel->modal_body)
 			atom_dialog_close(panel->modal_body, false);
 		open_modal();
@@ -921,9 +1054,11 @@ static void save_modal(atom_widget *widget, void *data)
 	const char *label = panel->name ? panel->name : "";
 	const char *err = NULL;
 	if (panel->mode == EDIT_PROGRAM) {
-		g_autofree char *program = g_strstrip(g_strdup(panel->program ? panel->program : ""));
-		if (!menu_valid_program(program)) {
-			show_modal_error("Enter a full program path starting with /.");
+		g_autofree char *input = g_strstrip(g_strdup(panel->program ? panel->program : ""));
+		g_autofree char *program = NULL;
+		if (check_program(input, &program)) {
+			program_changed(panel->program_entry, NULL);
+			atom_focus(panel->program_entry);
 			return;
 		}
 		g_auto(GStrv) flags = NULL;
@@ -982,7 +1117,8 @@ static void save_modal(atom_widget *widget, void *data)
 static atom_widget *modal_entry(atom_widget *form, const char *label, const char *value,
 	const char *placeholder)
 {
-	atom_style(atom_label_add(form, label), "muted");
+	if (label)
+		atom_style(atom_label_add(form, label), "muted");
 	atom_widget *entry = atom_entry_add(form);
 	atom_entry_text_set(entry, value ? value : "");
 	if (placeholder)
@@ -1006,8 +1142,15 @@ static void open_modal(void)
 	panel->name_entry = modal_entry(body, "Label", panel->name, "e.g. Browser");
 
 	if (panel->mode == EDIT_PROGRAM) {
-		panel->program_entry = modal_entry(body, "Program Path", panel->program,
-			"/usr/bin/program");
+		atom_style(atom_label_add(body, "Program"), "muted");
+		atom_widget *program_row = box(body, ATOM_HORIZONTAL, 6);
+		panel->program_entry = modal_entry(program_row, NULL, panel->program, "Program name or full path");
+		atom_expand(panel->program_entry, 1, 0);
+		button(program_row, "Find Program…", "flat", pick_from_modal, GINT_TO_POINTER(PICK_PROGRAM));
+		panel->program_note = atom_label_add(body, "");
+		atom_style(panel->program_note, "small");
+		atom_label_wrap_set(panel->program_note, true);
+		atom_on(panel->program_entry, ATOM_CHANGED, program_changed, NULL);
 		panel->flags_entry = modal_entry(body, "Flags", panel->flags,
 			"e.g. --new-window");
 		atom_style(atom_label_add(body, "Environment Variables"), "muted");
@@ -1026,7 +1169,7 @@ static void open_modal(void)
 		atom_style(atom_label_add(body, "App"), "muted");
 		atom_label_add(body, app ? app->label : (panel->destination ? panel->destination : ""));
 		atom_widget *row = box(body, ATOM_HORIZONTAL, 6);
-		button(row, "Change App…", "flat", pick_from_modal, NULL);
+		button(row, "Change App…", "flat", pick_from_modal, GINT_TO_POINTER(PICK_APP));
 		button(row, "Convert to Program Path…", "flat", convert_desktop_to_program, NULL);
 	} else {
 		panel->destination_entry = modal_entry(body,
@@ -1050,12 +1193,14 @@ static void open_modal(void)
 	atom_style(panel->modal_error, "danger");
 	atom_label_wrap_set(panel->modal_error, true);
 	atom_visible_set(panel->modal_error, false);
+	if (panel->program_entry)
+		program_changed(panel->program_entry, NULL);
 
 	atom_widget *footer = box(body, ATOM_HORIZONTAL, 6);
 	atom_widget *left = box(footer, ATOM_HORIZONTAL, 6);
 	atom_expand(left, 1, 0);
 	if (!panel->id && panel->mode == EDIT_PROGRAM)
-		button(left, "Choose Installed App…", "flat", pick_from_modal, NULL);
+		button(left, "Choose Installed App…", "flat", pick_from_modal, GINT_TO_POINTER(PICK_APP));
 	button(footer, "Cancel", "flat", cancel_modal, NULL);
 	button(footer, "Save", "accent", save_modal, NULL);
 
@@ -1098,6 +1243,7 @@ bool quicklaunch_open(atom_widget *parent, void (*on_done)(void))
 	panel->root = root;
 	panel->done = on_done;
 	panel->matches = g_ptr_array_new();
+	panel->programs = g_ptr_array_new_with_free_func(g_free);
 	panel->rows = g_ptr_array_new_with_free_func(ql_row_free);
 	atom_expand(root, 1, 1);
 	show_shortcuts();
@@ -1133,14 +1279,14 @@ bool quicklaunch_key(uint32_t code, unsigned mods)
 			cancel_picker(NULL, NULL);
 		return true;
 	}
-	if (panel->view != PICK_APP)
+	if (panel->view == SHORTCUTS)
 		return false;
-	if (atom_focused(panel->apps) && (code == ATOM_KEY_ENTER || code == ATOM_KEY_KPENTER)) {
-		choose_app(NULL, NULL);
+	if (atom_focused(panel->results) && (code == ATOM_KEY_ENTER || code == ATOM_KEY_KPENTER)) {
+		choose_result(NULL, NULL);
 		return true;
 	}
 	if (atom_focused(panel->filter) && code == ATOM_KEY_DOWN) {
-		atom_focus(panel->apps);
+		atom_focus(panel->results);
 		return true;
 	}
 	return false;

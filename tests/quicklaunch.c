@@ -205,11 +205,27 @@ int main(void)
 	key(ATOM_KEY_TAB);
 	atom__test_key(target.window, ATOM_KEY_LEFTSHIFT, false);
 	key(ATOM_KEY_ENTER); /* Add Item -> opens modal */
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < 7; i++)
 		key(ATOM_KEY_TAB); /* Choose Installed App… (after Visibility toggle) */
 	key(ATOM_KEY_ENTER);
 	key(ATOM_KEY_T);
 	key(ATOM_KEY_ENTER); /* picks Test Application -> reopens modal */
+	key(ATOM_KEY_TAB); /* Program */
+	key(ATOM_KEY_HOME);
+	/* Keep the program name but give it a missing absolute path. */
+	key(ATOM_KEY_SLASH);
+	key(ATOM_KEY_X);
+	unsigned before_invalid = revision();
+	key(ATOM_KEY_ENTER);
+	g_assert_cmpuint(revision(), ==, before_invalid);
+	g_assert_null(program_shortcut(catalog_rows(), "/x/usr/bin/true"));
+	key(ATOM_KEY_TAB); /* Find Program… */
+	key(ATOM_KEY_ENTER);
+	key(ATOM_KEY_ENTER); /* "true" is prefilled and /usr/bin/true is selected. */
+	key(ATOM_KEY_TAB); /* Program */
+	key(ATOM_KEY_HOME);
+	for (size_t i = 0; i < strlen("/usr/bin/"); i++)
+		key(ATOM_KEY_DELETE); /* A bare program name should save the same absolute path. */
 	for (int i = 0; i < 4; i++)
 		key(ATOM_KEY_TAB); /* Workspace Tag */
 	key(ATOM_KEY_3);
