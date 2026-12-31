@@ -481,7 +481,7 @@ function commands.show(display, dir)
     -- Windows to look at, opened after the dock has taken its place.
     local env = environment(dock)
     env.WAYLAND_DISPLAY, env.TAM_PANE_SOCKET = session()
-    output({ "tam-pane", "msg", "dispatch", "spawn", "tam-last -e tam-file "
+    output({ "tam-pane", "msg", "dispatch", "spawn", "tam-file --gui "
       .. quote(root .. "/home/Documents") }, env)
     output({ "tam-pane", "msg", "dispatch", "spawn", "tam-last" }, env)
   end)

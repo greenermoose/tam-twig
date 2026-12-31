@@ -1052,7 +1052,7 @@ bool bar_press(atom_widget *hit, int x, int y,
 	    hit != dock->gap_left && hit != dock->gap_right && hit != dock->center &&
 	    atom_data_get(hit) != dock)
 		return false;
-	if (popup_dock() == dock) {
+	if (popup_dock()) {
 		close_menu();
 		return true;
 	}
