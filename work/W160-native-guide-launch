@@ -1,0 +1,20 @@
+W160 NATIVE GUIDE LAUNCH
+
+Date: 2026-12-31
+AI harness: Codex 0.180.0
+AI model: gpt-6.2-sol
+Commits: this one
+
+GUIDANCE
+
+  Fred: "Implement the plan."
+
+DONE
+
+  Added Learn > User Guide to Go. Guide links and search results in the
+  version panel now launch the native window with tam show --gui.
+  The dock build, menu and version units and headless version test passed.
+
+HANDOFF
+
+  Pair tam-dock 0.4.114 with tam 0.128.0 for the Develop trial.

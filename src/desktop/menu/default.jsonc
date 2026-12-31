@@ -34,6 +34,7 @@
   "system.logout": {"icon":"󰍃","label":"Logout","action":"tam-system-logout"},
   "system.reboot": {"icon":"󰜉","label":"Reboot","action":"tam-system-reboot"},
   "system.shutdown": {"icon":"󰐥","label":"Shutdown","action":"tam-system-shutdown"},
+  "learn.guide": {"icon":"󰈙","label":"User Guide","action":"tam-app -- tam show --gui"},
   "learn.keybindings": {"icon":"","label":"Keybindings","action":"tam-menu-keybindings"},
   "learn.arch": {"icon":"󰣇","label":"Arch","action":"tam-launch-webapp 'https://wiki.archlinux.org/title/Main_page'"},
 

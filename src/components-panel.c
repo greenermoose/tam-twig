@@ -266,7 +266,7 @@ static void open_page(atom_widget *button, void *data)
 {
 	(void)button;
 	const char *page = data;
-	const char *argv[] = {"tam-last", "-e", "tam", "show", page, NULL};
+	const char *argv[] = {"tam", "show", "--gui", page, NULL};
 	if (tam_spawn_detached(argv) == 0)
 		ui.close();
 	else
