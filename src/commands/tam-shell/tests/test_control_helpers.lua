@@ -409,7 +409,6 @@ local function dns_fixture(c)
   local native_fixture = c.root .. "/dns-native-fixture.lua"
   write(native_fixture, helper)
   source = prepl(source, '/usr/bin/lua5.5 -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua5.5 -E "' .. native_fixture .. '"')
-  source = prepl(source, '/usr/bin/lua -E "$prefix/share/tamlinux/dns/dns_recovery.lua"', '/usr/bin/lua5.5 -E "' .. native_fixture .. '"')
   c.env.TEST_BIN = c.bin
   mkdirp(dns_dir)
   local path = c.root .. "/dns-body"
