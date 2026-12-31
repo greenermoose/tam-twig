@@ -103,6 +103,7 @@ S.test("live reload, selection, visibility and output return", function()
             -- The dock has read its files again and has nothing left to do.
             local function settled()
                 T.eq(D.command({ binary, "shell", "reload" }, opts), "ok")
+                T.eq(D.command({ binary, "shell", "themeReload" }, opts), "ok")
                 T.ok(D.wait_until(function()
                     return D.command({ binary, "shell", "idle" }, opts) == "ok"
                 end, 5), "the dock stayed busy")

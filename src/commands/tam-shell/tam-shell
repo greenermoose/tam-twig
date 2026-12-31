@@ -56,11 +56,7 @@ lost() {
 # Services the retired Quickshell shell provided that tam-dock does not yet.
 # Callers keep these calls for when tam-dock gains the service.
 missing_service() {
-  local plan=""
-  case "$1" in
-    theme) plan=" (planned: tam-twig ROADMAP 0.8.2)" ;;
-  esac
-  lost "tam-dock does not provide $1 $2 yet$plan"
+  lost "tam-dock does not provide $1 $2 yet"
 }
 
 if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
@@ -172,7 +168,17 @@ case "$1" in
     # A bar widget's own function, such as fred.weather refresh.
     (( $# == 2 )) && call_dock shell call "$1" "$2"
     ;;
-  media | keybindings | reminders | emojis | theme)
+  theme)
+    case "$2" in
+      reload)
+        call_dock shell themeReload
+        ;;
+      *)
+        fail "Function not found."
+        ;;
+    esac
+    ;;
+  media | keybindings | reminders | emojis)
     missing_service "$1" "$2"
     ;;
 esac

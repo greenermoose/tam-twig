@@ -693,6 +693,7 @@ os.exit(status)
       { { "tamlinux-shell", "call", "tamlinux.network", "showQr" }, { "shell", "call", "tamlinux.network", "showQr" } },
       { { "tamlinux-shell", "refreshIndicators" }, { "shell", "refreshIndicators" } },
       { { "tamlinux.clock", "refresh" }, { "shell", "refreshIndicators" } },
+      { { "theme", "reload" }, { "shell", "themeReload" } },
       { { "fred.weather", "refresh" }, { "shell", "call", "fred.weather", "refresh" } },
       { { "fred.agents", "next" }, { "shell", "call", "fred.agents", "next" } },
       { { "osd", "close" }, { "osd", "close" } },
@@ -711,7 +712,6 @@ os.exit(status)
     end
     P.run({ "rm", "-f", dock_log })
     local planned = {
-      { { "theme", "reload" }, "theme reload yet (planned: tam-twig ROADMAP 0.8.2)" },
       { { "media", "sourceSwitch" }, "media sourceSwitch yet" },
       { { "tamlinux-shell", "compositorRefresh" }, "unknown call: tamlinux-shell compositorRefresh" },
       { { "tamlinux.clock", "reset" }, "unknown call: tamlinux.clock reset" },

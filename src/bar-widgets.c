@@ -551,10 +551,10 @@ static void schedule(void)
 		timer = atom_loop_timer(atom_main_loop(), 20, advance, NULL);
 }
 
-void bar_widgets_start(void)
+static void apply_bar_widgets_theme(struct atom_theme *theme, void *data)
 {
-	struct atom_theme theme = *atom_theme_get();
-	atom_theme_load_string(&theme, "[style]\n"
+	(void)data;
+	atom_theme_load_string(theme, "[style]\n"
 		"box.workspace-group.bg = #00000000\n"
 		"box.workspace-group-active.bg = #1d1b12\n"
 		"box.workspace-group-active.radius = radius\n"
@@ -584,7 +584,14 @@ void bar_widgets_start(void)
 		"button.workspace-mode-pointer.bg = #00000000\n"
 		"button.workspace-mode-pointer.border = #00000000\n"
 		"button.workspace-mode-pointer.fg = focus\n");
+}
+
+void bar_widgets_start(void)
+{
+	struct atom_theme theme = *atom_theme_get();
+	apply_bar_widgets_theme(&theme, NULL);
 	atom_theme_set(&theme);
+	atom_theme_on_reload(apply_bar_widgets_theme, NULL);
 	loop = tam_loop_new();
 	views = g_ptr_array_new();
 	bar_widgets_settings(NULL);

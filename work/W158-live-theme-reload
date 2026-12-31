@@ -1,0 +1,21 @@
+W158 LIVE THEME RELOAD (0.4.112)
+
+Date: 2026-12-30
+AI harness: Antigravity CLI
+AI model: Gemini Neon (Medium)
+
+DONE
+
+  - Registered dock and bar-widget [style] overlays with atom_theme_on_reload()
+    so live theme reloads preserve dock-specific styles.
+  - Added shell themeReload handler in tam-dock (calls atom_theme_reload()).
+  - Wired tam-shell theme reload to tam-dock shell themeReload (removing the
+    missing_service stub).
+  - Needs tam-atom 0.6.38.
+
+CHECKED
+
+  - Built tam-dock against tam-atom 0.6.38.
+  - src/commands/tam-shell/tests/test_desktop_helpers.lua: passed.
+  - tests/smoke.lua (with shell themeReload) and tests/test_tam_pane_milestones_11_14.lua:
+    all passed.

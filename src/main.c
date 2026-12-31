@@ -376,6 +376,28 @@ static void cleanup_exit_signals(void)
 	}
 }
 
+static void apply_dock_theme(struct atom_theme *theme, void *data)
+{
+	bool is_control = data != NULL;
+	atom_theme_load_string(theme, "[style]\n"
+		"window.dock-bar.padding = 0\n"
+		"button.dock-selected.bg = raised\n"
+		"button.dock-selected.border = focus\n"
+		"button.dock-selected-danger.bg = danger-bg\n"
+		"button.dock-selected-danger.fg = danger\n"
+		"button.dock-selected-danger.border = focus\n"
+		"window.dock-desktop-go.bg = #00000000\n"
+		"window.dock-desktop-go.padding = 0\n"
+		"box.dock-prompt-layout.bg = #00000000\n");
+	if (is_control)
+		atom_theme_load_string(theme, "[style]\n"
+			"window.dock-menu-overlay.bg = #00000000\n"
+			"window.dock-menu-overlay.padding = 34\n"
+			"box.dock-prompt-layout.bg = #00000000\n");
+	atom_theme_load_string(theme, notify_toast_style);
+	atom_theme_load_string(theme, osd_style);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "menu") == 0) {
@@ -477,24 +499,9 @@ int main(int argc, char **argv)
 		atom_outputs(NULL, 0);
 		if (!*atom_error() && (!control || dock_menu_listen(handle_menu_cmd, open_prompt_menu, show_osd, close_menu, handle_shell_cmd))) {
 			struct atom_theme theme = *atom_theme_get();
-			atom_theme_load_string(&theme, "[style]\n"
-				"window.dock-bar.padding = 0\n"
-				"button.dock-selected.bg = raised\n"
-				"button.dock-selected.border = focus\n"
-				"button.dock-selected-danger.bg = danger-bg\n"
-				"button.dock-selected-danger.fg = danger\n"
-				"button.dock-selected-danger.border = focus\n"
-				"window.dock-desktop-go.bg = #00000000\n"
-				"window.dock-desktop-go.padding = 0\n"
-				"box.dock-prompt-layout.bg = #00000000\n");
-			if (control)
-				atom_theme_load_string(&theme, "[style]\n"
-					"window.dock-menu-overlay.bg = #00000000\n"
-					"window.dock-menu-overlay.padding = 34\n"
-					"box.dock-prompt-layout.bg = #00000000\n");
-			atom_theme_load_string(&theme, notify_toast_style);
-			atom_theme_load_string(&theme, osd_style);
+			apply_dock_theme(&theme, control ? (void *)1 : NULL);
 			atom_theme_set(&theme);
+			atom_theme_on_reload(apply_dock_theme, control ? (void *)1 : NULL);
 			static const struct go_menu_host go_host = {
 				.catalog = go_menu_catalog,
 				.catalog_revision = go_menu_catalog_revision,

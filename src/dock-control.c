@@ -390,6 +390,12 @@ bool handle_shell_cmd(const char *focused, int argc,
 		return true;
 	}
 
+	if (strcmp(method, "themeReload") == 0) {
+		atom_theme_reload();
+		g_strlcpy(reply, "ok", reply_size);
+		return true;
+	}
+
 	if (strcmp(method, "selected") == 0) {
 		report_selected(reply, reply_size);
 		return true;
