@@ -306,3 +306,61 @@ assert(load(code, "@" .. arg[1], "t"))()
   H.eq(r_after.code, 0, r_after.err)
   H.ok(not r_after.out:find("BIND\tMeta+Alt+m=legacy", 1, true), "macros.lua should not be included when actions exists")
 end)
+
+T("tam-pane.lua binds Meta+g to focused program Guide page or Guide home", function()
+  local temp = H.tmpdir("pane-meta-g")
+  local cfg = temp .. "/config"
+  H.mkdirp(cfg .. "/tamlinux")
+  local harness = temp .. "/harness.lua"
+  H.write(harness, [==[
+local real_open = io.open
+io = nil; os = nil; package = nil; debug = nil; dofile = nil; loadfile = nil
+local binds = {}
+local cur_win = nil
+local spawned = {}
+tp = {
+  home = "",
+  config_dir = arg[2],
+  read_file = function(path)
+    local f, err = real_open(path, "rb")
+    if not f then return nil, err end
+    local data = f:read("*a"); f:close(); return data
+  end,
+  include = function(path, opt)
+    local f, err = real_open(path, "rb")
+    if not f then if opt then return false end error(err) end
+    local data = f:read("*a"); f:close()
+    assert(load(data, "@" .. path, "t"))(); return true
+  end,
+  config = function() end,
+  focused_window = function() return cur_win end,
+  dsp = setmetatable({
+    spawn = function(cmd)
+      return function() spawned[#spawned + 1] = cmd end
+    end,
+  }, { __index = function() return function() return function() end end end }),
+  clear_binds = function() end,
+  rule = function() end,
+  monitor = function() end,
+  mouse_bind = function() end,
+  bind = function(k, a) binds[k] = a end,
+  on = function() end,
+  spawn = function() end,
+  capture = function() end,
+}
+assert(load(assert(tp.read_file(arg[1])), "@" .. arg[1], "t"))()
+assert(type(binds["Meta+g"]) == "function", "Meta+g not bound")
+cur_win = { app_id = "tam-file" }; binds["Meta+g"]()
+cur_win = { app_id = "tam-last" }; binds["Meta+g"]()
+cur_win = { app_id = "firefox" }; binds["Meta+g"]()
+cur_win = nil; binds["Meta+g"]()
+for _, s in ipairs(spawned) do print("SPAWN\t" .. s) end
+]==])
+  local r = H.run({ LUA, harness, SESSION .. "/tam-pane.lua", cfg }, { timeout = 10 })
+  H.eq(r.code, 0, r.err)
+  H.contains(r.out, "SPAWN\ttam show --gui tam-file\n")
+  H.contains(r.out, "SPAWN\ttam show --gui tam-last\n")
+  local n = 0
+  for _ in r.out:gmatch("SPAWN\ttam show %-%-gui index%.html\n") do n = n + 1 end
+  H.eq(n, 2)
+end)

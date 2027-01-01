@@ -291,6 +291,34 @@ tp.bind("Meta+Escape", tp.dsp.spawn("tam-menu toggle system"), { desc = "System 
 tp.bind("Meta+Shift+Escape", tp.dsp.spawn("tam-desktop-test --stop"), { locked = true, desc = "Stop automated desktop test" })
 tp.bind("XF86PowerOff", tp.dsp.spawn("tam-menu toggle system"), { locked = true, desc = "Power menu" })
 tp.bind("Meta+k", tp.dsp.spawn("tam-menu-keybindings"), { desc = "Keybindings" })
+local guide_programs = {
+  ["tam"] = "tam",
+  ["tam-clam"] = "tam-clam",
+  ["tam-last"] = "tam-last",
+  ["tam-balm"] = "tam-balm",
+  ["tam-pane"] = "tam-pane",
+  ["tam-dock"] = "tam-dock",
+  ["tam-keys"] = "tam-keys",
+  ["tam-hide"] = "tam-hide",
+  ["tam-edit"] = "tam-edit",
+  ["tam-view"] = "tam-view",
+  ["tam-file"] = "tam-file",
+  ["tam-dump"] = "tam-dump",
+  ["tam-grid"] = "tam-grid",
+  ["tam-knox"] = "tam-knox",
+  ["tam-math"] = "tam-math",
+  ["tam-ring"] = "tam-ring",
+  ["tam-lets"] = "tam-lets",
+  ["tam-clif"] = "tam-clif",
+  ["tam-taos"] = "tam-taos",
+  ["tam-glot"] = "tam-glot",
+}
+tp.bind("Meta+g", function()
+  local win = tp.focused_window and tp.focused_window() or nil
+  local id = win and type(win.app_id) == "string" and win.app_id:lower() or nil
+  local page = id and guide_programs[id] or "index.html"
+  tp.dsp.spawn("tam show --gui " .. page)()
+end, { desc = "Guide" })
 tp.bind("Meta+Shift+k", tp.dsp.spawn("tam-menu-tmux-keybindings"), { desc = "Tmux keybindings" })
 tp.bind("Meta+Ctrl+k", tp.dsp.spawn("tam-menu-herdr-keybindings"), { desc = "Herdr keybindings" })
 tp.bind("Meta+m", tp.dsp.spawn("tam-app -- tam-math"), { desc = "Calculator" })
