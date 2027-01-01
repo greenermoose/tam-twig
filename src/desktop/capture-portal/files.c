@@ -169,6 +169,21 @@ static void accept(atom_widget *w, void *data) {
 invalid:
   atom_label_text_set(status, "Choose a valid file or directory");
 }
+static void show_guide(void *data)
+{
+  static const tam_tui_action_t rows[] = {
+    {"move", "Move through the list", {"Up", "Down"}, 0},
+    {"use", "Choose or use the control", {"Enter"}, 0},
+    {"next", "Next or previous control", {"Tab", "Shift+Tab"}, 0},
+    {"cancel", "Cancel", {"Escape"}, 0},
+  };
+  atom_guide_open(data, &(tam_guide_t){
+    .program = "tam-dock",
+    .context = "Choosing a file",
+    .intro = "An app asked for a file. Choose it here, or cancel.",
+    .extra = rows, .count = sizeof rows / sizeof rows[0], .self_contained = true });
+}
+
 int main(int argc, char **argv) {
   if (argc < 7 || getenv("WAYLAND_SOCKET") || atom_init())
     return 2;
@@ -208,6 +223,7 @@ int main(int argc, char **argv) {
           ATOM_CLICKED, accept, NULL);
   atom_on(win, ATOM_CLOSE, cancel, NULL);
   atom_win_key(win, 0, ATOM_KEY_ESC, cancel, NULL);
+  atom_guide_bind(win, show_guide, win);
   load_folder(argv[4][0] == '/' ? argv[4] : g_get_home_dir());
   if (!folder)
     load_folder(g_get_home_dir());

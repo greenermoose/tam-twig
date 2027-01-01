@@ -21,6 +21,21 @@ static void choose(atom_widget *widget, void *data)
 		atom_quit(0);
 }
 
+static void show_guide(void *data)
+{
+  static const tam_tui_action_t rows[] = {
+    {"move", "Move through the list", {"Up", "Down"}, 0},
+    {"use", "Choose or use the control", {"Enter"}, 0},
+    {"next", "Next or previous control", {"Tab", "Shift+Tab"}, 0},
+    {"cancel", "Cancel", {"Escape"}, 0},
+  };
+  atom_guide_open(data, &(tam_guide_t){
+    .program = "tam-dock",
+    .context = "Screen capture",
+    .intro = "An app asked to see your screen. Choose what to share, or cancel.",
+    .extra = rows, .count = sizeof rows / sizeof rows[0], .self_contained = true });
+}
+
 int main(int argc, char **argv)
 {
 	/* argv comes from the backend. Only a normal Wayland connection is
@@ -47,6 +62,7 @@ int main(int argc, char **argv)
 	atom_widget *window = atom_win_add("Screen capture", "org.tamlinux.capture-picker", 480, 380);
 	if (!window)
 		goto done;
+	atom_guide_bind(window, show_guide, window);
 	atom_widget *outer = atom_box_add(window, ATOM_VERTICAL);
 	if (!outer)
 		goto done;

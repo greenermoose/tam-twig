@@ -327,6 +327,26 @@ void note_menu_output(struct dock *dock)
 		}
 }
 
+/* The Guide for the dock's menus, panels and Go: self-drawn over the window
+ * that has the keys. g reaches it only where nothing takes typed letters. */
+static void show_guide(void *data)
+{
+	static const tam_tui_action_t rows[] = {
+		{"move", "Move through entries", {"Up", "Down"}, 0},
+		{"use", "Run the entry or use the control", {"Enter", "Space"}, 0},
+		{"next", "Next or previous control", {"Tab", "Shift+Tab"}, 0},
+		{"close", "Go back or close", {"Escape"}, 0},
+		{"go", "Open or close Go", {"Meta+Space"}, 0},
+		{"apps", "Open or close Apps", {"Ctrl+F12"}, 0},
+	};
+	atom_guide_open(data, &(tam_guide_t){
+		.program = "tam-dock", .version = DOCK_VERSION,
+		.context = "Dock, panels and Go",
+		.intro = "Choose an entry with the keyboard or the mouse. In Go, "
+			"type to search. Escape backs out.",
+		.extra = rows, .count = sizeof rows / sizeof rows[0] });
+}
+
 static bool register_menu(struct dock *dock)
 {
 	if (!dock->menu)
@@ -337,6 +357,7 @@ static bool register_menu(struct dock *dock)
 		return false;
 	}
 	note_menu_output(dock);
+	atom_guide_bind(dock->menu, show_guide, dock->menu);
 	open_menu = dock;
 	dock->frozen = true;
 	dock->menu_parent = dock->menu;
@@ -537,6 +558,8 @@ static atom_widget *desktop_surface(uint32_t output, bool keyboard)
 	atom_style(win, "dock-desktop-go");
 	atom_layer_exclusive_zone_set(win, -1);
 	atom_layer_keyboard_set(win, keyboard);
+	if (keyboard)
+		atom_guide_bind(win, show_guide, win);
 	atom_win_button_press_set(win, desktop_press, &desktop_menu);
 	return win;
 }

@@ -1,0 +1,22 @@
+W162 SHARED GUIDE, NB40 (0.4.117)
+
+Date: 2027-01-01
+AI harness: Claude Code 2.1.358
+AI model: claude-sonnet-5-6
+
+GUIDANCE
+
+  Fred: "pressing g or Ctrl + G or Meta + G should open a guide to using
+  that program, including key bindings and short cuts."
+  Fred: "codex attempted to add guides to all Tamlinux programs but ran
+  out of tokens. Review its session, take over all its work claims, and
+  finish the project."
+
+DONE
+
+  Dock menus, panels, Go and the capture pickers have the
+  shared Guide; needs libtam 0.64.1 and tam-atom 0.6.41.
+
+HANDOFF
+
+  Fred's trial. Nothing installed.
