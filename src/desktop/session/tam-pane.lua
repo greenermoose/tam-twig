@@ -314,10 +314,11 @@ local guide_programs = {
   ["tam-glot"] = "tam-glot",
 }
 tp.bind("Meta+g", function()
+  if tp.guide and tp.guide() then return end
   local win = tp.focused_window and tp.focused_window() or nil
   local id = win and type(win.app_id) == "string" and win.app_id:lower() or nil
-  local page = id and guide_programs[id] or "index.html"
-  tp.dsp.spawn("tam show --gui " .. page)()
+  local page = id and guide_programs[id] or "tam-pane"
+  tp.dsp.spawn("tam show --gui help/programs/" .. page .. ".html")()
 end, { desc = "Guide" })
 tp.bind("Meta+Shift+k", tp.dsp.spawn("tam-menu-tmux-keybindings"), { desc = "Tmux keybindings" })
 tp.bind("Meta+Ctrl+k", tp.dsp.spawn("tam-menu-herdr-keybindings"), { desc = "Herdr keybindings" })

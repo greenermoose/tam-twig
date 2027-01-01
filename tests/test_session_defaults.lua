@@ -307,7 +307,7 @@ assert(load(code, "@" .. arg[1], "t"))()
   H.ok(not r_after.out:find("BIND\tMeta+Alt+m=legacy", 1, true), "macros.lua should not be included when actions exists")
 end)
 
-T("tam-pane.lua binds Meta+g to focused program Guide page or Guide home", function()
+T("tam-pane.lua binds Meta+g to focused program Guide page or desktop Guide", function()
   local temp = H.tmpdir("pane-meta-g")
   local cfg = temp .. "/config"
   H.mkdirp(cfg .. "/tamlinux")
@@ -350,6 +350,10 @@ tp = {
 }
 assert(load(assert(tp.read_file(arg[1])), "@" .. arg[1], "t"))()
 assert(type(binds["Meta+g"]) == "function", "Meta+g not bound")
+tp.guide = function() return true end
+binds["Meta+g"]()
+assert(#spawned == 0)
+tp.guide = function() return false end
 cur_win = { app_id = "tam-file" }; binds["Meta+g"]()
 cur_win = { app_id = "tam-last" }; binds["Meta+g"]()
 cur_win = { app_id = "firefox" }; binds["Meta+g"]()
@@ -358,9 +362,9 @@ for _, s in ipairs(spawned) do print("SPAWN\t" .. s) end
 ]==])
   local r = H.run({ LUA, harness, SESSION .. "/tam-pane.lua", cfg }, { timeout = 10 })
   H.eq(r.code, 0, r.err)
-  H.contains(r.out, "SPAWN\ttam show --gui tam-file\n")
-  H.contains(r.out, "SPAWN\ttam show --gui tam-last\n")
+  H.contains(r.out, "SPAWN\ttam show --gui help/programs/tam-file.html\n")
+  H.contains(r.out, "SPAWN\ttam show --gui help/programs/tam-last.html\n")
   local n = 0
-  for _ in r.out:gmatch("SPAWN\ttam show %-%-gui index%.html\n") do n = n + 1 end
+  for _ in r.out:gmatch("SPAWN\ttam show %-%-gui help/programs/tam%-pane%.html\n") do n = n + 1 end
   H.eq(n, 2)
 end)

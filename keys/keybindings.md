@@ -6,7 +6,7 @@ applies. The isolated tam-pane preview uses these gestures.
 | Gesture | Action |
 | --- | --- |
 | Meta+Space | Toggle Go |
-| Meta+G | Open the offline Guide (focused Tamlinux program, or Guide home) |
+| Meta+G | Open guidance for the focused program or the desktop |
 | Ctrl+F12 | Toggle Apps |
 | Meta+right-click on the desktop background | Open Start |
 | Meta+right-drag on a window | Move the window |

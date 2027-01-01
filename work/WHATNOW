@@ -3,6 +3,8 @@ WHATNOW
 Updated: 2026-12-31, with W160
 
 STATE
+
+  0.4.116 on dev (W161): Meta+G asks the focused window for its Guide before opening a page.
   W160 on dev (0.4.114). Go and the version panel launch the native
   User Guide with tam 0.128.0. Develop visual review is pending.
 
