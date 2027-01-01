@@ -22,40 +22,29 @@ JOBS        ?= $(shell nproc)
 PAR          = $(if $(findstring jobserver,$(MAKEFLAGS)),,-j$(JOBS))
 
 PREFIX ?= $(HOME)/.local
-LIBTAM_DIR ?= ../libtam
-ATOM_DIR ?= ../tam-atom
+# libtam and tam-atom come from these folders, never from a checkout beside
+# this one, which may hold unfinished work.
 LIBTAM_PREFIX ?= $(HOME)/.local
 ATOM_PREFIX ?= $(HOME)/.local
-LIBTAM_LIB ?= $(if $(wildcard $(LIBTAM_PREFIX)/lib/libtam-dbus.a),$(LIBTAM_PREFIX)/lib/libtam.a,$(LIBTAM_DIR)/build/libtam.a)
-ATOM_LIB ?= $(or $(wildcard $(ATOM_DIR)/build/libatom.a),$(ATOM_PREFIX)/lib/libatom.a)
-LIBTAM_INCLUDE ?= $(if $(filter $(LIBTAM_DIR)/build/libtam.a,$(LIBTAM_LIB)),$(LIBTAM_DIR)/include,$(LIBTAM_PREFIX)/include)
-ATOM_INCLUDE ?= $(if $(filter $(ATOM_DIR)/build/libatom.a,$(ATOM_LIB)),$(ATOM_DIR)/include,$(ATOM_PREFIX)/include)
+LIBTAM_LIB ?= $(LIBTAM_PREFIX)/lib/libtam.a
+ATOM_LIB ?= $(ATOM_PREFIX)/lib/libatom.a
+LIBTAM_INCLUDE ?= $(LIBTAM_PREFIX)/include
+ATOM_INCLUDE ?= $(ATOM_PREFIX)/include
 PKG_CONFIG ?= pkg-config
-LIBTAM_DBUS_LIB ?= $(if $(filter $(LIBTAM_DIR)/build/libtam.a,$(LIBTAM_LIB)),$(LIBTAM_DIR)/build/libtam-dbus.a,$(LIBTAM_PREFIX)/lib/libtam-dbus.a)
+LIBTAM_DBUS_LIB ?= $(LIBTAM_PREFIX)/lib/libtam-dbus.a
 # Ta matches Compose sequences with libtam-keymap, beside libtam.a.
 LIBTAM_KEYMAP_LIB ?= $(dir $(LIBTAM_LIB))libtam-keymap.a
 ATOM_LIBS = $(ATOM_LIB) $(LIBTAM_KEYMAP_LIB)
 PKGS = gio-unix-2.0 gdk-pixbuf-2.0 dbus-1 wayland-client
 DOCK_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(PKGS))
 DOCK_VERSION := $(shell cat VERSION)
-CPPFLAGS += -I$(ATOM_INCLUDE) -I$(ATOM_DIR)/build/include -I$(LIBTAM_INCLUDE) -Isrc -Ibuild/clipboard \
+CPPFLAGS += -I$(ATOM_INCLUDE) -I$(LIBTAM_INCLUDE) -Isrc -Ibuild/clipboard \
   $(DOCK_CFLAGS) -DDOCK_VERSION='"$(DOCK_VERSION)"'
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic
 LDLIBS += $(ATOM_LIBS) $(LIBTAM_DBUS_LIB) $(LIBTAM_LIB) $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 
 .PHONY: all _all test _test check-native _check-native _check-native-run install _install uninstall _uninstall _uninstall-run clean _clean
-ifeq ($(LIBTAM_DBUS_LIB),$(LIBTAM_DIR)/build/libtam-dbus.a)
-$(LIBTAM_LIB):
-	$(MAKE) -C $(LIBTAM_DIR) core
-
-$(LIBTAM_KEYMAP_LIB):
-	$(MAKE) -C $(LIBTAM_DIR) keymap
-
-$(LIBTAM_DBUS_LIB): $(LIBTAM_DIR)/src/tam_dbus.c $(LIBTAM_DIR)/include/tam_dbus.h \
-	$(LIBTAM_DIR)/src/tam_power.c $(LIBTAM_DIR)/include/tam_power.h
-	$(MAKE) -C $(LIBTAM_DIR) dbus
-endif
 .DEFAULT_GOAL := all
 all:
 	+@$(RUN_SESSION) "tam-twig: all" $(MAKE) --no-print-directory _all
@@ -64,7 +53,7 @@ _all:
 	@$(RUN_STAGE) "Build tam-dock" $(MAKE) $(PAR) --no-print-directory build/tam-dock
 	@$(RUN_STAGE) "Build tam-dock-designs" $(MAKE) $(PAR) --no-print-directory build/tam-dock-designs
 	@$(RUN_STAGE) "Build clipboard tools" $(MAKE) $(PAR) --no-print-directory clipboard
-	@$(RUN_STAGE) "Build tam-macro" $(MAKE) $(PAR) --no-print-directory -C src/commands/tam-macro all LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
+	@$(RUN_STAGE) "Build tam-macro" $(MAKE) $(PAR) --no-print-directory -C src/commands/tam-macro all LIBTAM_PREFIX="$(LIBTAM_PREFIX)"
 
 WAYLAND_SCANNER ?= wayland-scanner
 CLIP_XML = protocols/ext-data-control-v1.xml
@@ -252,7 +241,7 @@ NATIVE_OBJECTS = $(addprefix build/native/,dock-bus.o dock-data.o dock-util.o \
 
 build/native/%.o: src/%.c Makefile
 	mkdir -p build/native
-	$(CC) $(CFLAGS) -I$(ATOM_INCLUDE) -I$(ATOM_DIR)/build/include -I$(LIBTAM_INCLUDE) \
+	$(CC) $(CFLAGS) -I$(ATOM_INCLUDE) -I$(LIBTAM_INCLUDE) \
 		$(shell $(PKG_CONFIG) --cflags dbus-1) -MMD -MP -c -o $@ $<
 
 -include $(NATIVE_OBJECTS:.o=.d)
@@ -344,7 +333,7 @@ _install-session:
 
 _install-session-run:
 	@set -e; for dir in $(SESSION_COMMANDS); do \
-	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_DIR="$(abspath $(LIBTAM_DIR))" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"; \
+	  $(MAKE) -C "$$dir" install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" LIBTAM_PREFIX="$(LIBTAM_PREFIX)"; \
 	done
 	set -e; for tree in $(SESSION_TREES); do \
 	  mkdir -p "$(DESTDIR)$(PREFIX)/share/tamlinux/$$tree"; \
@@ -401,7 +390,7 @@ _uninstall-run:
 # exercise tam-stem commands find them in the sibling checkout (TAM_STEM_DIR).
 # The commands with a check of their own; each runs beside the others.
 SESSION_CHECKS = $(patsubst %/Makefile,%,$(shell grep -lE '^check:|script\.mk' $(SESSION_COMMANDS:%=%/Makefile)))
-SESSION_CHECK = TAM_CHECK_ALL=1 $(MAKE) -s -C $(1) check LIBTAM_DIR='$(abspath $(LIBTAM_DIR))' LIBTAM_PREFIX='$(LIBTAM_PREFIX)'
+SESSION_CHECK = TAM_CHECK_ALL=1 $(MAKE) -s -C $(1) check LIBTAM_PREFIX='$(LIBTAM_PREFIX)'
 
 check-session:
 	@$(RUN_EACH) "Session command checks" $(foreach d,$(SESSION_CHECKS),"$(call SESSION_CHECK,$(d))")

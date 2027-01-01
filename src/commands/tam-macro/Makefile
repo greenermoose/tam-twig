@@ -1,11 +1,10 @@
 PREFIX ?= $(HOME)/.local
 LUA ?= lua5.5
-LIBTAM_DIR ?= ../../../../libtam
 LIBTAM_PREFIX ?= $(HOME)/.local
-LIBTAM_ACTIONS_LIB ?= $(or $(wildcard $(LIBTAM_DIR)/build/libtam-actions.a),$(LIBTAM_PREFIX)/lib/libtam-actions.a)
+LIBTAM_ACTIONS_LIB ?= $(LIBTAM_PREFIX)/lib/libtam-actions.a
 LIBTAM_KEYMAP_LIB ?= $(dir $(LIBTAM_ACTIONS_LIB))libtam-keymap.a
 LIBTAM_LIB ?= $(dir $(LIBTAM_ACTIONS_LIB))libtam.a
-LIBTAM_INCLUDE ?= $(if $(filter $(LIBTAM_DIR)/build/%,$(LIBTAM_ACTIONS_LIB)),$(LIBTAM_DIR)/include,$(LIBTAM_PREFIX)/include)
+LIBTAM_INCLUDE ?= $(LIBTAM_PREFIX)/include
 CFLAGS ?= -O2 -g
 
 .PHONY: all check install clean

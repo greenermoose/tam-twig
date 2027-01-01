@@ -23,8 +23,8 @@ BUILD AND USE
   The tray, BlueZ, Wi-Fi, and power-profile clients use the native dock
   event loop. Wi-Fi policy workflows and persistent Bluetooth radio and
   power-profile settings still use the Tamlinux helpers.
-  Use ATOM_PREFIX and LIBTAM_PREFIX for
-  installed dependencies, or the sibling checkouts. The tests use a
+  Both libraries are read from ~/.local unless ATOM_PREFIX and
+  LIBTAM_PREFIX name other folders. The tests use a
   built sibling tam-pane when available. Use libtam 0.51.0 or later,
   which has the connection to the applets. Build tam-pane
   build/tests/test_input_headless with the dock widget seat proof
