@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2027-01-02, with W164
+Updated: 2027-01-02, with W165
 
 STATE
+
+  0.4.120 on dev (W165, NB91): Quick Launch adds "Spreadsheet"
+  (tam-app -- tam-grid --gui, shown when tam-grid is present). Needs
+  tam-grid 1.4.0.
 
   0.4.119 on dev (W164, NB90): Quick Launch adds "Git workbench"
   (tam-app -- tam-knox --gui, shown when tam-knox is present). Needs

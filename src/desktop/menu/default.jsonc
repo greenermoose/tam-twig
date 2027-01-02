@@ -11,6 +11,7 @@
   "quicklaunch.viewer": {"icon":"","label":"Viewer","when":"tam-cmd-present tam-view","action":"tam-app -- tam-view --gui"},
   "quicklaunch.calculator": {"icon":"","label":"Calculator","action":"tam-app -- tam-math"},
   "quicklaunch.knox": {"icon":"","label":"Git workbench","when":"tam-cmd-present tam-knox","action":"tam-app -- tam-knox --gui"},
+  "quicklaunch.grid": {"icon":"","label":"Spreadsheet","when":"tam-cmd-present tam-grid","action":"tam-app -- tam-grid --gui"},
   "quicklaunch.note": {"label":"Quick note","action":"tam-launch-journal add"},
   "quicklaunch.journal": {"label":"Today’s journal","action":"tam-launch-journal"},
   "quicklaunch.lock": {"icon":"","label":"Lock","action":"tam-system-lock"},

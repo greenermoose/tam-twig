@@ -1,0 +1,29 @@
+W165 SPREADSHEET IN QUICK LAUNCH, NB91 (0.4.120)
+
+Date: 2027-01-02
+AI harness: Antigravity CLI
+AI model: Gemini Hydrogen (High)
+Commits: pending commit on dev
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice for Tamlinux 0.9."
+  Fred: "[Approved] nb91-tam-grid-window.md"
+
+DONE
+
+  - Added quicklaunch.grid ("Spreadsheet", when tam-cmd-present tam-grid,
+    action tam-app -- tam-grid --gui) to src/desktop/menu/default.jsonc.
+  - Bumped VERSION to 0.4.120 and updated ROADMAP.md and work/WHATNOW.
+
+CHECKED
+
+  - make test in tam-twig.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Ready with tam-grid 1.4.0 for Fred's trial.
