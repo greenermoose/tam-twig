@@ -1,0 +1,35 @@
+W166 VERSION PANEL HEADINGS (0.4.121)
+
+Date: 2027-01-02
+AI harness: agy 1.6.7
+AI model: gemini-hydrogen-high
+Commits: pending commit on dev
+
+GUIDANCE
+
+  Fred: "/plan For the Tamlinux version applet, change the core programs
+  heading to System Software and More Programs to Applications.
+  Categorize the following as system sofware and the rest as
+  applications: libtam, tam, tam-atom, tam-balm, tam-clam, tam-hide,
+  tam-keys, tam-last, tam-moon, tam-pane, tam-ring, tam-stem, tam-twig"
+
+DONE
+
+  - Renamed Core Programs to System Software and More Programs to
+    Applications in src/components-panel.c, renaming SEC_CORE/SEC_MORE
+    to SEC_SYSTEM/SEC_APPS and adding tam-lets to fallback_about[].
+  - Updated tests/bar-fit.lua and tests/version-widget.c to cover
+    System Software / Applications classification and toggling.
+  - Bumped VERSION to 0.4.121 and updated ROADMAP.md and work/WHATNOW.
+
+CHECKED
+
+  - make test in tam-twig.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Paired with tam-bud 0.134.2 for the updated components.json split.

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* What the version item opens: a top Find bar with a close button, a left rail
- * divided into Tamlinux, User Guide, Core Programs, and More Programs (sorted
+ * divided into Tamlinux, User Guide, System Software, and Applications (sorted
  * alphabetically, with collapsible headings), and beside it the description and
  * release notes or Guide pages of the selected program. Grow writes components.json beside
  * version-notes.txt when it installs. */
@@ -22,8 +22,8 @@ enum { ROW = 32, HEADING_ROW = 28, FILE_LIMIT = 262144 };
 
 enum component_section {
 	SEC_TAMLINUX = 0,
-	SEC_CORE = 1,
-	SEC_MORE = 2,
+	SEC_SYSTEM = 1,
+	SEC_APPS = 2,
 };
 
 struct component_entry {
@@ -47,6 +47,7 @@ static const struct {
     {"tam-hide", "Screen locker and workstation privacy."},
     {"tam-keys", "Graphical keybinding explorer and macro manager."},
     {"tam-knox", "Terminal multi-repository Git workbench and file viewer."},
+    {"tam-lets", "The dock's applets, such as weather, tides and agents."},
     {"tam-math", "Calculator with simple, scientific, and programmer modes."},
     {"tam-moon", "JIT compiler and runtime for Lua 5.5."},
     {"tam-ring", "Authorization and credential hub."},
@@ -58,11 +59,11 @@ static struct {
 	void (*close)(void);
 	tam_jtree *file;
 	atom_widget *window, *body, *find, *rail_scroll, *rail, *side, *section;
-	atom_widget *core_sep, *core_heading, *more_sep, *more_heading;
+	atom_widget *system_sep, *system_heading, *apps_sep, *apps_heading;
 	struct component_entry *entries;
 	size_t count, shown;
-	bool core_open, more_open, reading;
-	bool has_core, has_more;
+	bool system_open, apps_open, reading;
+	bool has_system, has_apps;
 
 } ui;
 
@@ -179,8 +180,8 @@ static void components_draw_heading(
 	struct atom_font *font = atom_widget_font(canvas, ATOM_FONT_SANS, 13);
 	if (!font)
 		return;
-	const bool open = (sec == SEC_CORE ? ui.core_open : ui.more_open);
-	const char *title = sec == SEC_CORE ? "Core Programs" : "More Programs";
+	const bool open = (sec == SEC_SYSTEM ? ui.system_open : ui.apps_open);
+	const char *title = sec == SEC_SYSTEM ? "System Software" : "Applications";
 	g_autofree char *text = g_strdup_printf("%s %s", open ? "▾" : "▸", title);
 	const int pad = atom_widget_px(canvas, 10);
 	const int y = area.y + (area.h - font->line_h) / 2 + font->ascent;
@@ -526,10 +527,10 @@ static void choose_program(atom_widget *button, void *data)
 {
 	(void)button;
 	size_t index = GPOINTER_TO_UINT(data);
-	if (ui.entries[index].section == SEC_MORE)
-		ui.more_open = true;
-	if (ui.entries[index].section == SEC_CORE)
-		ui.core_open = true;
+	if (ui.entries[index].section == SEC_APPS)
+		ui.apps_open = true;
+	if (ui.entries[index].section == SEC_SYSTEM)
+		ui.system_open = true;
 	components_sync_visibility();
 	components_show(index);
 	components_scroll_to(index);
@@ -666,20 +667,20 @@ static void components_scroll_to(size_t index)
 	const int row_h = ROW + 2;
 	const int head_h = HEADING_ROW + 2;
 	const int sep_h = 9;
-	bool saw_tamlinux = false, saw_core_hdr = false, saw_more_hdr = false;
+	bool saw_tamlinux = false, saw_system_hdr = false, saw_apps_hdr = false;
 	for (size_t i = 0; i < ui.count; i++) {
 		const struct component_entry *e = &ui.entries[i];
-		if (e->section == SEC_CORE && !saw_core_hdr) {
-			saw_core_hdr = true;
-			if (ui.has_core) {
+		if (e->section == SEC_SYSTEM && !saw_system_hdr) {
+			saw_system_hdr = true;
+			if (ui.has_system) {
 				if (saw_tamlinux)
 					y += sep_h;
 				y += head_h;
 			}
-		} else if (e->section == SEC_MORE && !saw_more_hdr) {
-			saw_more_hdr = true;
-			if (ui.has_more) {
-				if (saw_tamlinux || ui.has_core)
+		} else if (e->section == SEC_APPS && !saw_apps_hdr) {
+			saw_apps_hdr = true;
+			if (ui.has_apps) {
+				if (saw_tamlinux || ui.has_system)
 					y += sep_h;
 				y += head_h;
 			}
@@ -702,13 +703,13 @@ static void components_sync_visibility(void)
 	for (size_t i = 0; i < ui.count; i++) {
 		struct component_entry *e = &ui.entries[i];
 		e->visible = e->section == SEC_TAMLINUX ||
-			     (e->section == SEC_CORE ? ui.core_open : ui.more_open);
+			     (e->section == SEC_SYSTEM ? ui.system_open : ui.apps_open);
 		atom_visible_set(e->widget, e->visible);
 	}
-	if (ui.core_heading)
-		atom_canvas_redraw(ui.core_heading);
-	if (ui.more_heading)
-		atom_canvas_redraw(ui.more_heading);
+	if (ui.system_heading)
+		atom_canvas_redraw(ui.system_heading);
+	if (ui.apps_heading)
+		atom_canvas_redraw(ui.apps_heading);
 }
 static void components_filter_changed(atom_widget *entry, void *data)
 {
@@ -811,10 +812,10 @@ static bool components_heading_input(
 	if (in->type != ATOM_CANVAS_PRESS)
 		return false;
 	const enum component_section sec = (enum component_section)GPOINTER_TO_INT(data);
-	if (sec == SEC_CORE)
-		ui.core_open = !ui.core_open;
-	else if (sec == SEC_MORE)
-		ui.more_open = !ui.more_open;
+	if (sec == SEC_SYSTEM)
+		ui.system_open = !ui.system_open;
+	else if (sec == SEC_APPS)
+		ui.apps_open = !ui.apps_open;
 	components_sync_visibility();
 	return true;
 }
@@ -878,8 +879,8 @@ bool components_panel(atom_widget *page, atom_widget *window, const char *instal
 	ui.close = close;
 	ui.entries = entries;
 	ui.count = count;
-	ui.core_open = true;
-	ui.more_open = false;
+	ui.system_open = true;
+	ui.apps_open = false;
 
 	for (size_t i = 0; i < count; i++) {
 		tam_jtree *c = tam_jtree_array_get_idx(components, i);
@@ -889,11 +890,11 @@ bool components_panel(atom_widget *page, atom_widget *window, const char *instal
 		if (!strcmp(name, "User Guide") || strcmp(name, "Tamlinux") == 0)
 			entries[i].section = SEC_TAMLINUX;
 		else if (components_flag(c, "more")) {
-			entries[i].section = SEC_MORE;
-			ui.has_more = true;
+			entries[i].section = SEC_APPS;
+			ui.has_apps = true;
 		} else {
-			entries[i].section = SEC_CORE;
-			ui.has_core = true;
+			entries[i].section = SEC_SYSTEM;
+			ui.has_system = true;
 		}
 	}
 	qsort(entries, count, sizeof(*entries), compare_entries);
@@ -946,36 +947,36 @@ bool components_panel(atom_widget *page, atom_widget *window, const char *instal
 	atom_box_spacing_set(ui.rail, 2);
 	atom_align(ui.rail, ATOM_FILL, ATOM_START);
 
-	bool added_core_hdr = false, added_more_hdr = false;
+	bool added_system_hdr = false, added_apps_hdr = false;
 	for (size_t i = 0; i < count; i++) {
-		if (entries[i].section == SEC_CORE && !added_core_hdr) {
-			added_core_hdr = true;
-			ui.core_sep = atom_separator_add(ui.rail);
-			ui.core_heading = atom_canvas_add(
-			    ui.rail, components_draw_heading, GINT_TO_POINTER(SEC_CORE));
-			if (!ui.core_heading) {
+		if (entries[i].section == SEC_SYSTEM && !added_system_hdr) {
+			added_system_hdr = true;
+			ui.system_sep = atom_separator_add(ui.rail);
+			ui.system_heading = atom_canvas_add(
+			    ui.rail, components_draw_heading, GINT_TO_POINTER(SEC_SYSTEM));
+			if (!ui.system_heading) {
 				close();
 				return true;
 			}
-			atom_min_size(ui.core_heading, 0, HEADING_ROW);
-			atom_align(ui.core_heading, ATOM_FILL, ATOM_START);
+			atom_min_size(ui.system_heading, 0, HEADING_ROW);
+			atom_align(ui.system_heading, ATOM_FILL, ATOM_START);
 			atom_canvas_input_set(
-			    ui.core_heading, components_heading_input, GINT_TO_POINTER(SEC_CORE));
-			atom_canvas_cursor_set(ui.core_heading, ATOM_CANVAS_CURSOR_POINTER);
-		} else if (entries[i].section == SEC_MORE && !added_more_hdr) {
-			added_more_hdr = true;
-			ui.more_sep = atom_separator_add(ui.rail);
-			ui.more_heading = atom_canvas_add(
-			    ui.rail, components_draw_heading, GINT_TO_POINTER(SEC_MORE));
-			if (!ui.more_heading) {
+			    ui.system_heading, components_heading_input, GINT_TO_POINTER(SEC_SYSTEM));
+			atom_canvas_cursor_set(ui.system_heading, ATOM_CANVAS_CURSOR_POINTER);
+		} else if (entries[i].section == SEC_APPS && !added_apps_hdr) {
+			added_apps_hdr = true;
+			ui.apps_sep = atom_separator_add(ui.rail);
+			ui.apps_heading = atom_canvas_add(
+			    ui.rail, components_draw_heading, GINT_TO_POINTER(SEC_APPS));
+			if (!ui.apps_heading) {
 				close();
 				return true;
 			}
-			atom_min_size(ui.more_heading, 0, HEADING_ROW);
-			atom_align(ui.more_heading, ATOM_FILL, ATOM_START);
+			atom_min_size(ui.apps_heading, 0, HEADING_ROW);
+			atom_align(ui.apps_heading, ATOM_FILL, ATOM_START);
 			atom_canvas_input_set(
-			    ui.more_heading, components_heading_input, GINT_TO_POINTER(SEC_MORE));
-			atom_canvas_cursor_set(ui.more_heading, ATOM_CANVAS_CURSOR_POINTER);
+			    ui.apps_heading, components_heading_input, GINT_TO_POINTER(SEC_APPS));
+			atom_canvas_cursor_set(ui.apps_heading, ATOM_CANVAS_CURSOR_POINTER);
 		}
 
 		atom_widget *item = atom_canvas_add(ui.rail, components_draw, GUINT_TO_POINTER(i));

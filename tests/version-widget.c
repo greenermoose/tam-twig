@@ -33,9 +33,10 @@ static void check_components(const char *dir)
 {
 	g_autofree char *path = g_build_filename(dir, "components.json", NULL);
 	write_file(path, "{\"version\":\"0.9.4\",\"components\":["
-		"{\"name\":\"Tamlinux\",\"version\":\"0.9.4\"},"
-		"{\"name\":\"tam-pane\",\"version\":\"0.9.35\","
+		"{\"name\":\"Tamlinux\",\"version\":\"0.9.4\",\"more\":false},"
+		"{\"name\":\"tam-pane\",\"version\":\"0.9.35\",\"more\":false,"
 		"\"about\":\"The desktop: windows, workspaces, displays and keys.\"},"
+		"{\"name\":\"tam-lets\",\"version\":\"0.4.4\",\"more\":true},"
 		"{\"name\":\"tam knowledge\",\"version\":\"0.191.3\"}]}");
 	g_setenv("TAM_DOCK_COMPONENTS", path, true);
 	for (int pass = 0; pass < 2; pass++) {
@@ -44,6 +45,26 @@ static void check_components(const char *dir)
 		atom_expand(col, 1, 1);
 		g_assert_true(components_panel(col, win, "0.9.4", 500, unexpected_close, NULL, NULL));
 		g_assert_nonnull(atom_win_render(win));
+		g_assert_true(ui.system_open);
+		g_assert_false(ui.apps_open);
+		g_assert_nonnull(ui.system_heading);
+		g_assert_nonnull(ui.apps_heading);
+		g_assert_cmpint(ui.entries[0].section, ==, SEC_TAMLINUX);
+		g_assert_cmpint(ui.entries[1].section, ==, SEC_TAMLINUX);
+		g_assert_cmpint(ui.entries[2].section, ==, SEC_SYSTEM);
+		g_assert_cmpint(ui.entries[3].section, ==, SEC_APPS);
+		g_assert_true(ui.entries[2].visible);
+		g_assert_false(ui.entries[3].visible);
+		struct atom_canvas_input toggle_apps = { .type = ATOM_CANVAS_PRESS,
+			.button = ATOM_POINTER_LEFT, .inside = true };
+		g_assert_true(components_heading_input(
+		    ui.apps_heading, &toggle_apps, GINT_TO_POINTER(SEC_APPS)));
+		g_assert_true(ui.apps_open);
+		g_assert_true(ui.entries[3].visible);
+		g_assert_true(components_heading_input(
+		    ui.apps_heading, &toggle_apps, GINT_TO_POINTER(SEC_APPS)));
+		g_assert_false(ui.apps_open);
+		g_assert_false(ui.entries[3].visible);
 		g_assert_false(ui.reading);
 		g_assert_nonnull(guide.toggle);
 		g_assert_cmpint(guide.split, >, 0);

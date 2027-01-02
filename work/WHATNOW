@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2027-01-02, with W165
+Updated: 2027-01-02, with W166
 
 STATE
+
+  0.4.121 on dev (W166): the version panel renames Core Programs to
+  System Software and More Programs to Applications, relying on the
+  more flag in components.json (paired with tam-bud 0.134.2).
 
   0.4.120 on dev (W165, NB91): Quick Launch adds "Spreadsheet"
   (tam-app -- tam-grid --gui, shown when tam-grid is present). Needs
