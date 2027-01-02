@@ -1,0 +1,29 @@
+W164 GIT WORKBENCH IN QUICK LAUNCH, NB90 (0.4.119)
+
+Date: 2027-01-02
+AI harness: agy 1.6.7
+AI model: gemini-hydrogen-high
+Commits: pending commit on dev (Fred pushes)
+
+GUIDANCE
+
+  Fred: "/plan Do the next work slice for Tamlinux 0.9."
+  Fred: "[Approved] implementation_plan.md"
+
+DONE
+
+  - Added quicklaunch.knox ("Git workbench", when tam-cmd-present tam-knox,
+    action tam-app -- tam-knox --gui) to src/desktop/menu/default.jsonc.
+  - Bumped VERSION to 0.4.119 and updated ROADMAP.md and work/WHATNOW.
+
+CHECKED
+
+  - make test in tam-twig.
+
+FAILED
+
+  - Nothing.
+
+HANDOFF
+
+  - Ready with tam-knox 1.5.0 for Fred's trial.

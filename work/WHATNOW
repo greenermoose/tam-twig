@@ -1,8 +1,12 @@
 WHATNOW
 
-Updated: 2027-01-01, with W163
+Updated: 2027-01-02, with W164
 
 STATE
+
+  0.4.119 on dev (W164, NB90): Quick Launch adds "Git workbench"
+  (tam-app -- tam-knox --gui, shown when tam-knox is present). Needs
+  tam-knox 1.5.0.
 
   0.4.118 on dev (W163): the build uses LIBTAM_PREFIX and
   ATOM_PREFIX (default ~/.local), never the checkouts beside this one.
